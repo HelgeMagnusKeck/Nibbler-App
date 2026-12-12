@@ -1,0 +1,32 @@
+# Matches the style the sources are written in -- checked in so editors
+# format new code the same way; it is not a mandate to reformat existing
+# files wholesale.
+BasedOnStyle: LLVM
+Standard: c++20
+ColumnLimit: 90
+IndentWidth: 4
+AccessModifierOffset: -4
+PointerAlignment: Left
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterClass: true
+  AfterStruct: true
+  AfterUnion: true
+  AfterEnum: true
+  AfterNamespace: false
+  AfterControlStatement: Never
+  BeforeElse: false
+  SplitEmptyFunction: true
+BreakConstructorInitializers: BeforeComma
+PackConstructorInitializers: Never
+IndentCaseLabels: false
+NamespaceIndentation: None
+FixNamespaceComments: true
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AlignAfterOpenBracket: Align
+KeepEmptyLinesAtTheStartOfBlocks: false
+IncludeBlocks: Preserve
+SortIncludes: CaseSensitive

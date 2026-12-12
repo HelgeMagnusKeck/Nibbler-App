@@ -1,0 +1,124 @@
+#pragma once
+
+// Cards as Windows 11 Settings' Home and pages draw them: parts on the
+// card's fill, 2 px apart, the page's ground between them; a card may open
+// and close under a header of its own.
+
+#include "core/Signal.h"
+#include "ui/Layout.h"
+#include "widgets/ThemedWidget.h"
+
+#include <vector>
+
+namespace nibbler {
+
+class Label;
+
+// A part of a card: the card's fill, the card's outer corners rounded.
+class CardPart : public ThemedWidget
+{
+public:
+    explicit CardPart(Widget* parent);
+
+    // RoundCorners flags; none for a part between two others.
+    int corners() const { return m_corners; }
+    void setCorners(int corners);
+
+    // How far the work it stands for is, 0 to 1, as a progress bar shows
+    // it: a second ground, a light, see-through accent over the card's
+    // fill, from the left across that share of the part, its whole height.
+    // Below zero for none.
+    double progress() const { return m_progress; }
+    void setProgress(double progress);
+
+protected:
+    void paintEvent(Painter& painter) override;
+
+private:
+    int m_corners = 0;
+    double m_progress = -1.0;
+};
+
+// A card's header that opens and closes the card, as WinUI's Expander
+// does: the whole header answers to the pointer -- lit under it, more held
+// down -- and a click on it opens or closes the parts under it. A click on
+// a control in it (addControl()) is the control's, even on one disabled.
+// Its chevron, at the right, points where the card goes. It is the card's
+// top part: closed, it is the whole card and rounds every corner.
+class ExpanderHeader : public CardPart
+{
+public:
+    // The room the chevron takes at the right, inside the layout's margin:
+    // a 32 px square for it, as WinUI's expander has, and 8 more apart from
+    // a control before it.
+    static constexpr int kChevronRoom = 40;
+
+    // `edge`: the room right of the chevron's, the content's right margin.
+    ExpanderHeader(int edge, Widget* parent);
+
+    bool isOpen() const { return m_open; }
+    // Shows or hides the parts under the header.
+    void setOpen(bool open);
+    void addBody(Widget* part);
+    void addControl(Widget* control);
+
+    // A click opened (true) or closed it.
+    Signal<bool> toggled;
+
+protected:
+    void paintEvent(Painter& painter) override;
+    void enterEvent(const Point& pos) override;
+    void leaveEvent() override;
+    void mousePressEvent(MouseEvent& e) override;
+    void mouseReleaseEvent(MouseEvent& e) override;
+
+private:
+    bool overControl(const Point& pos) const;
+
+    std::vector<Widget*> m_body;
+    std::vector<Widget*> m_controls;
+    int m_edge;
+    bool m_open = true;
+    bool m_hovered = false;
+    bool m_pressed = false;
+};
+
+// A card put together part by part, top to bottom; finish() rounds its
+// outer corners.
+class CardBuilder
+{
+public:
+    // A part's room at the sides, and a header's above and below its title.
+    static constexpr int kSide = 16;
+    static constexpr int kHeaderPad = 12;
+    // A row's least height: one line, and a name with a line under it.
+    static constexpr int kRowHeight = 48;
+    static constexpr int kTallRowHeight = 62;
+
+    explicit CardBuilder(Widget* parent);
+
+    // A part laid out as a row or a column, with its margins and its least
+    // height.
+    CardPart* add(bool row, const Margins& margins, int minHeight);
+    // The header that opens and closes the card, laid out as a row: the
+    // first part. Its margins are the content's; the chevron's room is
+    // added at the right. The parts added after it are its body.
+    ExpanderHeader* expander(const Margins& margins);
+    // The card's title on a part of its own.
+    void header(const char* title);
+    // A row: the name at the left, a value at the right.
+    Label* valueRow(const char* name);
+    // A row: the name with a line under it -- returned, for the caller to
+    // fill -- and a control at the right.
+    Label* detailRow(const char* name, Widget* control, bool wrap = false);
+    Widget* finish();
+
+private:
+    CardPart* place(CardPart* part, bool row, const Margins& margins, int minHeight);
+
+    Widget* m_card;
+    std::vector<CardPart*> m_parts;
+    ExpanderHeader* m_expander = nullptr;
+};
+
+} // namespace nibbler

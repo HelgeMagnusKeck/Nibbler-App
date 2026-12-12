@@ -1,0 +1,10 @@
+# Normalize line endings: text files are stored with LF in the repo.
+* text=auto
+
+# cmd.exe misreads labels and goto in LF-only batch files.
+*.cmd     text eol=crlf
+*.bat     text eol=crlf
+
+# Never touch binary assets.
+*.png   binary
+*.ico   binary

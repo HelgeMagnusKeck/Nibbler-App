@@ -1,0 +1,126 @@
+; Inno Setup script for Nibbler.
+;
+; Build the application in Release first (into build-release at the
+; repository root), then compile this:
+;
+;     iscc setup.iss
+;
+; Installer.cmd beside this file does both steps, build and compile, from
+; a double-click. The setup program lands in Output\ next to this file.
+;
+; Any other tree can be packed with /DSourcesFolder=<tree>\ .
+;
+; The version is not written here: Nibbler.exe carries a VERSIONINFO
+; resource (packaging\windows\Nibbler.rc.in, filled in by CMake from
+; project(Nibbler VERSION ...)) and GetVersionNumbersString reads it back off
+; the binary, so the two cannot drift apart.
+;
+; Nibbler is built for Windows on ARM, and this installs it there only:
+; Nibbler.exe is an ARM64 program, and the setup refuses an x64 or x86
+; Windows rather than install something that does not start.
+;
+; What ships is what the build leaves next to the binary. Beyond Windows,
+; Nibbler.exe needs only the ARM64 C++ runtime it was built with, which a
+; Release build copies next to it as well (CMakeLists.txt) -- rather than
+; the ARM64 redistributable's installer, which is many times the size of
+; the same files and, while another program has the old ones open,
+; replaces them only at the next restart.
+
+#ifndef SourcesFolder
+  #define SourcesFolder "..\..\build-release\"
+#endif
+
+#define AppFileName   "Nibbler.exe"
+#define MyAppName     "Nibbler"
+#define MyAppVer      GetVersionNumbersString(SourcesFolder + AppFileName)
+#define PublisherName "Helge Keck"
+#define PublisherURL  "https://github.com/HelgeMagnusKeck/Nibbler-App"
+
+[Setup]
+; Nibbler's own identity in Apps & features and for updates: a later
+; setup with the same AppId installs over this one. A literal brace is
+; written {{ here. Never change it, or an update installs beside the
+; earlier version instead of replacing it.
+AppId={{FCDF29C8-ACC2-4534-B1F8-81390E9BDBB3}
+; The processor in the name, as the download is for Windows on ARM only.
+OutputBaseFilename=Nibbler-{#MyAppVer}-arm64
+AppName={#MyAppName}
+AppVerName={#MyAppName} {#MyAppVer}
+AppVersion={#MyAppVer}
+AppPublisher={#PublisherName}
+AppPublisherURL={#PublisherURL}
+AppSupportURL={#PublisherURL}
+AppUpdatesURL=
+AppCopyright=Copyright (C) {#PublisherName}
+PrivilegesRequired=admin
+Uninstallable=yes
+DirExistsWarning=no
+; Not AlwaysUsePersonalGroup: this installs machine-wide as admin, and a
+; per-user Start Menu group in admin mode lands in whichever profile
+; happened to run the installer. {group} then resolves to the common
+; Start Menu, which is what is wanted.
+Compression=bzip
+SolidCompression=no
+DisableDirPage=yes
+DisableFinishedPage=yes
+DisableProgramGroupPage=yes
+DisableReadyMemo=yes
+DisableReadyPage=yes
+DisableStartupPrompt=yes
+DisableWelcomePage=yes
+UninstallDisplayIcon={app}\{#AppFileName}
+; The application's own icon on the setup program too.
+SetupIconFile=..\..\packaging\windows\Nibbler.ico
+; Tells Explorer to refresh what it knows of icons once Setup (or the
+; uninstaller) is done: without it an update that changes the icon goes on
+; showing the old one, cached against the same path, on the taskbar and
+; in the Start menu.
+ChangesAssociations=yes
+DefaultGroupName={#MyAppName}
+; {autopf} rather than {pf}, together with the two lines below: this
+; build is ARM64 only, and {pf} without them would land it in
+; Program Files (x86).
+DefaultDirName={autopf}\{#MyAppName}
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+; Windows 10 and later: the Universal CRT beneath the runtime shipped
+; below is part of Windows from 10 on. An older system is told so rather
+; than given a program that does not start.
+MinVersion=10.0
+
+; English only, as the application is.
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[Files]
+; The application
+Source: "{#SourcesFolder}{#AppFileName}"; DestDir: "{app}"; Flags: ignoreversion
+
+; Its license and the notices the libraries in third_party ask for
+; (FreeType's FTL wants the credit in the product's documentation).
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+
+; The ARM64 C++ runtime it was built with, which the build puts next to
+; it: the toolset's MSVCP140, VCRUNTIME140 and the rest of their set. In
+; {app} the loader takes them before System32's, and nothing else on the
+; machine sees them. VCRUNTIME140 by name: the ARM64 set's VCRUNTIME140_1
+; is an x64 binary for emulated processes, and the build leaves it out.
+Source: "{#SourcesFolder}msvcp140*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcesFolder}vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourcesFolder}concrt140.dll"; DestDir: "{app}"; Flags: ignoreversion
+
+[Tasks]
+Name: StartAfterInstall; Description: Start {#MyAppName} after install
+Name: DesktopIcon; Description: Create a Desktop Shortcut
+
+[Icons]
+; WorkingDir is tidiness, not something the application should rest on:
+; anything it ships beside Nibbler.exe is to be found from the executable's
+; own path (GetModuleFileNameW), not the current directory.
+Name: "{commondesktop}\{#MyAppName}"; Filename: "{app}\{#AppFileName}"; WorkingDir: "{app}"; Tasks: DesktopIcon
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#AppFileName}"; WorkingDir: "{app}"
+
+[Run]
+Filename: "{app}\{#AppFileName}"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; \
+    Flags: postinstall runasoriginaluser skipifsilent nowait; Tasks: StartAfterInstall

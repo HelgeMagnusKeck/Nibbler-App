@@ -1,0 +1,298 @@
+#include "DisplayText.h"
+
+#include "server/ModelInstaller.h"
+#include "server/ServerPackageInstaller.h"
+#include "server/ServerProcess.h"
+
+#include <cmath>
+#include <cstdio>
+
+namespace nibbler::DisplayText {
+
+namespace {
+
+// " · ", between the parts of a line.
+constexpr const char* kSeparator = " \xc2\xb7 ";
+
+// `value` with three significant digits: "45.3", "512", "1.25".
+std::string threeDigits(double value)
+{
+    char buffer[32];
+    if (value >= 99.95)
+        std::snprintf(buffer, sizeof(buffer), "%.0f", value);
+    else if (value >= 9.995)
+        std::snprintf(buffer, sizeof(buffer), "%.1f", value);
+    else
+        std::snprintf(buffer, sizeof(buffer), "%.2f", value);
+    return buffer;
+}
+
+std::string plural(int64_t n, const char* one, const char* many)
+{
+    return count(n) + ' ' + (n == 1 ? one : many);
+}
+
+// The first line of `text`.
+std::string firstLine(const std::string& text)
+{
+    const size_t end = text.find_first_of("\r\n");
+    return end == std::string::npos ? text : text.substr(0, end);
+}
+
+} // namespace
+
+std::string count(int64_t value)
+{
+    const bool negative = value < 0;
+    // Through the unsigned magnitude, so the most negative value converts.
+    uint64_t magnitude = negative ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+    std::string digits = std::to_string(magnitude);
+    std::string out;
+    const size_t n = digits.size();
+    for (size_t i = 0; i < n; ++i) {
+        out += digits[i];
+        const size_t left = n - 1 - i;
+        if (left > 0 && left % 3 == 0)
+            out += ',';
+    }
+    return negative ? '-' + out : out;
+}
+
+std::string bytes(int64_t value)
+{
+    if (value < 0)
+        value = 0;
+    if (value < 1024)
+        return plural(value, "byte", "bytes");
+    static const char* const kUnits[] = { "KB", "MB", "GB", "TB", "PB" };
+    double scaled = static_cast<double>(value) / 1024.0;
+    int unit = 0;
+    // Up a unit where three digits would round to 1,000 or more.
+    while (scaled >= 999.5 && unit < 4) {
+        scaled /= 1024.0;
+        ++unit;
+    }
+    return threeDigits(scaled) + ' ' + kUnits[unit];
+}
+
+std::string rate(double bytesPerSecond)
+{
+    if (!(bytesPerSecond > 0))
+        return "0 bytes/s";
+    return bytes(static_cast<int64_t>(std::llround(bytesPerSecond))) + "/s";
+}
+
+std::string timeLeft(double seconds)
+{
+    if (!(seconds >= 0) || std::isinf(seconds))
+        return {};
+    if (seconds < 60)
+        return "Less than a minute left";
+    const int64_t minutes = static_cast<int64_t>(std::llround(seconds / 60.0));
+    if (minutes < 60)
+        return "About " + plural(minutes, "minute", "minutes") + " left";
+    const int64_t hours = minutes / 60;
+    const int64_t rest = minutes % 60;
+    // Past a few hours, the minutes are noise.
+    if (hours >= 3 || rest == 0)
+        return "About " + plural(rest >= 30 && hours >= 3 ? hours + 1 : hours, "hour", "hours")
+            + " left";
+    return "About " + plural(hours, "hour", "hours") + ' ' + plural(rest, "minute", "minutes")
+        + " left";
+}
+
+std::string tokensPerSecond(double value)
+{
+    if (!(value > 0))
+        return "0.0";
+    if (value < 99.95) {
+        char buffer[32];
+        std::snprintf(buffer, sizeof(buffer), "%.1f", value);
+        return buffer;
+    }
+    return count(static_cast<int64_t>(std::llround(value)));
+}
+
+std::string statusTitle(const ServerStatus& status)
+{
+    switch (status.state) {
+    case ServerState::Stopped:
+        return "Stopped";
+    case ServerState::Starting:
+        return "Loading the model";
+    case ServerState::Running:
+        return "Running";
+    case ServerState::Stopping:
+        return "Stopping";
+    case ServerState::Failed:
+        // A start that failed, a server that ended by itself, a stop
+        // refused: the reason, on the line under it, tells which.
+        return "Not running";
+    }
+    return {};
+}
+
+std::string statusDetail(const ServerStatus& status, int port)
+{
+    switch (status.state) {
+    case ServerState::Stopped:
+        return "The model is not loaded";
+    case ServerState::Starting: {
+        std::string line = status.phase.empty() ? std::string("Starting the server") : status.phase;
+        // Said by the title already.
+        if (line == statusTitle(status))
+            line.clear();
+        if (status.loadProgress >= 0) {
+            const int percent = static_cast<int>(std::floor(status.loadProgress * 100.0));
+            const std::string done =
+                std::to_string(percent < 0 ? 0 : (percent > 100 ? 100 : percent)) + '%';
+            line = line.empty() ? done : line + kSeparator + done;
+        }
+        return line;
+    }
+    case ServerState::Running:
+        return "Serving on 127.0.0.1:" + std::to_string(port);
+    case ServerState::Stopping:
+        return "Unloading the model";
+    case ServerState::Failed:
+        return status.error.empty() ? std::string("The server stopped") : firstLine(status.error);
+    }
+    return {};
+}
+
+std::string statusLine(const ServerStatus& status, int port)
+{
+    const std::string title = statusTitle(status);
+    const std::string detail = statusDetail(status, port);
+    return detail.empty() ? title : title + kSeparator + detail;
+}
+
+std::string modelState(const ServerStatus& status)
+{
+    switch (status.state) {
+    case ServerState::Stopped:
+        return "Not loaded";
+    case ServerState::Starting: {
+        std::string line = "Loading the model";
+        if (status.loadProgress >= 0) {
+            const int percent = static_cast<int>(std::floor(status.loadProgress * 100.0));
+            line += kSeparator + std::to_string(percent < 0 ? 0 : (percent > 100 ? 100 : percent))
+                + '%';
+        }
+        return line;
+    }
+    case ServerState::Running:
+        return "Loaded";
+    case ServerState::Stopping:
+        return "Unloading the model";
+    case ServerState::Failed:
+        return "Not running";
+    }
+    return {};
+}
+
+std::string serverAddress(int port)
+{
+    return "http://127.0.0.1:" + std::to_string(port);
+}
+
+std::string modelPhase(const ModelInstallProgress& progress)
+{
+    using Phase = ModelInstallProgress::Phase;
+    switch (progress.phase) {
+    case Phase::Scanning:
+        return "Looking at the model's files";
+    case Phase::Checking:
+        return "Checking the model's files";
+    case Phase::Linking:
+    case Phase::Copying:
+        return "Copying the model's files";
+    case Phase::Downloading:
+        return "Downloading the model";
+    case Phase::Done:
+        return "The model is in place";
+    }
+    return {};
+}
+
+std::string modelDetail(const ModelInstallProgress& progress)
+{
+    using Phase = ModelInstallProgress::Phase;
+    if (progress.phase == Phase::Scanning || progress.bytesTotal <= 0)
+        return {};
+    std::string line = bytes(progress.bytesDone) + " of " + bytes(progress.bytesTotal);
+    if (progress.phase == Phase::Done)
+        return line;
+    if (progress.bytesPerSecond > 0)
+        line += kSeparator + rate(progress.bytesPerSecond);
+    const std::string left = timeLeft(progress.secondsLeft);
+    if (!left.empty())
+        line += kSeparator + left;
+    return line;
+}
+
+std::string modelFile(const ModelInstallProgress& progress)
+{
+    if (progress.file.empty() || progress.fileCount <= 0)
+        return {};
+    // The file's name, without the folder the key starts with.
+    const size_t slash = progress.file.find_last_of('/');
+    const std::string name = slash == std::string::npos ? progress.file
+                                                        : progress.file.substr(slash + 1);
+    return name + kSeparator + "file " + std::to_string(progress.fileIndex) + " of "
+        + std::to_string(progress.fileCount);
+}
+
+double modelFraction(const ModelInstallProgress& progress)
+{
+    if (progress.phase == ModelInstallProgress::Phase::Done)
+        return 1.0;
+    if (progress.phase == ModelInstallProgress::Phase::Scanning || progress.bytesTotal <= 0)
+        return -1.0;
+    const double fraction = static_cast<double>(progress.bytesDone)
+        / static_cast<double>(progress.bytesTotal);
+    return fraction < 0 ? 0.0 : (fraction > 1 ? 1.0 : fraction);
+}
+
+std::string packagePhase(const PackageProgress& progress)
+{
+    using Phase = PackageProgress::Phase;
+    switch (progress.phase) {
+    case Phase::Downloading:
+        return "Downloading the server";
+    case Phase::Checking:
+        return "Checking the download";
+    case Phase::Unpacking:
+        return "Unpacking";
+    case Phase::Installing:
+        return "Installing";
+    case Phase::Done:
+        return "Installed";
+    }
+    return {};
+}
+
+std::string packageDetail(const PackageProgress& progress)
+{
+    using Phase = PackageProgress::Phase;
+    if (progress.phase != Phase::Downloading || progress.total <= 0)
+        return {};
+    std::string line = bytes(progress.done) + " of " + bytes(progress.total);
+    if (progress.bytesPerSecond > 0)
+        line += kSeparator + rate(progress.bytesPerSecond);
+    return line;
+}
+
+double packageFraction(const PackageProgress& progress)
+{
+    using Phase = PackageProgress::Phase;
+    if (progress.phase == Phase::Done)
+        return 1.0;
+    if ((progress.phase != Phase::Downloading && progress.phase != Phase::Installing)
+        || progress.total <= 0)
+        return -1.0;
+    const double fraction = static_cast<double>(progress.done) / static_cast<double>(progress.total);
+    return fraction < 0 ? 0.0 : (fraction > 1 ? 1.0 : fraction);
+}
+
+} // namespace nibbler::DisplayText

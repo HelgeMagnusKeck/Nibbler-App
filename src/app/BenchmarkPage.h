@@ -1,0 +1,157 @@
+#pragma once
+
+// The main window's Benchmark, the last item of its navigation: coding
+// requests as an agent sends them, run against the server on this PC, and
+// how fast it writes and reads them.
+
+#include "core/Timer.h"
+#include "server/Benchmark.h"
+#include "ui/Widget.h"
+
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace nibbler {
+
+class CardPart;
+class CheckBox;
+class ConsoleView;
+class InfoBar;
+class Label;
+class PushButton;
+class ScrollArea;
+class ServerController;
+class XyChart;
+
+// The title, how far a run is, the requests' output as it streams, and a
+// card for each group of tests: in its header its speed now, its average
+// and its peak, and its start button; its speed over its tests as a
+// chart; and its tests, each picked or not, with what it gave:
+//
+//   Benchmark
+//   Coding requests as an agent sends them ...
+//   Test 5 of 10: C# rewrite file · 0:42
+//   +- Output -------------------------------------+
+//   | (the console)                                |
+//   +----------------------------------------------+
+//   +- Writing code   261 tok/s   255.1 average tok/s   300 peak tok/s   [ Start ] ^ +
+//   | o Writing, tok/s                                                      |
+//   | (axes, gridlines, the line, test markers)                             |
+//   | [x] C++ new code                               232.4 tok/s  peak 268  |
+//   |     A thread-safe LRU cache ...       1,234 tokens · 77% of drafts · 5.3 s
+//   | ...
+//
+// The output's card and each group's close down to their headers with a
+// click on the header, and open again with one; a group's header goes on
+// showing its figures.
+//
+// A run -- of one group's tests picked -- goes through BenchmarkRun, on a
+// thread of its own; a timer reads what it did ten times a second: the
+// output, the chart's points, and the running test's figures for its row
+// and its group's header. The run is kept to the
+// page: leaving the page lets it go on, closing the window ends it.
+class BenchmarkPage : public Widget
+{
+public:
+    explicit BenchmarkPage(ServerController* controller, Widget* parent = nullptr);
+    ~BenchmarkPage() override;
+
+private:
+    struct Row {
+        CardPart* part;
+        CheckBox* check;
+        Label* detail;
+        Label* figure;
+        Label* peak;
+    };
+    // A figure in a group's header: the value large, and after it on one
+    // line what it is, "average tok/s"; hidden while it has none.
+    struct HeadFigure {
+        Widget* box = nullptr;
+        Label* value = nullptr;
+    };
+    // A group's card: its header -- the speed now, the average and the
+    // peak of its tests, its button -- its chart, and where in the run it
+    // began (its chart's zero), -1 before.
+    struct Group {
+        HeadFigure now;
+        HeadFigure average;
+        HeadFigure peak;
+        PushButton* button = nullptr;
+        XyChart* chart = nullptr;
+        int series = 0;
+        double start = -1.0;
+        // The highest speed now of the run, over a whole second.
+        double highest = -1.0;
+    };
+
+    // Runs the tests picked of one group.
+    void start(int group);
+    void poll();
+    void finish();
+    void refresh();
+    void showResult(int index);
+    // The test under way's row, as it runs.
+    void showLive();
+    // The groups' averages and peaks in their headers.
+    void updateSummary();
+    void addChartPoint(const BenchmarkRun::Totals& totals);
+    // The reading chart's points: the run's steps of reading.
+    void addReadSteps(const std::vector<std::pair<double, double>>& steps);
+    // A test of the run under way began: its group's chart starts, if it
+    // did not, and marks it.
+    void markStart(int index, double at);
+    // Whether the run under way has tests of `group`.
+    bool inRun(int group) const;
+    // The row of the test under way fills as a progress bar does; the
+    // one before goes back. -1 for none.
+    void showProgress(int index);
+    // The speed now in a group's header; below zero for none.
+    void showCurrent(int group, double perSecond);
+    static void showHeadFigure(HeadFigure& figure, double perSecond, int decimals);
+
+    ServerController* m_controller;
+
+    Widget* m_header;
+    ScrollArea* m_scroll;
+    Widget* m_page;
+    InfoBar* m_info;
+    Label* m_state;
+    ConsoleView* m_console;
+    std::vector<Row> m_rows;
+    std::array<Group, 3> m_groups;
+
+    std::unique_ptr<BenchmarkRun> m_run;
+    Timer m_timer;
+    // The run's tests, and how many of them have finished.
+    std::vector<int> m_tests;
+    int m_done = 0;
+    bool m_stopping = false;
+    // What each test gave in the last run that ran it, by its index.
+    std::vector<std::optional<BenchmarkResult>> m_results;
+    // Which tests have their marker on their chart.
+    std::vector<bool> m_marked;
+    int m_current = -1;
+    // The row showing its progress, -1 for none.
+    int m_progressRow = -1;
+    // What a request of each test wrote the last time it ran, 0 before:
+    // how far along it is, the next time.
+    std::vector<int64_t> m_written;
+    // The test whose figures the cards and its row show as it runs, -1
+    // for none, and those figures.
+    int m_liveIndex = -1;
+    BenchmarkRun::Live m_live;
+    // The group whose chart takes the points: the last test's.
+    int m_chartGroup = -1;
+    double m_elapsed = 0.0;
+    // The run's totals of the last second and a half, for the charts'
+    // rates.
+    std::deque<BenchmarkRun::Totals> m_history;
+    double m_lastPoint = -1.0;
+};
+
+} // namespace nibbler

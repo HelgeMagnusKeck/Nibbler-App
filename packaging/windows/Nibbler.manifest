@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  The application manifest of Nibbler.exe and of every test executable
+  (tests/CMakeLists.txt), merged by the linker with the one it writes
+  itself: the trustInfo that asks for asInvoker.
+
+  supportedOS declares Windows 10 and 11, which share the one Id. Without
+  it Windows takes the program for one written for Windows 8: the version
+  APIs that honour the manifest (GetVersionEx, VerifyVersionInfo) report
+  6.2 instead of the system's own, and the compatibility shims meant for
+  older programs may be applied. Backdrop.cpp asks RtlGetVersion, which
+  tells the truth either way.
+
+  activeCodePage makes UTF-8 the ANSI code page of the process. Every
+  narrow string the C runtime and the Windows API take or give, a file
+  name, argv, the environment, std::filesystem's conversions, is then
+  UTF-8, as ImGui, SQLite and the rest of the application have it.
+  Without it a profile folder with an umlaut in its name cannot be
+  opened through a narrow path, and one whose name the code page has no
+  bytes for cannot be reached at all.
+  Windows 10 1903 and later; an earlier Windows ignores the element, so
+  code that must work there converts explicitly.
+
+  Nothing else is set here. The DPI awareness is GLFW's, set at run time
+  (SetProcessDpiAwarenessContext); declared here as well, it would take
+  precedence over that call.
+-->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 and Windows 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application>
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>

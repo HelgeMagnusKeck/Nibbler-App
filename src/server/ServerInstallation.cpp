@@ -1,0 +1,398 @@
+#include "ServerInstallation.h"
+
+#include "core/logging/LogCategories.h"
+#include "core/utils/Paths.h"
+#include "core/utils/StringUtils.h"
+
+#include <nlohmann/json.hpp>
+
+#include <charconv>
+#include <climits>
+#include <cmath>
+#include <optional>
+#include <vector>
+
+namespace nibbler::ServerInstallation {
+
+namespace {
+
+using Json = nlohmann::json;
+using OrderedJson = nlohmann::ordered_json;
+
+// The keys written first, in the server installer's order. kvGib is
+// known too, but has its own rule (writeSettings()).
+constexpr const char* kBaseKeys[] = { "port", "ctx", "slots", "listen", "apiKey" };
+
+bool isBaseKey(const std::string& key)
+{
+    for (const char* known : kBaseKeys)
+        if (key == known)
+            return true;
+    return false;
+}
+
+// A string or a number as text; empty for anything else.
+std::string textOf(const Json& object, const char* key)
+{
+    const auto it = object.find(key);
+    if (it == object.end())
+        return {};
+    if (it->is_string())
+        return trimmed(it->get<std::string>());
+    if (it->is_number())
+        return it->dump();
+    return {};
+}
+
+// A value as PowerShell's [int] and [double] take it: a number, or a
+// string that is one. Nothing for anything else.
+std::optional<double> numberOf(const Json& value)
+{
+    if (value.is_number())
+        return value.get<double>();
+    if (value.is_string()) {
+        const std::string text = trimmed(value.get<std::string>());
+        double number = 0;
+        const char* end = text.data() + text.size();
+        const auto [at, error] = std::from_chars(text.data(), end, number);
+        if (!text.empty() && error == std::errc() && at == end && std::isfinite(number))
+            return number;
+    }
+    return std::nullopt;
+}
+
+// Null, an empty string or a missing key: start-nibbler.ps1 tests each
+// value for truth before it takes it, and these are false.
+bool isUnset(const Json& object, const char* key)
+{
+    const auto it = object.find(key);
+    return it == object.end() || it->is_null()
+           || (it->is_string() && trimmed(it->get<std::string>()).empty());
+}
+
+void readWhole(const Json& object, const char* key, int maximum, int* target,
+               std::vector<std::string>* problems)
+{
+    if (isUnset(object, key))
+        return;
+    const std::optional<double> number = numberOf(object[key]);
+    if (!number || *number < 0 || *number > maximum) {
+        problems->push_back(format("%s is not a number from 1 to %d", key, maximum));
+        return;
+    }
+    // 0 is false to the start script as well, and takes the default.
+    const long long whole = std::llround(*number);
+    if (whole > 0)
+        *target = static_cast<int>(whole);
+}
+
+void readText(const Json& object, const char* key, std::string* target,
+              std::vector<std::string>* problems)
+{
+    if (isUnset(object, key))
+        return;
+    const Json& value = object[key];
+    if (!value.is_string()) {
+        problems->push_back(format("%s is not text", key));
+        return;
+    }
+    *target = value.get<std::string>();
+}
+
+// kvGib as a person would write it: 4 rather than 4.0.
+OrderedJson kvGibValue(double kvGib)
+{
+    if (std::isfinite(kvGib) && kvGib == std::floor(kvGib) && std::abs(kvGib) < 1e15)
+        return OrderedJson(static_cast<long long>(kvGib));
+    return OrderedJson(kvGib);
+}
+
+// ---- the server's other options ----
+
+// A whole number from `minimum` to `maximum`, where the key is there and
+// not null: 0 and -1 are values here (thinkingLoop 0 is "never"), not the
+// default. A number written as text is taken, as PowerShell takes it.
+template <typename T>
+void readOption(const Json& object, const char* key, long long minimum, long long maximum,
+                std::optional<T>* target, std::vector<std::string>* problems)
+{
+    const auto it = object.find(key);
+    if (it == object.end() || it->is_null()
+        || (it->is_string() && trimmed(it->get<std::string>()).empty()))
+        return;
+    const std::optional<double> number = numberOf(*it);
+    if (!number || *number != std::floor(*number) || *number < static_cast<double>(minimum)
+        || *number > static_cast<double>(maximum)) {
+        problems->push_back(format("%s is not a whole number from %lld to %lld", key, minimum, maximum));
+        return;
+    }
+    *target = static_cast<T>(*number);
+}
+
+// true or false, or the words, as PowerShell compares them; the key left
+// out leaves `target` at its default.
+void readFlag(const Json& object, const char* key, bool* target, std::vector<std::string>* problems)
+{
+    const auto it = object.find(key);
+    if (it == object.end() || it->is_null())
+        return;
+    if (it->is_boolean()) {
+        *target = it->get<bool>();
+        return;
+    }
+    if (it->is_string()) {
+        const std::string word = toLower(trimmed(it->get<std::string>()));
+        if (word == "true" || word == "false") {
+            *target = word == "true";
+            return;
+        }
+    }
+    problems->push_back(format("%s is not true or false", key));
+}
+
+// A list of text: an array of strings, or one string for a list of one,
+// as the start script's @(...) takes either. Empty entries are dropped.
+void readList(const Json& object, const char* key, std::vector<std::string>* target,
+              std::vector<std::string>* problems)
+{
+    const auto it = object.find(key);
+    if (it == object.end() || it->is_null())
+        return;
+    std::vector<std::string> out;
+    const auto take = [&out](const Json& item) {
+        if (!item.is_string())
+            return false;
+        const std::string text = trimmed(item.get<std::string>());
+        if (!text.empty())
+            out.push_back(text);
+        return true;
+    };
+    bool ok = true;
+    if (it->is_array()) {
+        for (const Json& item : *it)
+            ok = take(item) && ok;
+    } else {
+        ok = take(*it);
+    }
+    if (!ok) {
+        problems->push_back(format("%s is not a list of text", key));
+        return;
+    }
+    *target = std::move(out);
+}
+
+// The options' keys, in the order a file that has none of them gets them.
+constexpr const char* kOptionKeys[] = { "alias",           "images",       "imageFetch",
+                                        "imageMaxPixels",  "imageCacheMib", "thinkingLoop",
+                                        "answerRoom",      "lateSystemAsUser", "allowedHosts",
+                                        "trustedOrigins",  "buildInfo",    "promptK8" };
+
+bool isOptionKey(const std::string& key)
+{
+    for (const char* known : kOptionKeys)
+        if (key == known)
+            return true;
+    return false;
+}
+
+OrderedJson listValue(const std::vector<std::string>& items)
+{
+    OrderedJson array = OrderedJson::array();
+    for (const std::string& item : items)
+        array.push_back(item);
+    return array;
+}
+
+// An option's value as settings.json keeps it; nothing where the setting
+// is at its default, which leaves the key out of the file.
+std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::string& key)
+{
+    if (key == "alias" && !s.alias.empty())
+        return OrderedJson(s.alias);
+    if (key == "images" && !s.images)
+        return OrderedJson(false);
+    if (key == "imageFetch" && !s.imageFetch)
+        return OrderedJson(false);
+    if (key == "imageMaxPixels" && s.imageMaxPixels)
+        return OrderedJson(*s.imageMaxPixels);
+    if (key == "imageCacheMib" && s.imageCacheMib)
+        return OrderedJson(*s.imageCacheMib);
+    if (key == "thinkingLoop" && s.thinkingLoop)
+        return OrderedJson(*s.thinkingLoop);
+    if (key == "answerRoom" && s.answerRoom)
+        return OrderedJson(*s.answerRoom);
+    if (key == "lateSystemAsUser" && s.lateSystemAsUser)
+        return OrderedJson(true);
+    if (key == "allowedHosts" && !s.allowedHosts.empty())
+        return listValue(s.allowedHosts);
+    if (key == "trustedOrigins" && !s.trustedOrigins.empty())
+        return listValue(s.trustedOrigins);
+    if (key == "buildInfo" && !s.buildInfo.empty())
+        return OrderedJson(s.buildInfo);
+    if (key == "promptK8" && (s.promptK8 == "on" || s.promptK8 == "off"))
+        return OrderedJson(s.promptK8);
+    return std::nullopt;
+}
+
+} // namespace
+
+InstalledServer inspect(const ServerLayout& layout)
+{
+    InstalledServer server;
+    server.present = Paths::isFile(layout.exe());
+    server.hasManifest = Paths::isFile(layout.manifestFile());
+
+    std::string text;
+    if (!Paths::readFile(layout.packageFile(), &text))
+        return server;
+    const Json package = Json::parse(text, nullptr, false);
+    if (package.is_discarded() || !package.is_object())
+        return server;
+    server.version = textOf(package, "version");
+    server.commit = textOf(package, "commit");
+    server.vcRuntime = textOf(package, "vcRuntime");
+    return server;
+}
+
+ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
+{
+    ServerSettings settings;
+    if (warning)
+        warning->clear();
+
+    std::string text;
+    if (!Paths::readFile(layout.settingsFile(), &text))
+        return settings;
+    const Json file = Json::parse(text, nullptr, false);
+    if (file.is_discarded() || !file.is_object()) {
+        if (warning)
+            *warning = file.is_discarded()
+                ? "settings.json is not valid JSON; the defaults are used."
+                : "settings.json does not hold a JSON object; the defaults are used.";
+        return settings;
+    }
+
+    std::vector<std::string> problems;
+    readWhole(file, "port", 65535, &settings.port, &problems);
+    readWhole(file, "ctx", INT_MAX, &settings.ctx, &problems);
+    readWhole(file, "slots", INT_MAX, &settings.slots, &problems);
+    readText(file, "listen", &settings.listen, &problems);
+    // An empty key is no key: the default, and the default is none.
+    readText(file, "apiKey", &settings.apiKey, &problems);
+    if (!isUnset(file, "kvGib")) {
+        const std::optional<double> kvGib = numberOf(file["kvGib"]);
+        if (!kvGib)
+            problems.push_back("kvGib is not a number");
+        // Below 0 is what 0 is to the start script: the server sizes it.
+        else
+            settings.kvGib = std::max(0.0, *kvGib);
+    }
+    readText(file, "w4File", &settings.w4File, &problems);
+
+    namespace L = ServerLimits;
+    readText(file, "alias", &settings.alias, &problems);
+    settings.alias = trimmed(settings.alias);
+    readFlag(file, "images", &settings.images, &problems);
+    readFlag(file, "imageFetch", &settings.imageFetch, &problems);
+    readOption(file, "imageMaxPixels", L::kImagePixelsMin, L::kImagePixelsMax,
+               &settings.imageMaxPixels, &problems);
+    readOption(file, "imageCacheMib", L::kImageCacheMibMin, L::kImageCacheMibMax,
+               &settings.imageCacheMib, &problems);
+    readOption(file, "thinkingLoop", 0, L::kThinkingLoopMax, &settings.thinkingLoop, &problems);
+    readOption(file, "answerRoom", L::kAnswerRoomMin, L::kAnswerRoomMax, &settings.answerRoom,
+               &problems);
+    readFlag(file, "lateSystemAsUser", &settings.lateSystemAsUser, &problems);
+    readList(file, "allowedHosts", &settings.allowedHosts, &problems);
+    readList(file, "trustedOrigins", &settings.trustedOrigins, &problems);
+    readText(file, "buildInfo", &settings.buildInfo, &problems);
+    if (!isUnset(file, "promptK8")) {
+        std::string word;
+        readText(file, "promptK8", &word, &problems);
+        word = toLower(trimmed(word));
+        // The start script takes these two and passes nothing for anything
+        // else.
+        if (word == "on" || word == "off")
+            settings.promptK8 = word;
+        else if (file["promptK8"].is_string())
+            problems.push_back("promptK8 is not \"on\" or \"off\"");
+    }
+
+    if (warning && !problems.empty()) {
+        std::string joined;
+        for (const std::string& problem : problems)
+            joined += (joined.empty() ? "" : "; ") + problem;
+        *warning = "settings.json: " + joined + ". The default is used instead.";
+    }
+    return settings;
+}
+
+bool writeSettings(const ServerLayout& layout, const ServerSettings& settings, std::string* error)
+{
+    const std::string file = layout.settingsFile();
+
+    OrderedJson out = OrderedJson::object();
+    out["port"] = settings.port;
+    out["ctx"] = settings.ctx;
+    out["slots"] = settings.slots;
+    out["listen"] = settings.listen;
+    out["apiKey"] = settings.apiKey;
+
+    std::string text;
+    if (Paths::readFile(file, &text)) {
+        const OrderedJson old = OrderedJson::parse(text, nullptr, false);
+        if (!old.is_discarded() && old.is_object()) {
+            // The other keys where they were, after the known ones: the
+            // server's installer merges the file into its defaults the
+            // same way.
+            for (const auto& item : old.items()) {
+                if (isBaseKey(item.key()))
+                    continue;
+                // An option where it was, or out of the file once it is
+                // back at its default.
+                if (isOptionKey(item.key())) {
+                    if (std::optional<OrderedJson> value = optionValue(settings, item.key()))
+                        out[item.key()] = std::move(*value);
+                    continue;
+                }
+                out[item.key()] = item.key() == "kvGib"    ? kvGibValue(settings.kvGib)
+                                  : item.key() == "w4File" ? OrderedJson(settings.w4File)
+                                                           : item.value();
+            }
+        } else {
+            // The user may have meant something by it; it is kept beside
+            // the new file rather than lost.
+            std::string why;
+            if (!Paths::writeFileAtomically(file + ".bad", text, &why)) {
+                if (error)
+                    *error = "settings.json is not valid JSON, and could not be kept as "
+                             "settings.json.bad: " + why;
+                return false;
+            }
+            logWarning(lcServer) << "settings.json is not valid JSON; kept as settings.json.bad in"
+                                 << loggablePath(layout.root);
+        }
+    }
+    if (!out.contains("kvGib") && settings.kvGib != 0)
+        out["kvGib"] = kvGibValue(settings.kvGib);
+    if (!out.contains("w4File") && !settings.w4File.empty())
+        out["w4File"] = settings.w4File;
+    for (const char* key : kOptionKeys) {
+        if (out.contains(key))
+            continue;
+        if (std::optional<OrderedJson> value = optionValue(settings, key))
+            out[key] = std::move(*value);
+    }
+
+    if (!Paths::makePath(layout.root)) {
+        if (error)
+            *error = "the folder could not be made";
+        return false;
+    }
+    // Text that is not UTF-8 in a key kept from the file is written with
+    // U+FFFD rather than refused.
+    const std::string json =
+        out.dump(2, ' ', false, OrderedJson::error_handler_t::replace);
+    return Paths::writeFileAtomically(file, replaceAll(json, "\n", "\r\n") + "\r\n", error);
+}
+
+} // namespace nibbler::ServerInstallation

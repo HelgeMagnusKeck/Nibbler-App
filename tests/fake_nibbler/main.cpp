@@ -1,0 +1,505 @@
+// A stand-in for the Nibbler server, for the tests of ServerProcess: the
+// real one takes the GPU, and a test must never start it.
+//
+// The tests copy it to <folder>\bin\nibbler.exe, since the server is told
+// by its image's name. It takes the real server's arguments -- and, as the
+// real one does, prints its usage and ends with 2 at one it does not know;
+// --help prints the same usage and ends with 0. It uses --port, --host,
+// --ctx, --slots, --api-key, --models and --w4-file and takes the rest
+// without acting on them. It prints the real one's first line, then its
+// arguments ("fake: arguments: ...") and NIBBLER_PROMPT_K8 where that is
+// set ("fake: NIBBLER_PROMPT_K8=1"), for the tests to read in its log; it
+// reads the model files as the real
+// loader does -- so that the process's read counter moves -- and then
+// answers /health, /slots and /metrics in the real server's JSON, with
+// counters that grow over time so that speeds come out, until it is
+// killed. Plain Win32 and Winsock: nothing of the application's.
+//
+// The environment steers it:
+//
+//   FAKE_NIBBLER_READ=<ms>          reads every file under --models once,
+//                                   in 1 MB pieces, <ms> apart (0: at once)
+//   FAKE_NIBBLER_UNBUFFERED=1       reads them as the real loader does:
+//                                   unbuffered and overlapped, through an
+//                                   I/O completion port
+//   FAKE_NIBBLER_DELAY_MS=<ms>     waits this long before it listens
+//   FAKE_NIBBLER_FAIL=<message>     prints the message to stderr and exits
+//                                   with 1 before it listens, as the real
+//                                   one does on a PC it cannot run on
+//   FAKE_NIBBLER_EXIT_AFTER_MS=<ms> dies this long after it began to listen
+//   FAKE_NIBBLER_HELP=old           is a server from before 0.2: no
+//                                   --no-vision, --no-image-fetch or
+//                                   --image-* options
+//   FAKE_NIBBLER_HELP=0.2.1         is the 0.2.1 server: all of them but
+//                                   --no-image-fetch
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <string>
+#include <thread>
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+struct Options {
+    int port = 8085;
+    std::string host = "127.0.0.1";
+    int ctx = 196608;
+    int slots = 8;
+    std::string apiKey;
+    std::wstring models;
+    std::wstring w4File;
+};
+
+std::string narrow(const std::wstring& text)
+{
+    if (text.empty())
+        return {};
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                         nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size,
+                        nullptr, nullptr);
+    return out;
+}
+
+int environmentNumber(const char* name, int fallback)
+{
+    const char* value = std::getenv(name);
+    return value && *value ? std::atoi(value) : fallback;
+}
+
+// Which server it is: the newest, 0.2.1 (without --no-image-fetch), or
+// one from before 0.2 (without any picture option).
+enum Since { kAlways, kVision, kImageFetch };
+
+Since newest()
+{
+    const char* help = std::getenv("FAKE_NIBBLER_HELP");
+    if (help && std::string(help) == "old")
+        return kAlways;
+    if (help && std::string(help) == "0.2.1")
+        return kVision;
+    return kImageFetch;
+}
+
+// The real server's options, as its --help lists them: those that take a
+// value, those that do not, and the server that brought them.
+struct Known {
+    const wchar_t* name;
+    bool takesValue;
+    Since since;
+};
+
+constexpr Known kKnown[] = {
+    { L"--fake", false, kAlways },          { L"--host", true, kAlways },
+    { L"--port", true, kAlways },           { L"--alias", true, kAlways },
+    { L"--models", true, kAlways },         { L"--model-dir", true, kAlways },
+    { L"--drafter-dir", true, kAlways },    { L"--w4-file", true, kAlways },
+    { L"--api-key", true, kAlways },        { L"--ctx", true, kAlways },
+    { L"--slots", true, kAlways },          { L"--kv-gib", true, kAlways },
+    { L"--build-info", true, kAlways },     { L"--late-system-as-user", false, kAlways },
+    { L"--answer-room", true, kAlways },    { L"--thinking-loop", true, kAlways },
+    { L"--allowed-host", true, kAlways },   { L"--trusted-origin", true, kAlways },
+    { L"--no-vision", false, kVision },     { L"--image-max-pixels", true, kVision },
+    { L"--image-cache-mib", true, kVision }, { L"--no-image-fetch", false, kImageFetch },
+};
+
+const Known* known(const std::wstring& name)
+{
+    for (const Known& option : kKnown)
+        if (name == option.name && option.since <= newest())
+            return &option;
+    return nullptr;
+}
+
+// The usage, laid out as the real server's: one "  --option" line each.
+void usage()
+{
+    std::printf("nibbler - the Nibbler server (fake)\n");
+    std::printf("  --fake                 serve with the fake engine (no GPU)\n"
+                "  --host ADDR            listen address (127.0.0.1; 0.0.0.0 for the LAN)\n"
+                "  --port N               port (8086)\n"
+                "  --alias NAME           model id (qwen4-35b-a3b-nibbler)\n"
+                "  --models DIR           models folder\n"
+                "                         (default: the program's ..\\models if it exists)\n"
+                "  --model-dir DIR        checkpoint folder\n"
+                "  --drafter-dir DIR      DFlash 2 drafter folder\n"
+                "  --w4-file FILE         dense_w4 side file\n"
+                "  --api-key KEY          require this key on every route but /health\n"
+                "  --ctx N                context (524288)\n"
+                "  --slots N              requests at once (8)\n"
+                "  --kv-gib G             memory for the conversation cache in GiB (0: auto)\n"
+                "  --build-info TEXT      /props build_info\n"
+                "  --late-system-as-user  system messages after the first become user turns\n"
+                "  --answer-room N        tokens of a thinking request's cap kept for the answer\n"
+                "  --thinking-loop N      this many equal tokens in a row end the thinking (256; 0 off)\n"
+                "  --allowed-host NAME    without a key: a Host name to answer (\"*\" any)\n"
+                "  --trusted-origin URL   without a key: a web page origin allowed to POST (\"*\" any)\n");
+    if (newest() >= kVision)
+        std::printf("  --no-vision            no images and video\n"
+                    "  --image-max-pixels N   larger pictures are resized down to this many pixels\n"
+                    "                         (4194304 = 2048 x 2048, also the most)\n"
+                    "  --image-cache-mib N    the embedding cache of tower rows (512)\n");
+    if (newest() >= kImageFetch)
+        std::printf("  --no-image-fetch       do not fetch pictures from http(s) links\n");
+    std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
+}
+
+constexpr DWORD kPiece = 1u << 20;
+
+// One file through the cache, in pieces; the bytes read.
+long long readBuffered(const std::wstring& path, char* buffer, int delayMs)
+{
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return 0;
+    long long total = 0;
+    DWORD got = 0;
+    while (ReadFile(file, buffer, kPiece, &got, nullptr) && got > 0) {
+        total += got;
+        if (delayMs > 0)
+            Sleep(static_cast<DWORD>(delayMs));
+    }
+    CloseHandle(file);
+    return total;
+}
+
+// One file past the cache, overlapped, each piece's end taken from a
+// completion port: the real loader's way, whose reads the process's
+// counter has to show as well.
+long long readUnbuffered(const std::wstring& path, char* alignedBuffer, int delayMs)
+{
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED | FILE_FLAG_SEQUENTIAL_SCAN,
+                                    nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return 0;
+    const HANDLE port = CreateIoCompletionPort(file, nullptr, 1, 1);
+    long long total = 0;
+    unsigned long long offset = 0;
+    while (port) {
+        OVERLAPPED overlapped = {};
+        overlapped.Offset = static_cast<DWORD>(offset);
+        overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
+        if (!ReadFile(file, alignedBuffer, kPiece, nullptr, &overlapped) && GetLastError() != ERROR_IO_PENDING)
+            break;
+        DWORD got = 0;
+        ULONG_PTR key = 0;
+        OVERLAPPED* done = nullptr;
+        if (!GetQueuedCompletionStatus(port, &got, &key, &done, INFINITE) || got == 0)
+            break;
+        total += got;
+        offset += got;
+        if (delayMs > 0)
+            Sleep(static_cast<DWORD>(delayMs));
+        if (got < kPiece)
+            break;
+    }
+    CloseHandle(file);
+    if (port)
+        CloseHandle(port);
+    return total;
+}
+
+// Every file under `folder`, read once in pieces; the bytes read.
+long long readAll(const std::wstring& folder, char* buffer, bool unbuffered, int delayMs)
+{
+    long long total = 0;
+    WIN32_FIND_DATAW entry;
+    const HANDLE find = FindFirstFileW((folder + L"\\*").c_str(), &entry);
+    if (find == INVALID_HANDLE_VALUE)
+        return 0;
+    do {
+        const std::wstring name = entry.cFileName;
+        if (name == L"." || name == L"..")
+            continue;
+        const std::wstring path = folder + L"\\" + name;
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            total += readAll(path, buffer, unbuffered, delayMs);
+        else
+            total += unbuffered ? readUnbuffered(path, buffer, delayMs) : readBuffered(path, buffer, delayMs);
+    } while (FindNextFileW(find, &entry));
+    FindClose(find);
+    return total;
+}
+
+bool sendAll(SOCKET s, const std::string& data)
+{
+    size_t at = 0;
+    while (at < data.size()) {
+        const int sent = send(s, data.data() + at, static_cast<int>(data.size() - at), 0);
+        if (sent <= 0)
+            return false;
+        at += static_cast<size_t>(sent);
+    }
+    return true;
+}
+
+// What the server would report `seconds` after it began to listen: one
+// request a second on slot 0, read in its first 0.3 s (800 tokens of
+// 1000, the rest reused from the cache) and written in the rest (100
+// tokens), the finished ones in the totals.
+struct Counters {
+    long long finished = 0;
+    bool prefill = true;
+    long long prefillDone = 0;
+    long long generated = 0;
+};
+
+Counters countersAt(double seconds)
+{
+    Counters c;
+    c.finished = static_cast<long long>(std::floor(seconds));
+    const double into = seconds - static_cast<double>(c.finished);
+    c.prefill = into < 0.3;
+    c.prefillDone = c.prefill ? 200 + static_cast<long long>(800 * into / 0.3) : 1000;
+    c.generated = c.prefill ? 0 : static_cast<long long>(100 * (into - 0.3) / 0.7);
+    return c;
+}
+
+std::string slotsJson(const Options& options, double seconds)
+{
+    const Counters c = countersAt(seconds);
+    std::string out = "[";
+    for (int i = 0; i < options.slots; ++i) {
+        if (i > 0)
+            out += ", ";
+        char row[1024];
+        if (i == 0) {
+            std::snprintf(row, sizeof(row),
+                          "{\"id\": 0, \"n_ctx\": %d, \"is_processing\": true, \"state\": \"%s\", "
+                          "\"api\": \"chat\", \"model\": \"qwen4-35b-a3b-nibbler\", \"tok_s\": %.1f, "
+                          "\"generated\": %lld, \"max_tokens\": 4096, \"prompt_tokens\": 1000, "
+                          "\"prefill_done\": %lld, \"reused\": 200, \"ttft_s\": null, \"draft_len\": null, "
+                          "\"ctx_used\": %lld, \"drafts_offered\": 0, \"drafts_accepted\": 0, "
+                          "\"started\": 0, \"path\": \"/v1/chat/completions\", \"prompt_ms\": null, "
+                          "\"accept_pos\": null, \"accept_hist\": null, \"hit\": null}",
+                          options.ctx, c.prefill ? "prefill" : "decoding", c.prefill ? 0.0 : 100.0,
+                          c.generated, c.prefillDone, c.prefillDone + c.generated);
+        } else {
+            std::snprintf(row, sizeof(row),
+                          "{\"id\": %d, \"n_ctx\": %d, \"is_processing\": false, \"state\": \"idle\", "
+                          "\"api\": null, \"model\": null, \"tok_s\": 0, \"generated\": 0, "
+                          "\"max_tokens\": null, \"prompt_tokens\": 0, \"prefill_done\": 0, "
+                          "\"reused\": null, \"ttft_s\": null, \"draft_len\": null, \"ctx_used\": 0, "
+                          "\"drafts_offered\": null, \"drafts_accepted\": null, \"started\": null, "
+                          "\"path\": null, \"prompt_ms\": null, \"accept_pos\": null, "
+                          "\"accept_hist\": null, \"hit\": null}",
+                          i, options.ctx);
+        }
+        out += row;
+    }
+    return out + "]";
+}
+
+std::string metricsJson(const Options& options, double seconds, long long since)
+{
+    const Counters c = countersAt(seconds);
+    char out[1024];
+    std::snprintf(out, sizeof(out),
+                  "{\"requests\": [], \"totals\": {\"since\": %lld, \"requests\": %lld, "
+                  "\"prompt\": %lld, \"reused\": %lld, \"written\": %lld, \"prompt_ms\": 0, "
+                  "\"decode_ms\": 0, \"cost_input_per_million\": 0, \"cost_output_per_million\": 0, "
+                  "\"cost_cache_write_per_million\": 0, \"cost_cache_hit_per_million\": 0, "
+                  "\"cost_usd\": 0}, \"engine\": {\"eos_ids\": [248046, 248044], \"slots\": %d, "
+                  "\"queued\": 0, \"rounds\": 0, \"text_prompt\": 0}}",
+                  since, c.finished, 1000 * c.finished, 200 * c.finished, 100 * c.finished,
+                  options.slots);
+    return out;
+}
+
+void serve(SOCKET client, const Options& options, Clock::time_point listening, long long since)
+{
+    std::string head;
+    char buffer[4096];
+    while (head.find("\r\n\r\n") == std::string::npos && head.size() < 65536) {
+        const int got = recv(client, buffer, sizeof(buffer), 0);
+        if (got <= 0)
+            break;
+        head.append(buffer, static_cast<size_t>(got));
+    }
+    std::string path;
+    {
+        const size_t a = head.find(' ');
+        const size_t b = a == std::string::npos ? a : head.find(' ', a + 1);
+        if (b != std::string::npos)
+            path = head.substr(a + 1, b - a - 1);
+    }
+    std::string authorization;
+    {
+        std::string lower = head;
+        for (char& ch : lower)
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        const size_t at = lower.find("\r\nauthorization:");
+        if (at != std::string::npos) {
+            size_t from = at + 16;
+            while (from < head.size() && head[from] == ' ')
+                ++from;
+            authorization = head.substr(from, head.find("\r\n", from) - from);
+        }
+    }
+
+    const double seconds = std::chrono::duration<double>(Clock::now() - listening).count();
+    int status = 200;
+    std::string body;
+    const bool guarded = path == "/slots" || path == "/metrics";
+    if (guarded && !options.apiKey.empty() && authorization != "Bearer " + options.apiKey) {
+        status = 401;
+        body = "{\"error\": {\"message\": \"invalid api key\", \"type\": \"authentication_error\"}}";
+    } else if (path == "/health" || path == "/api/health") {
+        char text[256];
+        std::snprintf(text, sizeof(text),
+                      "{\"status\": \"ok\", \"max_context\": %d, \"model\": \"qwen4-35b-a3b-nibbler\", "
+                      "\"images\": false, \"api_key\": %s, \"loaded\": true, \"loading\": false, "
+                      "\"service\": \"nibbler\", \"percent\": null, \"swap\": null}",
+                      options.ctx, options.apiKey.empty() ? "false" : "true");
+        body = text;
+    } else if (path == "/slots") {
+        body = slotsJson(options, seconds);
+    } else if (path == "/metrics") {
+        body = metricsJson(options, seconds, since);
+    } else {
+        status = 404;
+        body = "{\"error\": {\"message\": \"not found\"}}";
+    }
+
+    const char* reason = status == 200 ? "OK" : status == 401 ? "Unauthorized" : "Not Found";
+    std::string out = "HTTP/1.1 " + std::to_string(status) + " " + reason + "\r\n";
+    out += "Content-Type: application/json\r\n";
+    out += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    out += "Connection: close\r\n\r\n";
+    out += body;
+    sendAll(client, out);
+    shutdown(client, SD_SEND);
+    closesocket(client);
+}
+
+} // namespace
+
+int wmain(int argc, wchar_t** argv)
+{
+    // Unbuffered, as the log is read while the process runs, and a killed
+    // process flushes nothing.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+
+    Options options;
+    std::string arguments;
+    for (int i = 1; i < argc; ++i) {
+        const std::wstring name = argv[i];
+        const Known* option = known(name);
+        // As the real one: anything it does not know -- --help among them
+        // -- prints the usage and ends it, with 0 for --help.
+        if (!option || (option->takesValue && i + 1 >= argc)) {
+            usage();
+            return name == L"--help" || name == L"-h" ? 0 : 2;
+        }
+        arguments += (arguments.empty() ? "" : " ") + narrow(name);
+        if (!option->takesValue)
+            continue;
+        const std::wstring value = argv[++i];
+        arguments += " [" + (name == L"--api-key" ? std::string("key") : narrow(value)) + "]";
+        if (name == L"--port")
+            options.port = _wtoi(value.c_str());
+        else if (name == L"--host")
+            options.host = narrow(value);
+        else if (name == L"--ctx")
+            options.ctx = _wtoi(value.c_str());
+        else if (name == L"--slots")
+            options.slots = _wtoi(value.c_str());
+        else if (name == L"--api-key")
+            options.apiKey = narrow(value);
+        else if (name == L"--models")
+            options.models = value;
+        else if (name == L"--w4-file")
+            options.w4File = value;
+    }
+    options.slots = options.slots < 1 ? 1 : options.slots > 64 ? 64 : options.slots;
+
+    // The real one's line, with the side file as it names one given apart.
+    const std::string side = options.w4File.empty() ? std::string()
+                                                    : ", side file " + narrow(options.w4File) + " (--w4-file)";
+    std::printf("nibbler: model files: %s (--models)%s\n", narrow(options.models).c_str(), side.c_str());
+    // What it was given, each value in brackets, for the tests.
+    std::printf("fake: arguments: %s\n", arguments.c_str());
+    if (const char* k8 = std::getenv("NIBBLER_PROMPT_K8"))
+        std::printf("fake: NIBBLER_PROMPT_K8=%s\n", k8);
+
+    if (const char* failure = std::getenv("FAKE_NIBBLER_FAIL"); failure && *failure) {
+        std::fprintf(stderr, "nibbler: %s\n", failure);
+        return 1;
+    }
+
+    const Clock::time_point loadBegan = Clock::now();
+    long long read = 0;
+    if (const int delay = environmentNumber("FAKE_NIBBLER_READ", -1); delay >= 0 && !options.models.empty()) {
+        // Page-aligned, as reads past the cache want their buffer.
+        void* buffer = VirtualAlloc(nullptr, kPiece, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (buffer) {
+            read = readAll(options.models, static_cast<char*>(buffer),
+                           environmentNumber("FAKE_NIBBLER_UNBUFFERED", 0) != 0, delay);
+            VirtualFree(buffer, 0, MEM_RELEASE);
+        }
+    }
+    if (const int delay = environmentNumber("FAKE_NIBBLER_DELAY_MS", 0); delay > 0)
+        Sleep(static_cast<DWORD>(delay));
+    const double loadSeconds = std::chrono::duration<double>(Clock::now() - loadBegan).count();
+    std::printf("load %.2f s (%.2f GB/s), fake engine\n", loadSeconds,
+                loadSeconds > 0 ? static_cast<double>(read) / 1e9 / loadSeconds : 0.0);
+
+    WSADATA data;
+    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+        std::fprintf(stderr, "nibbler: no sockets\n");
+        return 1;
+    }
+    const SOCKET listener = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                                       WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<u_short>(options.port));
+    if (inet_pton(AF_INET, options.host.c_str(), &address.sin_addr) != 1)
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (listener == INVALID_SOCKET
+        || bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0
+        || listen(listener, SOMAXCONN) != 0) {
+        std::fprintf(stderr, "nibbler: cannot listen on %s:%d (error %d)\n", options.host.c_str(),
+                     options.port, WSAGetLastError());
+        return 1;
+    }
+    const Clock::time_point listening = Clock::now();
+    const long long since = static_cast<long long>(std::time(nullptr));
+    std::printf("nibbler: engine, fake on http://%s:%d, context %d\n", options.host.c_str(),
+                options.port, options.ctx);
+
+    if (const int after = environmentNumber("FAKE_NIBBLER_EXIT_AFTER_MS", 0); after > 0) {
+        std::thread([after] {
+            Sleep(static_cast<DWORD>(after));
+            std::fprintf(stderr, "nibbler: fake engine failure after %d ms\n", after);
+            ExitProcess(3);
+        }).detach();
+    }
+
+    while (true) {
+        const SOCKET client = accept(listener, nullptr, nullptr);
+        if (client == INVALID_SOCKET)
+            break;
+        serve(client, options, listening, since);
+    }
+    closesocket(listener);
+    WSACleanup();
+    return 0;
+}

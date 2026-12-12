@@ -1,0 +1,82 @@
+#pragma once
+
+// A chart with real axes: values over time, two scales side by side, for
+// figures that differ twentyfold -- writing and reading speeds.
+
+#include "ThemedWidget.h"
+
+#include <string>
+#include <vector>
+
+namespace nibbler {
+
+// Lines over an x axis of seconds, each on the scale at the left or the
+// right:
+//
+//   o Writing, tok/s   o Reading, tok/s
+//   600 |    C++ new    | C# new     | 8,000
+//   400 |   /\__/\      |  __        | 6,000
+//   200 |__/      \_____|_/  \___    | 4,000
+//     0 +--------------------------- + 0
+//       0 s     30 s     1:00    1:30
+//
+// Each scale runs from zero to a round figure over its line's highest
+// point, in four steps, so the two share their gridlines. The x axis
+// starts at zero and grows with the points, never shorter than the least
+// span. Markers -- where a test began -- are dotted lines with their name
+// at the top, left out where it would run into the one before. The first
+// line is in the accent and faintly filled below, the second in the
+// chart's second colour (Theme::chartSecondary).
+class XyChart : public ThemedWidget
+{
+public:
+    enum class Scale { Left, Right };
+    // A line's colour: by its place (the first in the accent, the others in
+    // the second colour), or the one named.
+    enum class Tint { ByPlace, Accent, Secondary };
+
+    explicit XyChart(Widget* parent = nullptr);
+
+    // A line and its name in the legend; returns its index.
+    int addSeries(const std::string& name, Scale scale, Tint tint = Tint::ByPlace);
+    void addPoint(int series, double x, double y);
+    void addMarker(double x, const std::string& label);
+    // Every point and marker gone; the lines stay.
+    void clearPoints();
+    // The x axis's least span, in seconds.
+    void setMinimumSpan(double seconds);
+    // A scale's least top, for when its lines are low or not there yet.
+    void setScaleFloor(Scale scale, double floor);
+    // What it says while there are no points.
+    void setPlaceholder(const std::string& text);
+
+    Size sizeHint() const override;
+    Size minimumSizeHint() const override;
+
+protected:
+    void paintEvent(Painter& painter) override;
+
+private:
+    struct Point {
+        double x;
+        double y;
+    };
+    struct Series {
+        std::string name;
+        Scale scale;
+        Tint tint;
+        std::vector<Point> points;
+    };
+    struct Marker {
+        double x;
+        std::string label;
+    };
+
+    std::vector<Series> m_series;
+    std::vector<Marker> m_markers;
+    double m_minimumSpan = 60.0;
+    double m_floor[2] = { 1.0, 1.0 };
+    std::string m_placeholder;
+};
+
+} // namespace nibbler

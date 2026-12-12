@@ -1,0 +1,27 @@
+# ── CMake build trees ─────────────────────────────────────────────
+# build-debug/, build-release/ and any future build-<variant>/, at the
+# root only: anchored, so .claude/skills/build-and-test/ is not one.
+/build/
+/build-*/
+
+# ── IDE / tooling ─────────────────────────────────────────────────
+.vscode/
+.cache/
+# .claude/skills is shared; personal Claude Code settings are not.
+.claude/settings.local.json
+compile_commands.json
+# Personal CMake presets; CMakePresets.json would be the shared file.
+CMakeUserPresets.json
+# Python's bytecode cache, from running tools/make-icons.py.
+__pycache__/
+
+# ── Binaries produced by builds and packaging scripts ─────────────
+*.obj
+*.pdb
+*.ilk
+# Signing certificates: never in the repository.
+*.pfx
+*.cer
+
+# ── OS cruft ──────────────────────────────────────────────────────
+Thumbs.db

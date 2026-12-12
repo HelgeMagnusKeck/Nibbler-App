@@ -1,0 +1,479 @@
+#include "ServerController.h"
+
+#include "core/MainThread.h"
+#include "core/logging/LogCategories.h"
+#include "core/logging/LogManager.h"
+#include "core/settings/ServerAppSettings.h"
+#include "core/utils/Paths.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <filesystem>
+
+namespace nibbler {
+
+namespace {
+
+// How often the running server is asked for its numbers.
+constexpr int kPollIntervalMs = 1000;
+
+// What a server's options are kept for: its version, and its program's
+// size and time, so that a new build -- of the same version, even -- is
+// asked again. Empty where the program cannot be read.
+std::string programKey(const ServerLayout& layout, const InstalledServer& server)
+{
+    std::error_code error;
+    const std::filesystem::path exe = Paths::toFsPath(layout.exe());
+    const auto size = std::filesystem::file_size(exe, error);
+    if (error)
+        return {};
+    const auto time = std::filesystem::last_write_time(exe, error);
+    if (error)
+        return {};
+    return server.version + "|" + std::to_string(size) + "|"
+           + std::to_string(time.time_since_epoch().count());
+}
+
+} // namespace
+
+ServerController::ServerController(ServerAppSettings* settings)
+    : m_settings(settings)
+{
+    m_process.statusChanged.connect(this, [this](const ServerStatus& status) {
+        onStatusChanged(status);
+    });
+    m_monitor.updated.connect(this, [this](const ServerStats& stats) { statsUpdated.emit(stats); });
+    reinspect();
+}
+
+ServerController::~ServerController()
+{
+    m_releaseTask.stop();
+    m_scanTask.stop();
+    m_optionsTask.stop();
+}
+
+// ---------------------------------------------------------------------
+// Where, and what is there
+// ---------------------------------------------------------------------
+
+std::string ServerController::installFolder() const
+{
+    const std::string chosen = m_settings ? m_settings->installFolder() : std::string();
+    return chosen.empty() ? ServerLayout::defaultRoot() : chosen;
+}
+
+bool ServerController::setInstallFolder(const std::string& folder)
+{
+    if (busy() || serverActive())
+        return false;
+    if (m_settings)
+        m_settings->setInstallFolder(folder == ServerLayout::defaultRoot() ? std::string() : folder);
+    reinspect();
+    return true;
+}
+
+std::string ServerController::installFolderFor(const std::string& picked)
+{
+    if (picked.empty())
+        return picked;
+    if (ServerInstallation::inspect(ServerLayout(picked)).present)
+        return picked;
+    const size_t slash = picked.find_last_of('/');
+    std::string name = slash == std::string::npos ? picked : picked.substr(slash + 1);
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (name == "nibbler")
+        return picked;
+    // "D:/" keeps its one slash.
+    return picked.back() == '/' ? picked + "Nibbler" : picked + "/Nibbler";
+}
+
+void ServerController::reinspect()
+{
+    const ServerLayout where = layout();
+    Installation found;
+    found.server = ServerInstallation::inspect(where);
+    if (found.server.hasManifest) {
+        std::string error;
+        found.manifest = ModelManifest::load(where.manifestFile(), &error);
+        found.manifestError = error;
+        if (found.manifest)
+            found.models = ModelInstaller::inspect(where, *found.manifest);
+    }
+    found.settings = ServerInstallation::readSettings(where);
+    m_installation = std::move(found);
+    configureProcess();
+    detectServerOptions();
+    installationChanged.emit();
+}
+
+void ServerController::detectServerOptions()
+{
+    const ServerLayout where = layout();
+    const std::string key =
+        m_installation.server.present ? programKey(where, m_installation.server) : std::string();
+    // Known, or being asked, for this program already.
+    if (!key.empty() && key == m_serverOptionsOf)
+        return;
+    m_serverOptionsOf = key;
+    m_optionsTask.cancel();
+
+    const auto apply = [this](const ServerOptions& options) {
+        if (options == m_serverOptions)
+            return;
+        m_serverOptions = options;
+        m_process.setServerOptions(options);
+        serverOptionsChanged.emit();
+    };
+    if (key.empty()) {
+        apply(ServerOptions());
+        return;
+    }
+    if (m_settings && m_settings->serverOptionsOf() == key) {
+        const ServerOptions kept = ServerOptions::fromText(m_settings->serverOptions());
+        if (kept.known) {
+            apply(kept);
+            return;
+        }
+    }
+    apply(ServerOptions());
+    const std::string exe = where.exe();
+    m_optionsTask.start([this, exe, key, apply](const std::atomic<bool>& cancelled) {
+        std::string why;
+        const ServerOptions found = ServerOptions::probe(exe, &why);
+        if (cancelled.load())
+            return;
+        postSelf([this, key, found, why, apply] {
+            // Another program since, or another folder.
+            if (key != m_serverOptionsOf)
+                return;
+            if (!found.known) {
+                logWarning(lcServer) << "the server's options could not be read:" << why;
+                // Asked again at the next look at the installation.
+                m_serverOptionsOf.clear();
+                return;
+            }
+            logInfo(lcServer) << "the server takes" << found.toText();
+            if (m_settings) {
+                m_settings->setServerOptions(found.toText());
+                m_settings->setServerOptionsOf(key);
+            }
+            apply(found);
+        });
+    });
+}
+
+bool ServerController::saveSettings(const ServerSettings& settings, std::string* error)
+{
+    const ServerLayout where = layout();
+    if (!ServerInstallation::writeSettings(where, settings, error))
+        return false;
+    // As the file has them now, which is what the server's own start
+    // script would start it with.
+    m_installation.settings = ServerInstallation::readSettings(where);
+    // A server that is up goes on with what it was started with: its
+    // port, its key, for the stop and the numbers.
+    if (!serverActive())
+        configureProcess();
+    installationChanged.emit();
+    return true;
+}
+
+bool ServerController::restartNeeded() const
+{
+    return serverActive() && m_process.settings() != m_installation.settings;
+}
+
+void ServerController::restart()
+{
+    if (!serverActive()) {
+        start();
+        return;
+    }
+    if (status().state == ServerState::Stopping) {
+        m_restartPending = true;
+        return;
+    }
+    m_restartPending = true;
+    stop();
+}
+
+int ServerController::servingPort() const
+{
+    return serverActive() ? m_process.settings().port : m_installation.settings.port;
+}
+
+std::string ServerController::servingApiKey() const
+{
+    return serverActive() ? m_process.settings().apiKey : m_installation.settings.apiKey;
+}
+
+void ServerController::configureProcess()
+{
+    m_process.setLayout(layout());
+    m_process.setSettings(m_installation.settings);
+    m_process.setExpectedLoadBytes(m_installation.manifest ? m_installation.manifest->totalBytes() : 0);
+    if (m_settings)
+        m_process.setPreviousLoadSeconds(m_settings->loadMilliseconds() / 1000.0);
+    m_monitor.setEndpoint(m_installation.settings.port, m_installation.settings.apiKey);
+}
+
+bool ServerController::busy() const
+{
+    return installing();
+}
+
+// ---------------------------------------------------------------------
+// This PC
+// ---------------------------------------------------------------------
+
+void ServerController::checkPc()
+{
+    if (m_pcCheckRunning)
+        return;
+    m_pcCheckRunning = true;
+    pcChecked.emit();
+    // What a download would not have to write again: the files there, and
+    // the parts of those it stopped in.
+    const ModelInstaller::Status& models = m_installation.models;
+    PcCheck::runAsync(this, layout(), models.bytesPresent + models.bytesPartial,
+                      [this](std::vector<PcCheckItem> items) {
+                          m_pcCheck = std::move(items);
+                          m_pcCheckRunning = false;
+                          pcChecked.emit();
+                      });
+}
+
+// ---------------------------------------------------------------------
+// The release
+// ---------------------------------------------------------------------
+
+void ServerController::fetchRelease()
+{
+    if (m_releaseFetching)
+        return;
+    m_releaseFetching = true;
+    m_releaseError.clear();
+    releaseChanged.emit();
+    m_releaseTask.start([this](const std::atomic<bool>&) {
+        std::string error;
+        std::optional<ServerReleaseInfo> found = ServerRelease::fetchLatest(&error);
+        postSelf([this, found = std::move(found), error = std::move(error)] {
+            m_releaseFetching = false;
+            if (found) {
+                m_release = found;
+                m_releaseError.clear();
+            } else {
+                m_releaseError = error.empty() ? "The server's release could not be found." : error;
+                logWarning(lcServer) << "the latest release could not be read:" << m_releaseError;
+            }
+            releaseChanged.emit();
+        });
+    });
+}
+
+bool ServerController::updateAvailable() const
+{
+    if (!m_release || !m_installation.serverPresent())
+        return false;
+    // A server that does not say its version is taken as older.
+    if (m_installation.server.version.empty())
+        return true;
+    return ServerRelease::compareVersions(m_release->version, m_installation.server.version) > 0;
+}
+
+// ---------------------------------------------------------------------
+// Installing the server
+// ---------------------------------------------------------------------
+
+bool ServerController::installServer()
+{
+    if (!m_release || busy() || serverActive())
+        return false;
+    m_packageInstaller = std::make_unique<ServerPackageInstaller>(*m_release, layout());
+    m_packageInstaller->progress.connect(this, [this](const PackageProgress& progress) {
+        serverInstallProgress.emit(progress);
+    });
+    m_packageInstaller->finished.connect(this, [this](const PackageResult& result) {
+        if (result.ok)
+            logInfo(lcServer) << "server" << result.version << "installed";
+        else if (!result.cancelled)
+            logWarning(lcServer) << "the server could not be installed:" << result.error;
+        reinspect();
+        serverInstallFinished.emit(result);
+    });
+    m_packageInstaller->start();
+    return true;
+}
+
+void ServerController::cancelServerInstall()
+{
+    if (m_packageInstaller)
+        m_packageInstaller->cancel();
+}
+
+// ---------------------------------------------------------------------
+// The model
+// ---------------------------------------------------------------------
+
+void ServerController::scanModelSource(const std::string& folder)
+{
+    if (!m_installation.manifest)
+        return;
+    m_scanRunning = true;
+    const ModelManifest manifest = *m_installation.manifest;
+    const ServerLayout where = layout();
+    m_scanTask.start([this, folder, manifest, where](const std::atomic<bool>& cancelled) {
+        ModelInstaller::SourceScan scan = ModelInstaller::scanSource(
+            folder, manifest, where, [&cancelled] { return cancelled.load(); });
+        if (cancelled.load())
+            return;
+        postSelf([this, folder, scan = std::move(scan)] {
+            m_scanRunning = false;
+            modelSourceScanned.emit(folder, scan);
+        });
+    });
+}
+
+bool ServerController::installModels(const std::string& sourceFolder)
+{
+    if (!m_installation.manifest || busy() || serverActive())
+        return false;
+    ModelInstallOptions options;
+    options.layout = layout();
+    options.manifest = *m_installation.manifest;
+    options.sourceFolder = sourceFolder;
+    m_modelInstaller = std::make_unique<ModelInstaller>(std::move(options));
+    m_modelInstaller->progress.connect(this, [this](const ModelInstallProgress& progress) {
+        modelInstallProgress.emit(progress);
+    });
+    m_modelInstaller->finished.connect(this, [this](const ModelInstallResult& result) {
+        if (result.ok)
+            logInfo(lcServer) << "the model's files are in place:" << result.kept << "kept,"
+                              << result.linked << "linked," << result.copied << "copied,"
+                              << result.downloaded << "downloaded";
+        else if (!result.cancelled)
+            logWarning(lcServer) << "the model's files could not be put in place:" << result.error;
+        reinspect();
+        modelInstallFinished.emit(result);
+    });
+    m_modelInstaller->start();
+    return true;
+}
+
+void ServerController::cancelModelInstall()
+{
+    if (m_modelInstaller)
+        m_modelInstaller->cancel();
+}
+
+// ---------------------------------------------------------------------
+// The server
+// ---------------------------------------------------------------------
+
+bool ServerController::serverActive() const
+{
+    const ServerState state = status().state;
+    return state == ServerState::Starting || state == ServerState::Running
+        || state == ServerState::Stopping;
+}
+
+bool ServerController::canStart() const
+{
+    return m_installation.ready() && !busy();
+}
+
+void ServerController::start()
+{
+    if (!canStart())
+        return;
+    configureProcess();
+    m_process.start();
+}
+
+void ServerController::stop()
+{
+    m_process.stop();
+}
+
+void ServerController::toggle()
+{
+    switch (status().state) {
+    case ServerState::Starting:
+    case ServerState::Running:
+        stop();
+        break;
+    case ServerState::Stopped:
+    case ServerState::Failed:
+        start();
+        break;
+    case ServerState::Stopping:
+        break;
+    }
+}
+
+void ServerController::refresh()
+{
+    if (!m_installation.serverPresent())
+        return;
+    configureProcess();
+    m_process.refresh();
+}
+
+std::string ServerController::dashboardUrl() const
+{
+    return "http://127.0.0.1:" + std::to_string(servingPort()) + "/dashboard";
+}
+
+void ServerController::onStatusChanged(const ServerStatus& status)
+{
+    if (status.state != m_lastState) {
+        if (status.state == ServerState::Running) {
+            // What this start took, for the next one's progress.
+            if (status.startedHere && status.loadSeconds > 0 && m_settings)
+                m_settings->setLoadMilliseconds(
+                    static_cast<int>(std::lround(status.loadSeconds * 1000.0)));
+            // What the server was started with, which the file may no
+            // longer say.
+            m_monitor.setEndpoint(m_process.settings().port, m_process.settings().apiKey);
+            m_monitor.start(kPollIntervalMs);
+        } else if (m_lastState == ServerState::Running) {
+            m_monitor.stop();
+        }
+        m_lastState = status.state;
+    }
+    if (m_restartPending
+        && (status.state == ServerState::Stopped || status.state == ServerState::Failed)) {
+        m_restartPending = false;
+        // From the queue rather than from inside this change: the start's
+        // own changes then come after this one.
+        if (status.state == ServerState::Stopped)
+            postSelf([this] { start(); });
+    }
+    statusChanged.emit(status);
+}
+
+void ServerController::shutdown()
+{
+    m_releaseTask.cancel();
+    m_scanTask.cancel();
+    m_optionsTask.cancel();
+    m_restartPending = false;
+    if (m_packageInstaller)
+        m_packageInstaller->cancel();
+    if (m_modelInstaller)
+        m_modelInstaller->cancel();
+    m_monitor.stop();
+
+    // The server is left running, whoever started it: an installer
+    // closing the application, a sign-out or a Quit does not take the model
+    // away from the agents using it. The next start takes it on again
+    // (ServerProcess adopts a server serving the port), and Unload ends it.
+    const ServerStatus& now = status();
+    if (now.state == ServerState::Starting || now.state == ServerState::Running)
+        logInfo(lcServer) << "leaving the server running (PID" << now.pid << ")";
+}
+
+} // namespace nibbler

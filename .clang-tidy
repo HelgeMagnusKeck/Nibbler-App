@@ -1,0 +1,17 @@
+# Correctness-focused baseline. Run with the compile_commands.json the
+# build already exports, e.g.:
+#   clang-tidy -p build-debug src/core/settings/*.cpp
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  clang-analyzer-*,
+  performance-*,
+  -performance-no-automatic-move,
+  modernize-use-override,
+  modernize-use-nullptr,
+  readability-redundant-smartptr-get,
+  readability-redundant-string-cstr
+WarningsAsErrors: ''
+HeaderFilterRegex: '(src|tests)/.*'

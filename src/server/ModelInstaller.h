@@ -1,0 +1,200 @@
+#pragma once
+
+#include "core/Object.h"
+#include "core/Signal.h"
+#include "server/ModelManifest.h"
+#include "server/ServerLayout.h"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace nibbler {
+
+struct ModelInstallOptions {
+    // Where the files go: <root>\models\<dir>\<name>, the cache beside them.
+    ServerLayout layout;
+    ModelManifest manifest;
+    // A folder to take files from before downloading them: a previous
+    // installation, or a folder of files downloaded by hand. Searched with
+    // every folder under it for the manifest's files by name; only a file
+    // of the right size is a candidate, and every one is hashed before it
+    // counts. Empty: none.
+    std::string sourceFolder;
+    // A candidate on the target's own volume is hard linked rather than
+    // copied: no second 45 GB on the disk, and done in a moment. Copied
+    // when this is false, or the candidate is on another volume.
+    bool link = true;
+    // Hashes again even the files the cache trusts, as the server
+    // installer's -Verify does.
+    bool verifyAll = false;
+    // The download host; the tests point it at a server of their own.
+    std::string baseUrl = "https://huggingface.co";
+    // Where the files the manifest marks "bundled" are: an unpacked server
+    // package's models folder, laid out as <dir>\<name>. Empty: none.
+    std::string bundleFolder;
+    // A flag another thread sets to stop the job even while a download
+    // waits on a stalled connection (Http::Options::abort); start() points
+    // it at the installer's own. It must outlive the job.
+    const std::atomic<bool>* abort = nullptr;
+};
+
+struct ModelInstallProgress {
+    // Scanning: deciding what each file needs (sizes, the cache, the
+    // source folder); nothing is read or written. Checking: hashing a file
+    // that is there, or the part of a download an earlier run left.
+    // Linking: hashing a file just hard linked into place. Copying: copying
+    // a file from the source folder, hashing it on the way. Downloading:
+    // fetching a file, hashing it as it arrives.
+    enum class Phase { Scanning, Checking, Linking, Copying, Downloading, Done };
+    Phase phase = Phase::Scanning;
+    // The key of the file being worked on ("dir/name"); empty while
+    // scanning and when done.
+    std::string file;
+    // That file's place in the manifest, from 1; 0 while scanning. Done
+    // ends with fileIndex == fileCount.
+    int fileIndex = 0;
+    int fileCount = 0;
+    // That file's bytes in this phase: hashed, copied, or in the download
+    // so far (what an earlier run left included).
+    int64_t fileDone = 0;
+    int64_t fileTotal = 0;
+    // The whole job, for one progress bar: the bytes still to be read or
+    // written when the job began -- each file to download, copy or hash
+    // counts its size, a file kept counts nothing. When a file turns out
+    // wrong and has to be fetched after all, bytesTotal grows, and the bar
+    // steps back a little; bytesDone never passes it, never goes back,
+    // and ends equal to it.
+    int64_t bytesDone = 0;
+    int64_t bytesTotal = 0;
+    // The rate of the transfer under way, smoothed over a few seconds; 0
+    // when none.
+    double bytesPerSecond = 0;
+    // What is left of the whole job at its smoothed overall rate; -1 while
+    // that is unknown.
+    double secondsLeft = -1;
+};
+
+struct ModelInstallResult {
+    bool ok = false;
+    bool cancelled = false;
+    // What went wrong, in words for the user; empty when ok.
+    std::string error;
+    // The keys of the files that are missing or wrong at the end: those
+    // that failed, and on a cancel those not reached.
+    std::vector<std::string> failed;
+    // Files already right and left alone; files hard linked, copied and
+    // downloaded into place.
+    int kept = 0;
+    int linked = 0;
+    int copied = 0;
+    int downloaded = 0;
+};
+
+// Puts the server's model files in place: downloads them from Hugging
+// Face, or takes them from a folder the user picked, checks every one by
+// its SHA-256, and records what it checked in models\.verified.json.
+//
+// It does what the server's own installer (install.ps1) does to the
+// models folder, file for file, so that either can repair or update what
+// the other installed:
+//
+//   * a file there with the right size that the cache trusts is kept; one
+//     the cache does not trust is hashed, kept when right and replaced
+//     when not; one of the wrong size is replaced;
+//   * a file to get comes from the package's bundle (for a file marked
+//     "bundled") or the source folder, hard linked or copied and hashed,
+//     and failing those from Hugging Face; a download goes to <file>.part,
+//     resumes what an earlier run left there, and is renamed into place
+//     only once its hash is right;
+//   * the cache is saved after every file, so a run that is cut short
+//     keeps what it got;
+//   * at the end, any *.safetensors the manifest does not name is removed
+//     from the manifest's folders -- the server loads every one it finds --
+//     and the cache forgets files the manifest no longer has.
+//
+// Beyond the installer, it checks first that the target's volume can hold
+// what is still to fetch, and drops a download's leftover .part once its
+// file is in place and right by other means.
+//
+// A job of 45 GB runs for a long time; start() runs it on a worker thread
+// and reports through the signals, on the main thread. run() is the job
+// itself, on the calling thread, for the tests.
+class ModelInstaller : public Object
+{
+public:
+    explicit ModelInstaller(ModelInstallOptions options);
+    // Cancels a job under way and waits for its worker to stop.
+    ~ModelInstaller() override;
+
+    // Starts the job on a worker thread. Nothing when one is running.
+    void start();
+    // Asks the job to stop at its next chance: within a moment, with what
+    // is finished kept and a download's .part left to resume.
+    void cancel();
+    // From start() until `finished` is emitted.
+    bool isRunning() const;
+
+    // On the main thread, at most about ten times a second, and at every
+    // change of phase or file.
+    Signal<ModelInstallProgress> progress;
+    // On the main thread, once per start(), after the last progress.
+    Signal<ModelInstallResult> finished;
+
+    // The job, on the calling thread. `onProgress` hears it as `progress`
+    // does, at most about ten times a second and at every change of phase
+    // or file, ending with Done; `cancelled`, asked often, ends it early.
+    // Either may be empty.
+    static ModelInstallResult
+    run(const ModelInstallOptions& options,
+        const std::function<void(const ModelInstallProgress&)>& onProgress,
+        const std::function<bool()>& cancelled);
+
+    // What an installation has, quickly: no hashing, the cache taken at
+    // its word.
+    struct Status {
+        int files = 0;
+        // There with the right size.
+        int present = 0;
+        // There with the right size, and vouched for by the cache.
+        int trusted = 0;
+        int64_t bytesTotal = 0;
+        int64_t bytesPresent = 0;
+        int64_t bytesTrusted = 0;
+        // Of the files not there yet, what their .part files hold: a
+        // download goes on from it.
+        int64_t bytesPartial = 0;
+        // Every file there and trusted: a job would have nothing to do.
+        bool complete() const { return files > 0 && trusted == files; }
+    };
+    static Status inspect(const ServerLayout& layout, const ModelManifest& manifest);
+
+    // What a source folder holds for the manifest, by name and size, no
+    // hashing: for the wizard to say "17 of 17 files found (45.3 GB)"
+    // before anything is copied. Files inside the target's own models
+    // folder do not count.
+    struct SourceScan {
+        // Manifest files with at least one candidate, and their bytes.
+        int found = 0;
+        int64_t bytes = 0;
+        // Of those, how many have a candidate on the target's volume, which
+        // a job with `link` would hard link rather than copy.
+        int sameVolume = 0;
+        // The keys of the manifest files with no candidate.
+        std::vector<std::string> missing;
+    };
+    static SourceScan scanSource(const std::string& folder, const ModelManifest& manifest,
+                                 const ServerLayout& layout,
+                                 const std::function<bool()>& cancelled = {});
+
+private:
+    ModelInstallOptions m_options;
+    std::thread m_worker;
+    std::atomic<bool> m_cancel { false };
+    std::atomic<bool> m_running { false };
+};
+
+} // namespace nibbler
