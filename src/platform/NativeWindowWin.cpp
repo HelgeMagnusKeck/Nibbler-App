@@ -270,6 +270,31 @@ bool filterMessage(HitTestFilter& filter, HWND hwnd, UINT message, WPARAM wParam
         *result = ncActivateUnpainted(hwnd, wParam);
         return true;
     }
+
+    // ---------------------------------------------------------
+    // WM_ERASEBKGND -- the window's own surface clear
+    // ---------------------------------------------------------
+    // The frames go to a DirectComposition visual over the window
+    // (D3D11Renderer), and under it DWM still composes the window's GDI
+    // surface, which nothing draws into: GLFW answers this message without
+    // painting. Where the frame is transparent -- over Mica, all of it but
+    // the content -- that surface shows. Shown from hidden straight into
+    // maximised, as the main window comes up when it was left maximised
+    // (MainWindow::applyPendingWindowState(), before glfwShowWindow), the
+    // surface is left as the system made it, which showed white, and
+    // stayed so: a white sheet over the whole window, and once restored
+    // and maximised again over the rectangle it had restored, as the
+    // surface keeps its old pixels when it grows. Black there is clear, the frame
+    // being extended into the whole client area (setBackgroundEffect());
+    // without an effect the opaque frame covers it.
+    if (message == WM_ERASEBKGND) {
+        RECT client = {};
+        GetClientRect(hwnd, &client);
+        FillRect(reinterpret_cast<HDC>(wParam), &client,
+                 static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        *result = 1;
+        return true;
+    }
     // Active now: a background effect's material that waited for it goes
     // on (NativeWindow::setBackgroundEffect()). The message goes on to
     // GLFW as ever.

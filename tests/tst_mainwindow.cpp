@@ -360,3 +360,67 @@ NIBBLER_TEST_CASE(thePaneToggleIsInTheTitleBar)
     nav->show();
     NIBBLER_VERIFY(!toggle->isHidden());
 }
+
+namespace {
+
+// The window's messages, as the loop would dispatch them: the paints the
+// last change asked for among them.
+void dispatchPending()
+{
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+// What the window's GDI surface holds at `at`, in client pixels: the
+// surface DWM composes under the frames, which show it wherever they are
+// transparent (over Mica, nearly all of the window).
+COLORREF surfaceAt(const MainWindow& window, POINT at)
+{
+    HDC dc = GetDC(handleOf(window));
+    const COLORREF color = GetPixel(dc, at.x, at.y);
+    ReleaseDC(handleOf(window), dc);
+    return color;
+}
+
+} // namespace
+
+// The window's own surface under the frames stays clear (black, which the
+// frame extended into the client area makes transparent) -- also when the
+// window comes up maximised, which is shown from hidden straight into the
+// maximised size, and had the surface filled white: a white sheet over the
+// whole window, and over the restored rectangle after a restore and a
+// maximise, behind the transparent page.
+NIBBLER_TEST_CASE(itsSurfaceStaysClearWhenItComesUpMaximised)
+{
+    Application app("Nibbler test", Size(800, 600));
+    saveUsersGeometry(UiInterfaceSettings::WindowStateMaximized);
+    MainWindow window;
+    window.present();
+    dispatchPending();
+    NIBBLER_VERIFY(NativeWindow::isMaximized(&window));
+
+    RECT client;
+    GetClientRect(handleOf(window), &client);
+    const POINT middle = { client.right / 2, client.bottom / 2 };
+    NIBBLER_COMPARE(static_cast<unsigned long>(surfaceAt(window, middle)), 0ul);
+
+    // Restored and maximised again: inside the restored rectangle, and
+    // outside it.
+    NativeWindow::restoreWithAnimation(&window);
+    dispatchPending();
+    NIBBLER_VERIFY(!NativeWindow::isMaximized(&window));
+    RECT restored;
+    GetWindowRect(handleOf(window), &restored);
+    POINT inside = { (restored.left + restored.right) / 2, (restored.top + restored.bottom) / 2 };
+    NativeWindow::maximizeWithAnimation(&window);
+    dispatchPending();
+    NIBBLER_VERIFY(NativeWindow::isMaximized(&window));
+    ScreenToClient(handleOf(window), &inside);
+    GetClientRect(handleOf(window), &client);
+    const POINT outside = { client.right - 20, client.bottom - 20 };
+    NIBBLER_COMPARE(static_cast<unsigned long>(surfaceAt(window, inside)), 0ul);
+    NIBBLER_COMPARE(static_cast<unsigned long>(surfaceAt(window, outside)), 0ul);
+}

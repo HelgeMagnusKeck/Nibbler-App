@@ -61,7 +61,7 @@ its remote control.
    The [server's page](https://github.com/HelgeMagnusKeck/Nibbler#api-compatibility) lists
    everything it understands.
 
-> **Coming from Nibbler App 0.1.0?** Version 0.1.0 can't update itself. Install 0.2.0 once by
+> **Coming from Nibbler App 0.1.0?** Version 0.1.0 can't update itself. Install 0.2.1 (or newer) once by
 > hand, the same way as above: the installer replaces the old version and your settings stay, as
 > do the server and the model. From then on the app updates itself. The *Model view* also needs
 > the server 0.3.0 or newer: *Check for updates* in the *Server* card on Home finds it.
