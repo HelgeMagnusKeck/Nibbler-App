@@ -207,6 +207,88 @@ RectF SpeedChart::ruleBand() const
                  static_cast<float>(m_chartHeight > 0 ? m_chartHeight : style.chartHeight));
 }
 
+Rect SpeedChart::plotRect() const
+{
+    const int top = static_cast<int>(std::floor(ruleBand().y));
+    return Rect(0, top, width(), std::max(0, height() - top));
+}
+
+void SpeedChart::placePlotWidget()
+{
+    if (m_plotWidget)
+        m_plotWidget->setGeometry(plotRect());
+}
+
+void SpeedChart::setPlotWidget(Widget* widget)
+{
+    if (m_plotWidget == widget)
+        return;
+    if (m_plotWidget)
+        m_plotWidget->hide();
+    m_plotWidget = widget;
+    if (m_plotWidget) {
+        m_plotWidget->setParent(this);
+        m_plotWidget->setVisible(m_plotWidgetShown);
+        placePlotWidget();
+    }
+    update();
+}
+
+void SpeedChart::setPlotWidgetShown(bool shown)
+{
+    if (shown == m_plotWidgetShown)
+        return;
+    m_plotWidgetShown = shown;
+    if (m_plotWidget) {
+        placePlotWidget();
+        m_plotWidget->setVisible(shown);
+    }
+    update();
+}
+
+void SpeedChart::setPlotClickable(bool clickable)
+{
+    m_plotClickable = clickable;
+    m_plotPressed = false;
+    // Moves with no button down, for the hand over the plot alone.
+    setMouseTracking(clickable);
+    if (!clickable)
+        setCursor(CursorShape::Arrow);
+}
+
+void SpeedChart::resizeEvent(const Size& oldSize, const Size& newSize)
+{
+    ThemedWidget::resizeEvent(oldSize, newSize);
+    placePlotWidget();
+}
+
+void SpeedChart::mouseMoveEvent(MouseEvent& e)
+{
+    if (m_plotClickable)
+        setCursor(plotRect().contains(e.pos) ? CursorShape::PointingHand : CursorShape::Arrow);
+    ThemedWidget::mouseMoveEvent(e);
+}
+
+void SpeedChart::mousePressEvent(MouseEvent& e)
+{
+    if (!m_plotClickable || e.button != MouseButton::Left || !plotRect().contains(e.pos)) {
+        ThemedWidget::mousePressEvent(e);
+        return;
+    }
+    m_plotPressed = true;
+}
+
+void SpeedChart::mouseReleaseEvent(MouseEvent& e)
+{
+    if (e.button != MouseButton::Left || !m_plotPressed) {
+        ThemedWidget::mouseReleaseEvent(e);
+        return;
+    }
+    m_plotPressed = false;
+    if (m_plotClickable && plotRect().contains(e.pos))
+        plotClicked.emit();
+}
+
 Size SpeedChart::sizeHint() const
 {
     const QuickSettingsStyle style = quickSettingsStyle();
@@ -228,7 +310,7 @@ void SpeedChart::paintEvent(Painter& painter)
     const float h = static_cast<float>(height());
     const float textLeft = static_cast<float>(m_insetLeft);
     const float textRight = w - static_cast<float>(m_insetRight);
-    const Color colors[2] = { t.accentFill, t.chartSecondary };
+    const Color colors[2] = { t.chartWriting, t.chartReading };
     const Series* series[2] = { &m_left, &m_right };
 
     painter.save();
@@ -240,13 +322,18 @@ void SpeedChart::paintEvent(Painter& painter)
     const float scaleTop = std::floor(band.y) + 0.5f;
     const RectF area(0.0f, scaleTop, w, h - kLineWidth / 2.0f - scaleTop);
 
+    // Another drawing in the plot's place: neither rules nor lines.
+    const bool lines = !(m_plotWidget && m_plotWidgetShown);
+
     // Furthest back, the dotted rules: at the scale's top and its middle.
-    dottedRule(painter, band.x, band.x + band.width, std::floor(area.y), t.dividerStroke);
-    dottedRule(painter, band.x, band.x + band.width, std::floor(area.y + area.height / 2.0f),
-               t.dividerStroke);
+    if (lines) {
+        dottedRule(painter, band.x, band.x + band.width, std::floor(area.y), t.dividerStroke);
+        dottedRule(painter, band.x, band.x + band.width, std::floor(area.y + area.height / 2.0f),
+                   t.dividerStroke);
+    }
 
     // The lines, the right corner's under the left's.
-    for (int i = 1; i >= 0; --i) {
+    for (int i = lines ? 1 : -1; i >= 0; --i) {
         const Color& color = colors[i];
         for (const std::vector<PointF>& run : sparklineRuns(series[i]->samples, m_floor, area, m_capacity)) {
             if (run.size() == 1) {

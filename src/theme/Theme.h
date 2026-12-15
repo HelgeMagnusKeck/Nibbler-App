@@ -153,10 +153,12 @@ struct Theme {
     // window's solid ground (SolidBackgroundFillColorBase), darker than
     // the flyout's in Dark and Light alike.
     Color flyoutFooterBackground;
-    // A chart's second series, beside one in the accent: an amber, far
-    // from any blue the accent may be and told apart from it with every
-    // kind of colour blindness; on the flyout's ground, 3:1 at least.
-    Color chartSecondary;
+    // The charts' two speeds in Nibbler's own colours, the ones the README
+    // and the server's dashboard draw them in: writing a blue, reading an
+    // orange, whatever the system's accent is. Only the data takes them;
+    // the controls round a chart keep the accent.
+    Color chartWriting;
+    Color chartReading;
     // A console's ground (ConsoleView): a terminal's, solid under its text.
     Color consoleBackground;
 

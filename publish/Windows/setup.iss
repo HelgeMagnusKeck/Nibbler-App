@@ -87,6 +87,16 @@ ArchitecturesInstallIn64BitMode=arm64
 ; below is part of Windows from 10 on. An older system is told so rather
 ; than given a program that does not start.
 MinVersion=10.0
+; Inno's default, written out as the application's own update rests on
+; it: the Restart Manager closes the programs that hold a file this
+; installs. That is Nibbler.exe -- the application, which takes the
+; Restart Manager's request as Quit -- and nothing else: the server,
+; nibbler.exe, runs from %LOCALAPPDATA%\Nibbler\bin, holds none of
+; these files, and runs on through an update. The update
+; (src/app/AppUpdater.cpp) starts this silent with /CLOSEAPPLICATIONS
+; /NORESTARTAPPLICATIONS /RESTARTAPP=1, and [Run] below starts the new
+; version.
+CloseApplications=yes
 
 ; English only, as the application is.
 [Languages]
@@ -124,3 +134,20 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#AppFileName}"; WorkingDir: "{ap
 [Run]
 Filename: "{app}\{#AppFileName}"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; \
     Flags: postinstall runasoriginaluser skipifsilent nowait; Tasks: StartAfterInstall
+; The application's own update: it starts this installer silent, and not
+; elevated, with /RESTARTAPP=1. The installer asks Windows for an
+; administrator itself, closes the application (CloseApplications above),
+; and here, once the files are in place, starts the new version as the
+; user who clicked Update -- runasoriginaluser, not as the administrator
+; the installer runs as -- with --updated, which brings its window up on
+; Home. Not postinstall: a silent setup runs these entries itself.
+Filename: "{app}\{#AppFileName}"; Parameters: "--updated"; WorkingDir: "{app}"; \
+    Flags: nowait runasoriginaluser; Check: RestartAppRequested
+
+[Code]
+// Whether the installer was started with /RESTARTAPP=1: by the
+// application's update, which it has closed and is to start again.
+function RestartAppRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:RESTARTAPP|0}') = '1';
+end;

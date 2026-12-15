@@ -1,17 +1,22 @@
 #pragma once
 
+#include "server/ExpertRoutes.h"
 #include "ui/Widget.h"
 
+#include <memory>
 #include <string>
 
 namespace nibbler {
 
+class ExpertGrid;
 class InfoBar;
+class RoutesFeed;
 class Label;
 class ProgressBar;
 class PushButton;
 class ServerController;
 class SpeedChart;
+class UiInterfaceSettings;
 struct ModelInstallProgress;
 struct PackageProgress;
 
@@ -35,10 +40,24 @@ struct PackageProgress;
 // Until the setup is through an info bar says so in the speeds' place, and
 // leads to it; one that asks for a repair or shows a failure stands over
 // them and leads to the window as well.
+//
+// A click on the graph -- the lines' area, under the figures, with the
+// pointing hand over it -- switches it to the Model view's grid of the
+// experts, the heat cells alone (ExpertGrid::setCellsOnly()) in the same
+// place, and back on the next. The figures and everything else stay. The
+// choice is kept (UiInterfaceSettings::flyoutGraph()). The grid follows
+// the page's column order -- the RoutesFeed's, shared with the page -- and
+// the routes are asked for only while the flyout is up with the grid on
+// show; a server without the route leaves the grid empty, unsaid.
 class FlyoutView : public Widget
 {
 public:
-    FlyoutView(ServerController* controller, Widget* parent = nullptr);
+    // `feed`: the routes' poller and order the page shares; none, the
+    // flyout makes its own. `ui`: where the graph's choice is kept; none,
+    // it lasts as long as the view.
+    FlyoutView(ServerController* controller, Widget* parent = nullptr,
+               std::shared_ptr<RoutesFeed> feed = nullptr, UiInterfaceSettings* ui = nullptr);
+    ~FlyoutView() override;
 
     // The main window asked for: the info bar's button.
     Signal<> openRequested;
@@ -74,6 +93,24 @@ public:
     void clickGear();
     SpeedChart* speedChart() const { return m_chart; }
 
+    // What the graph shows: the speeds' lines, or the experts' grid.
+    enum class Graph { Speeds, Experts };
+    Graph graph() const { return m_graph; }
+    void setGraph(Graph graph);
+    // What a click on the graph does.
+    void toggleGraph();
+    // The grid in the lines' place, and its tokens.
+    ExpertGrid* expertGrid() const { return m_grid; }
+    const ExpertActivity& expertActivity() const { return m_activity; }
+    RoutesFeed* routesFeed() const { return m_feed.get(); }
+    // Whether the routes are being asked for, for the flyout: up, with the
+    // grid on show.
+    bool isPollingRoutes() const;
+
+protected:
+    void showEvent() override;
+    void hideEvent() override;
+
 private:
     class Footer;
     class FooterText;
@@ -83,8 +120,17 @@ private:
     // Which of the info bar and the chart show, and the room round them.
     void arrange(bool infoShown, bool chartShown);
     void showInstallProgress(const std::string& what, double fraction);
+    // Asks for the routes where the grid is on show in a flyout that is
+    // up, stops where not.
+    void updateRoutes();
 
     ServerController* m_controller;
+    std::shared_ptr<RoutesFeed> m_feed;
+    UiInterfaceSettings* m_ui;
+    Graph m_graph = Graph::Speeds;
+    bool m_routesWanted = false;
+    ExpertActivity m_activity;
+    ExpertGrid* m_grid = nullptr;
     bool m_setupDone = false;
 
     Widget* m_upper;

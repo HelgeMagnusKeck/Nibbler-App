@@ -2,7 +2,9 @@
 
 #include "DisplayText.h"
 #include "PageKit.h"
+#include "RoutesFeed.h"
 #include "ServerController.h"
+#include "core/settings/UiInterfaceSettings.h"
 #include "icons/IconEngine.h"
 #include "platform/ShellOpen.h"
 #include "theme/PlatformStyle.h"
@@ -11,6 +13,7 @@
 #include "ui/Font.h"
 #include "ui/Layout.h"
 #include "ui/Painter.h"
+#include "widgets/ExpertGrid.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
 #include "widgets/ProgressBar.h"
@@ -260,10 +263,14 @@ private:
     bool m_pressed = false;
 };
 
-FlyoutView::FlyoutView(ServerController* controller, Widget* parent)
+FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared_ptr<RoutesFeed> feed,
+                       UiInterfaceSettings* ui)
     : Widget(parent)
     , m_controller(controller)
+    , m_feed(feed ? std::move(feed) : std::make_shared<RoutesFeed>(controller))
+    , m_ui(ui)
 {
+    m_activity.setShape(RoutesFeed::kDefaultLayers, RoutesFeed::kDefaultExperts, RoutesFeed::kDefaultTopK);
     const QuickSettingsStyle style = quickSettingsStyle();
 
     auto* layout = new VBoxLayout(this);
@@ -290,6 +297,32 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent)
     m_chart->setFloor(kSpeedFloor);
     m_chart->setCapacity(static_cast<int>(ServerMonitor::kHistory));
     layout->addWidget(m_chart, 1);
+    // The experts' grid in the lines' place, the cells alone, in the
+    // page's column order; a click on the graph switches between them.
+    m_grid = new ExpertGrid(&m_activity);
+    m_grid->setCellsOnly(true);
+    m_grid->setOrder(&m_feed->order());
+    m_chart->setPlotWidget(m_grid);
+    m_chart->setPlotClickable(true);
+    m_chart->plotClicked.connect(this, [this] { toggleGraph(); });
+    m_graph = m_ui && m_ui->flyoutGraph() == UiInterfaceSettings::FlyoutGraphExperts ? Graph::Experts
+                                                                                     : Graph::Speeds;
+    m_chart->setPlotWidgetShown(m_graph == Graph::Experts);
+    // The feed's answers while the grid asks; the page may be asking
+    // while the flyout is away, and a grid that does not paint would only
+    // pile the tokens up. Whatever is not tokens leaves the grid as it is:
+    // empty, fading, with nothing said.
+    m_feed->received.connect(this, [this](const RoutesReply& reply, double) {
+        if (!m_routesWanted || !reply.ok())
+            return;
+        const int topK = reply.topK > 0 ? reply.topK
+                       : (m_activity.topK() > 0 ? m_activity.topK() : RoutesFeed::kDefaultTopK);
+        m_activity.setShape(reply.layers, reply.experts, topK);
+        for (const RouteToken& token : reply.tokens)
+            m_activity.push(token);
+        m_grid->refreshAnimation();
+        m_grid->update();
+    });
 
     // Below, under the hairline: the button that loads and unloads the
     // model -- a glyph, as the gear is, in the text colour -- at the left;
@@ -355,6 +388,66 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent)
     refresh();
 }
 
+FlyoutView::~FlyoutView()
+{
+    m_feed->setWanted(this, false);
+}
+
+void FlyoutView::setGraph(Graph graph)
+{
+    if (graph == m_graph)
+        return;
+    m_graph = graph;
+    if (m_ui)
+        m_ui->setFlyoutGraph(graph == Graph::Experts ? UiInterfaceSettings::FlyoutGraphExperts
+                                                     : UiInterfaceSettings::FlyoutGraphSpeeds);
+    m_chart->setPlotWidgetShown(graph == Graph::Experts);
+    updateRoutes();
+}
+
+void FlyoutView::toggleGraph()
+{
+    setGraph(m_graph == Graph::Speeds ? Graph::Experts : Graph::Speeds);
+}
+
+bool FlyoutView::isPollingRoutes() const
+{
+    return m_routesWanted && m_feed->isPolling();
+}
+
+void FlyoutView::showEvent()
+{
+    Widget::showEvent();
+    updateRoutes();
+}
+
+void FlyoutView::hideEvent()
+{
+    Widget::hideEvent();
+    updateRoutes();
+}
+
+void FlyoutView::updateRoutes()
+{
+    if (!m_grid)
+        return;
+    const bool wanted = m_graph == Graph::Experts && m_grid->isVisible();
+    if (wanted == m_routesWanted)
+        return;
+    m_routesWanted = wanted;
+    if (wanted) {
+        // From nothing: what was lit when the flyout went away is long
+        // past.
+        const int layers = m_activity.layers();
+        const int experts = m_activity.experts();
+        const int topK = m_activity.topK();
+        m_activity = ExpertActivity();
+        m_activity.setShape(layers, experts, topK);
+    }
+    m_feed->setWanted(this, wanted);
+    m_grid->refreshAnimation();
+}
+
 ProgressBar* FlyoutView::progressBar() const
 {
     return m_footer->progress;
@@ -407,6 +500,7 @@ void FlyoutView::arrange(bool infoShown, bool chartShown)
     m_info->setVisible(infoShown);
     m_upper->setVisible(infoShown);
     m_chart->setVisible(chartShown);
+    updateRoutes();
 }
 
 void FlyoutView::refresh()

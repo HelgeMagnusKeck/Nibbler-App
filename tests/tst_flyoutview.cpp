@@ -1,13 +1,19 @@
 #define NIBBLER_TEST_SUITE "TestFlyoutView"
+// Before anything that brings in windows.h: winsock2 has to come first.
+#include "LoopbackHttpServer.h"
+
 #include "NibblerTest.h"
 #include "TempDir.h"
 
 #include "app/FlyoutView.h"
+#include "app/RoutesFeed.h"
 #include "app/ServerController.h"
 #include "core/MainThread.h"
 #include "core/settings/SettingsManager.h"
+#include "core/settings/UiInterfaceSettings.h"
 #include "theme/PlatformStyle.h"
 #include "ui/Application.h"
+#include "widgets/ExpertGrid.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
 #include "widgets/ProgressBar.h"
@@ -22,6 +28,7 @@
 #include <vector>
 
 using namespace nibbler;
+using nibbler::test::LoopbackHttpServer;
 using nibbler::test::TempDir;
 
 // What the tray icon's flyout holds, framed as Windows' Quick Settings:
@@ -80,6 +87,30 @@ bool shows(Widget* root, const std::string& text)
     return std::any_of(labels.begin(), labels.end(), [&text](const Label* label) {
         return label->text() == text && !label->isHidden();
     });
+}
+
+int closedPort()
+{
+    LoopbackHttpServer gone([](const LoopbackHttpServer::Request&) { return LoopbackHttpServer::Reply(); });
+    return gone.port();
+}
+
+MouseEvent mouseAt(const Point& pos, MouseButton button = MouseButton::None)
+{
+    MouseEvent e;
+    e.pos = pos;
+    e.button = button;
+    return e;
+}
+
+// A left click at `pos` in the chart, as the window delivers one: the
+// press, then the release, each up the parents until taken.
+void clickAt(SpeedChart* chart, const Point& pos)
+{
+    MouseEvent press = mouseAt(pos, MouseButton::Left);
+    chart->dispatchMousePress(press);
+    MouseEvent release = mouseAt(pos, MouseButton::Left);
+    chart->dispatchMouseRelease(release);
 }
 
 } // namespace
@@ -262,4 +293,118 @@ NIBBLER_TEST_CASE(theInfoBarLeadsToTheWindow)
     NIBBLER_COMPARE(opened, 1);
     NIBBLER_COMPARE(dismissed, 1);
     NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
+}
+
+NIBBLER_TEST_CASE(aClickOnTheGraphSwitchesToTheExpertsAndBack)
+{
+    TempDir dir("nibbler-flyout");
+    SettingsManager settings(dir.path() + "/settings.db");
+    settings.server()->setInstallFolder(dir.path() + "/Nibbler");
+    ServerController controller(settings.server());
+    FlyoutView view(&controller, nullptr, nullptr, settings.uiInterface());
+    // Never the user's server: a port nobody listens on.
+    view.routesFeed()->setEndpoint(closedPort(), "");
+    view.setSetupDone(true);
+    const int width = quickSettingsStyle().flyoutWidth;
+    view.setGeometry(Rect(0, 0, width, view.heightForWidth(width)));
+    view.activateLayout();
+
+    SpeedChart* chart = view.speedChart();
+    ExpertGrid* grid = view.expertGrid();
+    NIBBLER_VERIFY(grid != nullptr);
+    // The speeds first, the grid put away.
+    NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Speeds);
+    NIBBLER_VERIFY(grid->isHidden());
+    NIBBLER_VERIFY(!chart->plotWidgetShown());
+    NIBBLER_VERIFY(grid->cellsOnly());
+    NIBBLER_VERIFY(chart->plotClickable());
+
+    // The plot: the whole width, under the figures, to the chart's foot.
+    const Rect plot = chart->plotRect();
+    NIBBLER_COMPARE(plot.x, 0);
+    NIBBLER_COMPARE(plot.width, chart->width());
+    NIBBLER_VERIFY(plot.y > 30);
+    NIBBLER_COMPARE(plot.y + plot.height, chart->height());
+    std::printf("  the plot: %d x %d at y %d\n", plot.width, plot.height, plot.y);
+
+    // The pointing hand over the plot, the arrow over the figures.
+    MouseEvent over = mouseAt(plot.center());
+    chart->dispatchMouseMove(over);
+    NIBBLER_VERIFY(chart->cursor() == CursorShape::PointingHand);
+    MouseEvent figures = mouseAt(Point(width / 2, 4));
+    chart->dispatchMouseMove(figures);
+    NIBBLER_VERIFY(chart->cursor() == CursorShape::Arrow);
+
+    // A click on the figures switches nothing.
+    clickAt(chart, Point(width / 2, 4));
+    NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Speeds);
+
+    // A click on the graph: the grid, in the lines' place; the figures
+    // stay as they were.
+    clickAt(chart, plot.center());
+    NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Experts);
+    NIBBLER_VERIFY(!grid->isHidden());
+    NIBBLER_VERIFY(chart->plotWidgetShown());
+    NIBBLER_COMPARE(grid->geometry(), plot);
+    NIBBLER_VERIFY(!chart->isHidden());
+    NIBBLER_COMPARE(chart->leftValue(), std::string("0.0"));
+    NIBBLER_COMPARE(settings.uiInterface()->flyoutGraph(), UiInterfaceSettings::FlyoutGraphExperts);
+    // The grid lets the mouse through: the chart takes the next click,
+    // and shows the hand over the grid as well.
+    NIBBLER_VERIFY(chart->childAt(plot.center()) == chart);
+    chart->dispatchMouseMove(over);
+    NIBBLER_VERIFY(chart->cursor() == CursorShape::PointingHand);
+
+    // And back.
+    clickAt(chart, plot.center());
+    NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Speeds);
+    NIBBLER_VERIFY(grid->isHidden());
+    NIBBLER_COMPARE(settings.uiInterface()->flyoutGraph(), UiInterfaceSettings::FlyoutGraphSpeeds);
+    // A double click is two clicks: there and back again.
+    MouseEvent press = mouseAt(plot.center(), MouseButton::Left);
+    chart->dispatchMousePress(press);
+    MouseEvent release = mouseAt(plot.center(), MouseButton::Left);
+    chart->dispatchMouseRelease(release);
+    MouseEvent twice = mouseAt(plot.center(), MouseButton::Left);
+    chart->dispatchMouseDoubleClick(twice);
+    MouseEvent again = mouseAt(plot.center(), MouseButton::Left);
+    chart->dispatchMouseRelease(again);
+    NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Speeds);
+    NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
+}
+
+NIBBLER_TEST_CASE(theGraphChosenIsKept)
+{
+    TempDir dir("nibbler-flyout");
+    const std::string db = dir.path() + "/settings.db";
+    {
+        SettingsManager settings(db);
+        settings.server()->setInstallFolder(dir.path() + "/Nibbler");
+        // The speeds, where nothing was chosen.
+        NIBBLER_COMPARE(settings.uiInterface()->flyoutGraph(), UiInterfaceSettings::FlyoutGraphSpeeds);
+        ServerController controller(settings.server());
+        FlyoutView view(&controller, nullptr, nullptr, settings.uiInterface());
+        view.routesFeed()->setEndpoint(closedPort(), "");
+        NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Speeds);
+        view.toggleGraph();
+        NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Experts);
+    }
+    {
+        // The next start: the grid again, in a new flyout.
+        SettingsManager settings(db);
+        NIBBLER_COMPARE(settings.uiInterface()->flyoutGraph(), UiInterfaceSettings::FlyoutGraphExperts);
+        ServerController controller(settings.server());
+        FlyoutView view(&controller, nullptr, nullptr, settings.uiInterface());
+        view.routesFeed()->setEndpoint(closedPort(), "");
+        NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Experts);
+        NIBBLER_VERIFY(view.speedChart()->plotWidgetShown());
+        view.setGraph(FlyoutView::Graph::Speeds);
+    }
+    {
+        SettingsManager settings(db);
+        NIBBLER_COMPARE(settings.uiInterface()->flyoutGraph(), UiInterfaceSettings::FlyoutGraphSpeeds);
+        // A broken value is the speeds.
+        settings.uiInterface()->setFlyoutGraph(7);
+        NIBBLER_COMPARE(settings.uiInterface()->flyoutGraph(), UiInterfaceSettings::FlyoutGraphSpeeds);
+    }
 }

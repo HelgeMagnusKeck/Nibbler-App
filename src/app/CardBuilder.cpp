@@ -8,6 +8,7 @@
 #include "icons/IconSpec.h"
 #include "theme/PlatformStyle.h"
 #include "theme/ThemeManager.h"
+#include "theme/Typography.h"
 #include "ui/Painter.h"
 #include "widgets/Label.h"
 
@@ -207,6 +208,44 @@ void CardBuilder::header(const char* title)
 {
     CardPart* part = add(false, Margins { kSide, kHeaderPad, kSide, kHeaderPad }, 0);
     part->layout()->addWidget(PageKit::label(part, title, TextStyle::Subtitle));
+}
+
+CardBuilder::Header CardBuilder::header(const char* title, const std::vector<Widget*>& trailing,
+                                        bool withStatus)
+{
+    // The title's line and its padding are the least height; a taller
+    // trailing widget takes the padding's room first, so a button beside
+    // the title leaves the header as tall as a title-only one.
+    const int line = Typography::lineHeight(TextStyle::Subtitle);
+    int tallest = line;
+    for (const Widget* widget : trailing)
+        tallest = std::max(tallest, widget->sizeHint().height);
+    const int pad = std::max(0, kHeaderPad - (tallest - line + 1) / 2);
+    Header out;
+    out.part = add(true, Margins { kSide, pad, kSide, pad }, line + 2 * kHeaderPad);
+    Layout* layout = out.part->layout();
+    out.title = PageKit::label(out.part, title, TextStyle::Subtitle);
+    // The title whole, whatever the width: the state gives way first.
+    out.title->setMinimumSize(out.title->sizeHint().width, 0);
+    layout->addWidget(out.title, 0, AlignVCenter);
+    if (withStatus) {
+        // Unwrapped: one line, elided to the room it is given. On the
+        // title's baseline, as the benchmark headers' figures are: at the
+        // bottom of a box 2 px short of the title's line, Body's text sits
+        // on Subtitle's baseline. Both are centred in the header, so the
+        // box is 4 px short: 2 off its top, 2 off its bottom.
+        out.status = PageKit::label(out.part, "", TextStyle::Body, TextRole::Secondary);
+        out.status->setAlignment(AlignLeft | AlignBottom);
+        out.status->setFixedHeight(std::max(Typography::lineHeight(TextStyle::Body), line - 4));
+        layout->addWidget(out.status, 1, AlignVCenter);
+    } else {
+        layout->addWidget(PageKit::stretch(out.part), 1);
+    }
+    for (Widget* widget : trailing) {
+        widget->setParent(out.part);
+        layout->addWidget(widget, 0, AlignVCenter);
+    }
+    return out;
 }
 
 Label* CardBuilder::valueRow(const char* name)

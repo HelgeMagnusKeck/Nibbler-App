@@ -9,7 +9,9 @@
 namespace nibbler {
 
 // What the user interface keeps between runs that is not a colour: the
-// main window's place, size and state.
+// main window's place, size and state, whether the application looks for
+// a newer version of itself when it starts, and which graph the tray
+// flyout shows.
 //
 // A setter that changes a value emits settingChanged with the key it is
 // stored under, and SettingsManager writes it to the database; the
@@ -53,6 +55,21 @@ public:
     bool trayNoticeShown() const { return m_trayNoticeShown; }
     void setTrayNoticeShown(bool value);
 
+    // Whether the application asks GitHub for a newer release of itself
+    // when it starts (Home's App section; on by default). The check is
+    // quiet: its answer is shown on Home, and nothing is downloaded
+    // without a click.
+    bool checkUpdatesOnStart() const { return m_checkUpdatesOnStart; }
+    void setCheckUpdatesOnStart(bool value);
+
+    // What the tray flyout's graph shows: the speeds' lines, or the Model
+    // view's grid of the experts (a click on the graph switches). The
+    // numbers are what the database stores.
+    static constexpr int FlyoutGraphSpeeds = 0;
+    static constexpr int FlyoutGraphExperts = 1;
+    int flyoutGraph() const { return m_flyoutGraph; }
+    void setFlyoutGraph(int value);
+
     // Any change: the key it is stored under and the new value.
     Signal<std::string, Variant> settingChanged;
 
@@ -63,6 +80,8 @@ private:
     int m_windowHeight = DefaultWindowHeight;
     int m_windowState = WindowStateNormal;
     bool m_trayNoticeShown = false;
+    bool m_checkUpdatesOnStart = true;
+    int m_flyoutGraph = FlyoutGraphSpeeds;
 };
 
 } // namespace nibbler

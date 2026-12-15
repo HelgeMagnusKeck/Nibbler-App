@@ -69,7 +69,8 @@ int main()
 
         nibbler::TrayIcon tray("Nibbler");
         window.attachTrayIcon(&tray);
-        nibbler::NibblerApp nibblerApp(&window, &tray, services.settings()->server());
+        nibbler::NibblerApp nibblerApp(&window, &tray, services.settings()->server(),
+                                       services.settings()->uiInterface());
         if (!tray.available()) {
             window.restoreAndShow();
         } else {

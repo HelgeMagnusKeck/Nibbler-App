@@ -36,6 +36,12 @@ namespace {
 //     the accent's pale tint #B3D7F3 (7.3:1).
 // Disabled text keeps WinUI's washes: WCAG asks no contrast of a control
 // that cannot be used.
+//
+// The charts' two colours are Nibbler's own, not Windows': writing blue,
+// reading orange, as the README and the server's dashboard draw them.
+// Light's orange, #F47230, is 2.6:1 on the window and 2.7:1 on a flyout,
+// under the 3:1 a graph asks for; it stays the user's colour, and the
+// figures beside each line say its value in text.
 constexpr int kColumns = kWindowStyleCount;
 
 struct ColorRow {
@@ -91,7 +97,8 @@ const ColorRow kTable[] = {
     { &Theme::flyoutStroke,                 { "#33000000", "#0f000000" } },
     { &Theme::flyoutAcrylicTint,            { "#8f1c1c1c", "#80f9f9f9" } },
     { &Theme::flyoutFooterBackground,       { "#202020",   "#f3f3f3" } },
-    { &Theme::chartSecondary,               { "#ffb340",   "#b05e00" } },
+    { &Theme::chartWriting,                 { "#338ced",   "#257de0" } },
+    { &Theme::chartReading,                 { "#e76624",   "#f47230" } },
     { &Theme::consoleBackground,            { "#141414",   "#ffffff" } },
 
     { &Theme::successColor,                 { "#6ccb5f",   "#0f7b0f" } },

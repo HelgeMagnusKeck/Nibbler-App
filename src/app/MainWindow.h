@@ -69,6 +69,9 @@ public:
 
     // The area under the title bar, for what the application shows.
     Widget* content() const { return m_content; }
+    // The title bar, for the navigation's pane toggle it carries
+    // (WindowTitleBar::paneToggle()).
+    WindowTitleBar* titleBar() const { return m_titleBar; }
 
     // While it has the focus.
     bool showsBackgroundEffect() const override { return isActiveWindow(); }

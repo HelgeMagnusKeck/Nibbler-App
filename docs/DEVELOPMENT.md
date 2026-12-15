@@ -32,7 +32,16 @@ many tokens a second the server writes and reads, each a large figure
 over a graph of the last minute, and a footer on a darker ground with a
 play/stop glyph that loads and unloads the model (a progress bar along
 the footer's edge while it does), the model's state, the server's
-address, and a gear that opens the window on its settings. A double click (or Enter on the icon, from the keyboard) brings the
+address, and a gear that opens the window on Home (the settings' sections
+are in its navigation). A click on the graph (the pointing hand over it)
+switches it to the Model view's grid of the experts -- the heat cells
+alone, in the same place, the figures as they were -- and back on the
+next; the choice is kept (`Settings/UiInterface/flyoutGraph`). The grid
+follows the page's column order and asks for the routes only while the
+flyout is up with the grid on show; a server without the route leaves it
+empty, with nothing said. At 150 % its 540 device pixels across have no
+room for 256 columns with gaps (766), so its columns are packed; its rows
+keep the page's two-pixel gaps. A double click (or Enter on the icon, from the keyboard) brings the
 window up, with the same and the server's version, address and folder.
 Closing the window puts it back in the tray; the icon's right-click menu
 has Open and Quit. Quitting leaves the server running, whether Nibbler
@@ -42,8 +51,8 @@ window up. Where the taskbar takes no icon, as when Explorer is not
 running, it starts as its window and closing it quits; should the icon be
 lost later, the window comes up the same way.
 
-**Settings.** The window's Settings page (the gear in the flyout, or
-Settings on the home page) holds every setting the server takes, in
+**Settings.** The settings' sections in the window's navigation (one
+form, `src/app/SettingsPage.*`) hold every setting the server takes, in
 Windows 11 Settings' cards: *Network* (port, the local network or this PC
 only, the API key with an eye that shows it, allowed host names, trusted
 web pages), *Model and memory* (context length, requests at once, the
@@ -61,6 +70,136 @@ the settings it was started with: the page says so and offers "Restart
 now". Settings the installed server does not take are switched off and
 say so (see "Where Nibbler keeps its data").
 
+**Home.** No banner at the top: an info bar when something needs doing
+(the server failed, something is missing, a server update is out, with
+its button: Try again, Repair, Update), then the cards. The Server card's
+header carries the server's state after its title ("Running · Serving on
+127.0.0.1:8085", cut short where the window is narrow) and *Load the
+model* / *Unload the model* at the right; while the model loads, the
+header fills from the left as far as the load has come, as the
+benchmark's rows do (`CardBuilder::header()` with trailing widgets,
+`CardPart::setProgress()`). Under it: the server's version (with *Check
+for updates*), address (*Open dashboard*) and folder. Last, the Setup
+card: *Load the model whenever Nibbler starts*, and *Run the setup again*
+to repair, update or move the installation.
+
+**The pages.** The navigation's items, top to bottom: Home, the
+settings' sections (Network, Model and memory, Pictures, Thinking,
+Compatibility), Benchmark, and Model view.
+
+**Model view** (`src/app/ModelViewPage.*`). Which of the model's routed
+experts each token goes through, live: a heat grid of its 40 MoE layers
+(layer 0 at the top) by 256 experts (`src/widgets/ExpertGrid.*`). The
+latest token's 8 experts a layer light up in the writing blue and fade
+over about a second (by `exp(-t / 0.3 s)`, so alike at any frame rate);
+at the right of each row a bar, the share of the layer's experts the last
+32 tokens used; over a cell, how many of the last 256 tokens used it.
+Above the grid the speed, from the server's token count over the last
+second, and where several requests run at once a selector (All, Slot 0,
+...); under it the last 60 tokens as a running line, the newest in the
+accent. Over the grid, dimmed under them, the tokens' paths (*Paths*
+above it switches them off): each token's line through its rank-0
+expert, the one the router weighted highest, from layer 0 to 39, its other
+7 experts a layer as dots -- the newest token's in the accent on a dark
+casing, the 8 before it fading with their age (an age that glides as
+tokens come, frame-rate independent), and all of them after the last
+token. The page says what the line is not: a layer's 8 experts all work
+on the token and their outputs are summed, so it shows the router's
+choices in turn, not a wire. A token pointed at in the line under the
+grid shows its path in the warm accent, thicker, with its text by the
+start; a click pins it (another click, or Esc, lets it go), and its
+experts are copied, so the pinned path stays after the token has left
+the line. The paths are drawn segment by segment: a thick polyline's
+mitred joins break up at the few-degree angles of a path's zigzag. With
+a slot chosen only that slot's tokens make the trail. With nothing being
+written the grid fades under "Waiting for tokens".
+
+The columns are not the experts' numbers, which mean nothing from one
+layer to the next, but an order learned per layer
+(`src/server/ExpertOrder.*`): each token adds, for every two layers in a
+row, a weight to each pair of its experts -- 1 for the two rank-0 ones,
+a tenth over (1 + rank)(1 + rank) for the others -- into a decayed count
+(half-life 100,000 tokens); every 2 s while tokens come the layout is
+done again by the layered-graph barycentre method (each layer's experts
+at the mean column of their strongest predecessors, then of their
+successors, ranked into columns), freely for the first 2,000 tokens and
+after that a single sweep held to the order shown, and taken only where
+it lays the last 512 tokens' paths out at least 5 % straighter, so the
+columns settle rather than reshuffle; moved columns glide over 0.5 s.
+Measured on 7,700 tokens the server wrote, the next tokens' paths step
+29 columns a layer against 87 by number. *Sorted* / *By number* above the
+grid switch between the two (the axis says "Experts (sorted by
+routing)" or shows the numbers), *Reset order* forgets what was learned;
+the tooltip names the real expert either way. The order and the
+strongest transitions are kept in `expert-order.bin` in the data folder
+(about 0.5 MB, versioned and checksummed, ignored where it does not fit
+the model), written at most every 30 s while learning and when the page
+is left or closed. The most expensive part of a layout, taking each
+row's strongest transitions (10 ms for all, release build), is spread
+over the answers, a pair of layers each; the layout itself takes 1 ms. The page asks the server's `GET /api/routes?since=<seq>`
+(`src/server/RoutesMonitor.*`, read by `src/server/ExpertRoutes.*`) on a
+thread of its own about twenty times a second, only while it is on show
+in a window that is neither minimised nor put away, and stops as it is
+left; the tokens of each answer are played out over the frames, not all
+at once. A server without the route (404) is asked every five seconds,
+and the page says to update it. The poller and the order are one
+`RoutesFeed` (`src/app/RoutesFeed.*`), which the application shares
+between the page and the flyout's grid: one poller while either wants
+the routes, one order, one writer of `expert-order.bin`; each grid
+glides the columns by the clock (`ExpertOrder::advanceTo()`), so two at
+once glide no faster.
+
+**The App card and the application's own update.** Home starts with
+the App card, above the Server card: the version, with the processor and
+the day and commit it was built from (`src/app/BuildInfo.h`; CMake writes
+`BuildInfo.cpp` from `cmake/BuildInfo.cpp.in` each time it configures,
+asking git for the commit, a `+` after it where the tree had changes not
+committed), *Release notes* (the latest release's page), the update's
+row, *Check for updates when Nibbler starts* (on by default), where the
+program is, where its settings and logs are (`%APPDATA%\Nibbler`), its
+code on GitHub, and the licence and third-party notices where the
+installer put them beside the program (opened in Notepad).
+
+The update (`src/app/AppUpdater.*`) asks GitHub for the application's
+latest release (`api.github.com/repos/HelgeMagnusKeck/Nibbler-App/releases/latest`):
+at the start, quietly, where the setting is on, and on *Check for
+updates*. Only a tag strictly newer than `project(Nibbler VERSION ...)`,
+compared part by part as numbers (three parts or four, a leading `v`
+dropped), offers *Update*. That downloads the release's asset
+`Nibbler-*-arm64.exe` into `%TEMP%\nibbler-update` (emptied first), with
+the progress on the row and *Cancel*; checks it against the asset's size
+and its SHA-256 (GitHub's `digest`, else the release's `SHA256SUMS`;
+with neither nothing is downloaded, and nothing unverified is run); holds
+it open against writes and hashes it once more through that handle, so
+what was checked is what runs; and starts it, not elevated, with
+`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
+/NORESTARTAPPLICATIONS /RESTARTAPP=1 /LOG="%TEMP%\nibbler-update\setup.log"`.
+
+The restart, step by step:
+
+1. The installer (`PrivilegesRequired=admin`) asks Windows for an
+   administrator itself. Started without elevation, it knows the user
+   who clicked Update, which `runasoriginaluser` below rests on.
+2. Its Restart Manager closes the programs that hold a file it installs
+   (`CloseApplications=yes`): `Nibbler.exe`, which takes the request as
+   Quit -- and Quit leaves the server running. The server runs from
+   `%LOCALAPPDATA%\Nibbler\bin`, holds none of the installed files (its
+   own folder and working directory; of the application's handles it
+   inherits only its log and its input; out of the application's job where
+   Windows lets it go), and is not touched: a model loaded stays loaded
+   through the update.
+3. Once the files are in place, `setup.iss`'s `[Run]` entry for
+   `/RESTARTAPP=1` (a `[Code]` check reads the parameter) starts
+   `Nibbler.exe --updated` as the original user, not as the administrator.
+   `--updated` brings the new version's window up on Home; it takes on the
+   running server as any start does.
+
+Where the installer ends while the application still runs -- Windows'
+prompt declined (Inno Setup's exit code 1, or `ERROR_CANCELLED` from the
+shell where it asked first), cancelled (2, 5) or failed -- the row says so
+("The update was cancelled; Nibbler was not changed.", or the code and the
+log's path) and *Update* can be tried again.
+
 The server installs the same way, and into the same layout, as its own
 installer (`install.ps1`) does, so either can update or repair what the
 other installed.
@@ -69,8 +208,15 @@ An installer or `taskkill` (without `/F`) asking Nibbler to close ends
 it, saved as for Quit, and so does signing out.
 
 The window is frameless and draws its own Windows 11 title bar, with
-minimise, maximise and close. Windows rounds its corners (DWM), it has
-resize edges, and it remembers its position and size.
+minimise, maximise and close, and at its left the navigation's
+hamburger, as Windows 11's own apps put it there: a caption button that
+opens and closes the pane and keeps its clicks, while the rest of the
+bar still drags the window. The hamburger and the navigation's icons are
+20 px, a step above WinUI's 16, and the hamburger stands over the items'
+icons. The bar has no title and no icon (the taskbar and Alt+Tab show
+both); while the setup is on show there is no navigation and no
+hamburger either. Windows rounds its corners (DWM), it
+has resize edges, and it remembers its position and size.
 
 Windows 11 puts a new tray icon among the hidden ones, under the arrow
 beside the clock; drag it onto the taskbar, or turn it on in Settings >
@@ -79,9 +225,19 @@ The first start says so in a notification, once; clicking it opens the
 window.
 
 It looks native: Windows 11's title bar, colours and Segoe UI Variable.
-All colours meet WCAG 2.2 AA contrast. There are two themes, Dark (the
-default) and Light. Mica and acrylic backgrounds are supported, and off
-by default.
+There are two themes, Dark (the default) and Light. The main window
+shows Mica behind its pages by default, as Settings does, and the tray
+flyout acrylic, as Quick Settings (Windows 11 22H2 and later; the
+window's own colour before). The charts -- the
+flyout's speeds, the benchmark's -- draw writing and reading in
+Nibbler's own colours, the ones the README and the server's dashboard
+use: writing blue (`#338ced` on Dark, `#257de0` on Light), reading
+orange (`#e76624`, `#f47230`); buttons, switches, focus and the rest
+keep the Windows accent (`Theme::chartWriting`, `Theme::chartReading`).
+All colours meet WCAG 2.2 AA contrast but one: Light's reading orange is
+2.6:1 to 2.8:1 on the grounds it is drawn on, under the 3:1 a graph
+asks for, and is kept as Nibbler's colour; the figures beside each line
+carry its value as text.
 
 ## Requirements
 
@@ -101,11 +257,11 @@ Everything else is vendored.
 | Path | What |
 | --- | --- |
 | `src/main.cpp` | Entry point: single instance, services, application, window |
-| `src/app/` | `NibblerApp` (the pieces put together), `ServerController` (the server, its installation and the setup's jobs), the pages (`SetupPage`, `HomePage`, `SettingsPage` and its `SettingsForm`), the tray flyout (`TrayFlyout`, `FlyoutView`, `FlyoutPlacement`), `DisplayText`, `MainWindow`, `Services`, `WindowGeometry` |
-| `src/server/` | The Nibbler server: its folder's layout and settings, its command line and the options it takes (`ServerCommand`), its release and package (`ServerRelease`, `ServerPackageInstaller`), the model's files (`ModelManifest`, `ModelInstaller`, `VerifiedCache`), the PC's check (`PcCheck`), the running server (`ServerProcess`, `ServerMonitor`, `SpeedMeter`) |
-| `src/net/` | `HttpClient`: requests and resumable downloads through WinHTTP |
+| `src/app/` | `NibblerApp` (the pieces put together), `ServerController` (the server, its installation and the setup's jobs), `AppUpdater` (the application's own update) and `BuildInfo` (its version, commit and build day), the pages (`SetupPage`, `HomePage`, `SettingsPage` and its `SettingsForm`, `BenchmarkPage`, `ModelViewPage`, built with `CardBuilder` and `PageKit`), `RoutesFeed` (the expert routes' poller and learned order, shared by the Model view and the flyout), the tray flyout (`TrayFlyout`, `FlyoutView`, `FlyoutPlacement`), `DisplayText`, `MainWindow`, `Services`, `WindowGeometry` |
+| `src/server/` | The Nibbler server: its folder's layout and settings, its command line and the options it takes (`ServerCommand`), its release and package (`ServerRelease`, `ServerPackageInstaller`), the model's files (`ModelManifest`, `ModelInstaller`, `VerifiedCache`), the PC's check (`PcCheck`), the running server (`ServerProcess`, `ServerMonitor`, `SpeedMeter`), its expert routes (`ExpertRoutes`, `RoutesMonitor`) and the Model view's learned column order (`ExpertOrder`) |
+| `src/net/` | `HttpClient`: requests and resumable downloads through WinHTTP; `GitHubRelease`: GitHub's latest release, its files, SHA256SUMS and versions compared; `VerifiedDownload`: a download checked against its release's size and SHA-256 (the server's package and the application's installer) |
 | `src/ui/` | The widget toolkit on ImGui: `Application`, `Window` (the main window and popups), `Widget`, `Layout`, `Painter`, fonts |
-| `src/widgets/` | WinUI 3's controls: `Label`, `PushButton`, `CheckBox`, `RadioButton`, `ProgressBar`, `ProgressRing`, `InfoBar`, `Card`, `StatTile`, `Readout`, `Sparkline`, `StatusGlyph`, `StepIndicator`, `Separator`, `TextField` (ImGui's text input in a WinUI text box), `ToggleSwitch`, `ScrollArea`; `WindowTitleBar`, window backdrop, corners and resizing |
+| `src/widgets/` | WinUI 3's controls: `Label`, `PushButton`, `CheckBox`, `RadioButton`, `ProgressBar`, `ProgressRing`, `InfoBar`, `Card`, `StatTile`, `Readout`, `Sparkline`, `StatusGlyph`, `StepIndicator`, `Separator`, `NavigationView`, `SpeedChart` (the flyout's two speeds) and `XyChart` (the benchmark's), `ConsoleView`, `ExpertGrid` (the Model view's grid and token line), `TextField` (ImGui's text input in a WinUI text box), `ToggleSwitch`, `ScrollArea`; `WindowTitleBar`, window backdrop, corners and resizing |
 | `src/platform/` | The Direct3D 11 renderer and the Windows window layer: frameless window, DWM, display scale, the executable's icon, the tray icon, the folder and file pickers, opening a page or a folder |
 | `src/theme/` | The Dark and Light themes (`Theme.cpp`), title bar metrics (`PlatformStyle`), typography, backdrop |
 | `src/icons/` | `IconEngine`: icons rasterised, cached and drawn tinted; the application icon |
@@ -113,7 +269,7 @@ Everything else is vendored.
 | `resources/assets/` | Embedded in the binary: the icons |
 | `third_party/` | Vendored: ImGui (docking), GLFW, FreeType, SQLite, nanosvg, nlohmann/json; their licenses in `THIRD-PARTY-NOTICES.md` (update it when one of them is updated) |
 | `packaging/windows/` | The application icon, the resource script and the manifest |
-| `cmake/` | The source list (`NibblerSources.cmake`) and the resource embedding |
+| `cmake/` | The source list (`NibblerSources.cmake`), the resource embedding, and `BuildInfo.cpp.in` (the commit and build day) |
 | `tools/` | `build.cmd`; `make-icons.py`, which draws the application icon; `embed/`, the build's resource embedder |
 | `publish/Windows/` | The release build and the installer |
 | `tests/` | Unit tests, one executable per `tst_*.cpp`, on `tests/NibblerTest.h` |
@@ -151,21 +307,37 @@ runtime next to `Nibbler.exe`, and the installer ships it from there. The
 installer runs on Windows on ARM only. The version comes from
 `project(Nibbler VERSION ...)` in `CMakeLists.txt` and nowhere else.
 
+A release the application's own update finds: on
+`github.com/HelgeMagnusKeck/Nibbler-App`, tagged `v<version>` (three or
+four numbers), not a draft or a pre-release (the API's "latest" leaves
+those out), with the installer `Installer.cmd` built,
+`Nibbler-<version>.0-arm64.exe`, as an asset -- GitHub gives each asset
+its SHA-256 as `digest` -- and a `SHA256SUMS` beside it (`sha256sum`'s
+format), which the update reads where an asset has no digest. A release
+without a SHA-256 for its installer is not installed. Publishing one is
+the owner's decision; the first release with a version above an installed
+one is what that installation's App card offers.
+
 ## Application icon
 
-`python tools\make-icons.py` draws the icon: the nibbler, a solid white
-disc with its mouth open to the right and an eye cut out above it, one
-colour as the glyphs on Windows 11's dark taskbar are, at every size
-Windows 11 asks for (16 to 256 px). It writes
+`python tools\make-icons.py` draws the icon: a brain seen from the
+side, facing right, with the nibbler's mouth -- a wedge open to the
+right -- cut into it, one colour as the glyphs on Windows 11's dark
+taskbar are, at every size Windows 11 asks for (16 to 256 px). The
+outline is an ellipse with round bumps along its top and back and a
+round cerebellum under it; grooves are cut in as curves with round
+ends, fewer the smaller the icon: six from 48 px up, three from 24 to
+40 px, one at 20 px and below. It writes
 `packaging\windows\Nibbler.ico` and needs nothing beyond Python's
 standard library. Run it after changing the mark and commit what it
 writes; `tests/tst_appicon.cpp` checks every size and the mark's shape.
 
 The shell shows the icon as it is, white: on the taskbar button, in
 Alt+Tab, Explorer and the Start menu. Where Nibbler draws it itself it
-takes the theme's colours: the title bar's text colour, the pages' text
-colour, and in the notification area the taskbar's own glyph colour,
-white on a dark taskbar and black on a light one. Windows keeps icons
+takes the .ico's image for the size and tints it to the theme: the
+pages' text colour (the setup's Done step), and in the notification
+area the taskbar's own glyph colour, white on a dark taskbar and black
+on a light one. The title bar shows none. Windows keeps icons
 in a cache by the program's path; the installer has Explorer refresh it,
 so an update that changes the icon shows the new one.
 
@@ -173,14 +345,25 @@ so an update that changes the icon shows the new one.
 
 In `%APPDATA%\Nibbler`:
 
-- `settings.db`, the settings: the window's geometry, the theme
-  (`windowStyle`: 0 Dark, 1 Light), the background effect
-  (`backgroundEffect`: 0 none, 1 Mica, 2 acrylic), and the server's:
+- `settings.db`, the settings: the window's geometry
+  (`Settings/UiInterface/windowX`, `windowY`, `windowWidth`,
+  `windowHeight`, `windowState`), whether the tray notice was shown
+  (`trayNoticeShown`), the theme (`Settings/Personalization/windowStyle`:
+  0 Dark, 1 Light), the background effect
+  (`Settings/Personalization/windowBackdrop`: 0 none, 1 Mica, the
+  default, 2 acrylic) and the tint over acrylic (`tintOpacity`, percent),
+  and the server's:
   `Settings/Server/installFolder` (empty for the default),
   `setupDone`, `startOnLaunch`, `loadMilliseconds` (what the last
   load took, for the next one's progress bar), and `serverOptions` and
   `serverOptionsOf`: the options the installed `nibbler.exe` takes, and
-  which program said so (its version, size and time);
+  which program said so (its version, size and time); and
+  `Settings/UiInterface/checkUpdatesOnStart` (1 by default: whether the
+  application asks GitHub for a newer version of itself when it starts),
+  `Settings/UiInterface/flyoutGraph` (the tray flyout's graph: 0 the
+  speeds, the default; 1 the experts' grid);
+- `expert-order.bin`, the Model view's learned column order and the
+  strongest transitions behind it (see Model view);
 - `logs\nibbler.log`, the log;
 - `log-level`, the lowest level the log writes (0 debug, 1 info, 2
   warning, 3 error).
@@ -232,8 +415,11 @@ takes are passed (`--port`, `--ctx`, `--slots`, `--host`, `--api-key`,
 others off.
 
 What it reaches on the network: `api.github.com` for the server's latest
-release and GitHub's download of it; `huggingface.co` for the model's
-files; and the server itself on `127.0.0.1`.
+release and GitHub's download of it; `api.github.com` for the
+application's own latest release, and GitHub's download of its installer
+(to `%TEMP%\nibbler-update`) only on a click on *Update*;
+`huggingface.co` for the model's files; and the server itself on
+`127.0.0.1`.
 
 Environment variables:
 

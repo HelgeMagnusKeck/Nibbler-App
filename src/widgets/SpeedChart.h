@@ -4,6 +4,7 @@
 // lines over the last minute, with their figures in the chart's top corners.
 
 #include "ThemedWidget.h"
+#include "core/Signal.h"
 
 #include <optional>
 #include <string>
@@ -27,12 +28,18 @@ namespace nibbler {
 // it -- its owner's, in the flyout the footer's hairline -- is the plot's
 // zero.
 //
-// The first series (left corner) in the accent, the second (right corner)
-// in the chart's second colour (Theme::chartSecondary). Each line has a
-// scale of its own (sparklineScale(), with the floor): reading runs some
-// twenty times faster than writing, and on one scale the writing line
-// would lie flat along the bottom; the corners give the figures. Each line
-// is a smooth curve through its samples and fades to nothing below it.
+// The left series -- writing -- in Theme::chartWriting, the right one --
+// reading -- in Theme::chartReading, Nibbler's own colours rather than the
+// accent. Each line has a scale of its own (sparklineScale(), with the
+// floor): reading runs some twenty times faster than writing, and on one
+// scale the writing line would lie flat along the bottom; the corners give
+// the figures. Each line is a smooth curve through its samples and fades
+// to nothing below it.
+//
+// Another drawing can take the lines' place (setPlotWidget()): the chart
+// keeps that widget on the plot, and draws neither lines nor rules while
+// it shows; the texts stay. A plot made clickable (setPlotClickable())
+// shows the pointing hand over it and says when it is clicked.
 class SpeedChart : public ThemedWidget
 {
 public:
@@ -65,11 +72,31 @@ public:
     // (QuickSettingsStyle::chartHeight).
     void setChartHeight(int height);
 
+    // The lines' area: the whole width, from the scale's top under the
+    // figures to the bottom edge. Where the plot widget goes, and what a
+    // click switches.
+    Rect plotRect() const;
+    // A widget drawn on the plot in the lines' place while
+    // setPlotWidgetShown(true); the chart takes it as its child.
+    void setPlotWidget(Widget* widget);
+    Widget* plotWidget() const { return m_plotWidget; }
+    void setPlotWidgetShown(bool shown);
+    bool plotWidgetShown() const { return m_plotWidgetShown; }
+    // The pointing hand over the plot, and plotClicked on a left click in
+    // it (pressed and let go there).
+    void setPlotClickable(bool clickable);
+    bool plotClickable() const { return m_plotClickable; }
+    Signal<> plotClicked;
+
     Size sizeHint() const override;
     Size minimumSizeHint() const override;
 
 protected:
     void paintEvent(Painter& painter) override;
+    void resizeEvent(const Size& oldSize, const Size& newSize) override;
+    void mouseMoveEvent(MouseEvent& e) override;
+    void mousePressEvent(MouseEvent& e) override;
+    void mouseReleaseEvent(MouseEvent& e) override;
 
 private:
     struct Series {
@@ -81,6 +108,7 @@ private:
     // The figures' baseline, and the band of the dotted rules under them.
     float baseline() const;
     RectF ruleBand() const;
+    void placePlotWidget();
 
     Series m_left;
     Series m_right;
@@ -92,6 +120,10 @@ private:
     int m_insetTop = 0;
     int m_insetRight = 0;
     int m_chartHeight = 0;
+    Widget* m_plotWidget = nullptr;
+    bool m_plotWidgetShown = false;
+    bool m_plotClickable = false;
+    bool m_plotPressed = false;
 };
 
 } // namespace nibbler

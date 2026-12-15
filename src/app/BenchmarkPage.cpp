@@ -157,14 +157,14 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
     layout->setSpacing(0);
 
     m_header = PageKit::column(this, 0);
-    m_header->layout()->setContentsMargins(style.pageMargin, style.pageTop, style.pageMargin, 16);
+    m_header->layout()->setContentsMargins(style.pageLeft, style.pageTop, style.pageMargin, 16);
     m_header->layout()->addWidget(PageKit::label(m_header, "Benchmark", TextStyle::Title));
     layout->addWidget(m_header);
 
     m_scroll = new ScrollArea(this);
     m_page = new Widget;
     auto* page = new VBoxLayout(m_page);
-    page->setContentsMargins(style.pageMargin, 0, style.pageMargin, 24);
+    page->setContentsMargins(style.pageLeft, 0, style.pageMargin, 24);
     page->setSpacing(16);
     m_scroll->setContent(m_page);
     layout->addWidget(m_scroll, 1);
@@ -247,8 +247,8 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
         g.chart = new XyChart(plot);
         g.chart->setFixedHeight(kChartHeight);
         g.series = g.chart->addSeries(seriesName(group), XyChart::Scale::Left,
-                                      group == BenchmarkGroup::Reading ? XyChart::Tint::Secondary
-                                                                       : XyChart::Tint::Accent);
+                                      group == BenchmarkGroup::Reading ? XyChart::Tint::Reading
+                                                                       : XyChart::Tint::Writing);
         g.chart->setScaleFloor(XyChart::Scale::Left, group == BenchmarkGroup::Reading ? 1000.0 : 100.0);
         g.chart->setMinimumSpan(30.0);
         g.chart->setPlaceholder("The speed shows here as these tests run.");

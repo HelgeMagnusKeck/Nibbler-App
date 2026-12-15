@@ -6,7 +6,7 @@
 #include "core/utils/Paths.h"
 #include "core/utils/Sha256.h"
 #include "core/utils/StringUtils.h"
-#include "net/HttpClient.h"
+#include "net/VerifiedDownload.h"
 
 #include <nlohmann/json.hpp>
 
@@ -108,44 +108,6 @@ public:
 
 private:
     fs::path m_path;
-};
-
-// The download's speed, smoothed: the bytes of each half second, weighed
-// against the speed so far, so the time left that a window works out from
-// it does not jump about.
-class RateMeter
-{
-public:
-    double update(int64_t bytes)
-    {
-        const auto now = std::chrono::steady_clock::now();
-        if (!m_started) {
-            m_started = true;
-            m_start = m_windowStart = now;
-            m_startBytes = m_windowBytes = bytes;
-            return 0;
-        }
-        const double window = std::chrono::duration<double>(now - m_windowStart).count();
-        if (window >= 0.5) {
-            const double recent = static_cast<double>(bytes - m_windowBytes) / window;
-            m_rate = m_rate > 0 ? 0.7 * m_rate + 0.3 * recent : recent;
-            m_windowStart = now;
-            m_windowBytes = bytes;
-        }
-        if (m_rate > 0)
-            return m_rate;
-        // Before the first half second is over: the average so far.
-        const double elapsed = std::chrono::duration<double>(now - m_start).count();
-        return elapsed > 0.1 ? static_cast<double>(bytes - m_startBytes) / elapsed : 0;
-    }
-
-private:
-    bool m_started = false;
-    std::chrono::steady_clock::time_point m_start;
-    std::chrono::steady_clock::time_point m_windowStart;
-    int64_t m_startBytes = 0;
-    int64_t m_windowBytes = 0;
-    double m_rate = 0;
 };
 
 std::string describe(DWORD error)
@@ -604,41 +566,21 @@ PackageResult ServerPackageInstaller::run(const ServerReleaseInfo& release,
     logInfo(lcServer) << "downloading" << release.zipName << "of" << release.tag
                       << format("(%lld bytes)", static_cast<long long>(release.zipSize));
 
-    // Hashed as it arrives, so the check costs no second read.
-    Sha256 hash;
-    RateMeter rate;
-    Http::DownloadOptions options;
-    options.cancelled = cancelled;
-    options.onData = [&hash](const char* data, size_t size) { hash.update(data, size); };
-    options.onRestart = [&hash] { hash.reset(); };
-    options.onProgress = [&](int64_t done, int64_t total) {
-        report({ Phase::Downloading, done, total >= 0 ? total : release.zipSize, rate.update(done) });
-    };
-    report({ Phase::Downloading, 0, release.zipSize, 0 });
-    const Http::DownloadResult download =
-        Http::download(release.zipUrl, work.path() + "/" + kZipName, options);
-    if (download.cancelled || (!download.ok && isCancelled()))
+    // Checked against the release's size and SHA-256 as it arrives.
+    const VerifiedDownload::Result download = VerifiedDownload::run(
+        release.zipUrl, work.path() + "/" + kZipName, release.zipSize, release.zipSha256,
+        "The server package",
+        [&report](const VerifiedDownload::Progress& p) {
+            if (p.checking)
+                report({ Phase::Checking, 0, 0, 0 });
+            else
+                report({ Phase::Downloading, p.done, p.total, p.bytesPerSecond });
+        },
+        cancelled);
+    if (download.cancelled || isCancelled())
         return cancelledResult();
     if (!download.ok)
-        return failed("The server package could not be downloaded: " + download.error + ".");
-
-    report({ Phase::Checking, 0, 0, 0 });
-    if (release.zipSize > 0 && download.size != release.zipSize)
-        return failed(format("The download has %lld bytes, and the release says %lld. Nothing "
-                             "was changed; try again.",
-                             static_cast<long long>(download.size),
-                             static_cast<long long>(release.zipSize)));
-    if (!release.zipSha256.empty()) {
-        const std::string actual = hash.finishHex();
-        if (actual.empty())
-            return failed("The download could not be checked: Windows gave no SHA-256. Nothing "
-                          "was changed.");
-        if (actual != toLower(release.zipSha256))
-            return failed("The download is not the file the release names: its SHA-256 differs. "
-                          "Nothing was changed; try again.");
-    }
-    if (isCancelled())
-        return cancelledResult();
+        return failed(download.error);
     return installFromWork(work, layout, report, cancelled, release.version);
 }
 

@@ -58,6 +58,8 @@ round, so build again until a round ends without `ninja: build stopped`
 Editing a file from Git Bash through a Python heredoc halves its
 backslashes (`\\n` arrives as `\n`, a newline): use the Edit tool, or
 write the script to a file first and run it with `python -I script.py`.
+A quoted `cat <<'EOF'` heredoc halves them as well (`"D:\\Models"`
+arrives as `"D:\Models"`); a single `\"` or `\n` comes through.
 
 ## Tests
 
@@ -254,10 +256,12 @@ Windows Graphics Tools optional feature).
 ## Icon
 
 `python tools\make-icons.py` regenerates `packaging\windows\Nibbler.ico`
-(standard library only): a white glyph, which the title bar, the pages
-and the tray icon tint to the theme. `tst_appicon` checks its sizes and
-the mark's shape (white, nearly filling the canvas, the mouth open to the
-right edge, an enclosed eye in the upper half); rebuild after
+(standard library only): a white brain with a mouth open to the right,
+which the pages and the tray icon tint to the theme (the title bar shows
+none). `tst_appicon` checks its sizes and the mark's shape (white,
+nearly filling the canvas's width and centred top to bottom, the mouth
+open to the right edge, the grooves each size carries cut and the others
+not); rebuild after
 regenerating, since the icon is compiled into `Nibbler.exe` (and the
 installer and the shortcuts take it from there).
 
@@ -287,4 +291,22 @@ tree, `ie4uinit.exe -show` does.
   ```
 
 The version is `project(Nibbler VERSION ...)` in `CMakeLists.txt`; the
-resource, the scripts and the installer all read it from there.
+resource, the scripts, the installer and Home's App card all read it
+from there. The App card's commit and build day (`BuildInfo.cpp`, from
+`cmake/BuildInfo.cpp.in`) are written when CMake configures, which both
+build scripts do on every run; a bare `cmake --build` keeps the last ones.
+
+## The application's own update
+
+`tst_appupdater` covers it against a loopback GitHub (fake release JSON,
+fake installer, digest and size mismatches, SHA256SUMS, cancel, the
+updater destroyed mid-download and mid-install) with a stand-in launcher
+that starts `cmd.exe /c exit N` in the installer's place, and checks that
+`setup.iss` carries the `/RESTARTAPP=1` `[Run]` entry. Never let a test
+start the real launcher on a downloaded file: `configFor()` there gives
+every updater a launcher that refuses. What no test shows: Inno Setup
+elevating, its Restart Manager closing the real app, and the new version
+starting with `--updated`. That needs a release on GitHub newer than the
+installed version, which is the owner's to publish; then install the
+older version, click Update on Home, and check `%TEMP%\nibbler-update\setup.log`
+and that the server (Task Manager, `nibbler.exe`) kept running.

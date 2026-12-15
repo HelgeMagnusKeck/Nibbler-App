@@ -87,7 +87,7 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     // The heading, which stays as the rows scroll: the section's name.
     const NavigationStyle page = navigationStyle();
     Widget* header = PageKit::column(this, controls.spacingMedium);
-    header->layout()->setContentsMargins(page.pageMargin, page.pageTop, page.pageMargin, 16);
+    header->layout()->setContentsMargins(page.pageLeft, page.pageTop, page.pageMargin, 16);
     m_header = header;
     m_title = PageKit::label(header, "", TextStyle::Title);
     header->layout()->addWidget(m_title);
@@ -102,7 +102,7 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     m_scroll = new ScrollArea(this);
     m_content = new Widget;
     auto* rows = new VBoxLayout(m_content);
-    rows->setContentsMargins(page.pageMargin, 0, page.pageMargin, 24);
+    rows->setContentsMargins(page.pageLeft, 0, page.pageMargin, 24);
     rows->setSpacing(cards.groupSpacing - cards.headingGap);
     m_scroll->setContent(m_content);
     layout->addWidget(m_scroll, 1);
@@ -210,7 +210,7 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     // The footer, which stays as the rows scroll.
     layout->addWidget(new Separator(this));
     Widget* footer = PageKit::row(this, controls.spacingSmall);
-    footer->layout()->setContentsMargins(page.pageMargin, 12, page.pageMargin, 16);
+    footer->layout()->setContentsMargins(page.pageLeft, 12, page.pageMargin, 16);
     m_footer = footer;
     m_resetAll = new PushButton("Reset to defaults", PushButton::Kind::Standard, footer);
     m_resetAll->setIcon(":/nibbler/icons/reset.svg");

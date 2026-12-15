@@ -64,4 +64,23 @@ void UiInterfaceSettings::setTrayNoticeShown(bool value)
     settingChanged.emit("Settings/UiInterface/trayNoticeShown", value);
 }
 
+void UiInterfaceSettings::setCheckUpdatesOnStart(bool value)
+{
+    if (m_checkUpdatesOnStart == value)
+        return;
+    m_checkUpdatesOnStart = value;
+    settingChanged.emit("Settings/UiInterface/checkUpdatesOnStart", value);
+}
+
+void UiInterfaceSettings::setFlyoutGraph(int value)
+{
+    // Anything else is a broken value: the speeds.
+    if (value != FlyoutGraphExperts)
+        value = FlyoutGraphSpeeds;
+    if (m_flyoutGraph == value)
+        return;
+    m_flyoutGraph = value;
+    settingChanged.emit("Settings/UiInterface/flyoutGraph", value);
+}
+
 } // namespace nibbler

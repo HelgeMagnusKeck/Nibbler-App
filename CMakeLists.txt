@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Nibbler VERSION 0.1.0 LANGUAGES C CXX)
+project(Nibbler VERSION 0.2.0 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------
 # Windows on ARM, and nothing else.
@@ -68,6 +68,36 @@ add_library(nibblerCore STATIC ${NIBBLER_SOURCES})
 target_sources(nibblerCore PRIVATE
     $<TARGET_OBJECTS:nibbler_embedded_resources>
 )
+
+# What the build knows of itself, for Home's App section
+# (src/app/BuildInfo.h): the commit it is built from, "+" after it where
+# the tree has changes not committed, and the day. Read each time CMake
+# configures, which the build scripts have it do on every run; empty
+# where git is not to be found. Generated into one file of its own, so a
+# new day or commit compiles that file alone.
+find_package(Git QUIET)
+set(NIBBLER_COMMIT "")
+if(GIT_FOUND)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE NIBBLER_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE NIBBLER_GIT_RESULT ERROR_QUIET)
+    if(NOT NIBBLER_GIT_RESULT EQUAL 0)
+        set(NIBBLER_COMMIT "")
+    endif()
+    if(NIBBLER_COMMIT)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=no
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE NIBBLER_GIT_CHANGES OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(NIBBLER_GIT_CHANGES)
+            string(APPEND NIBBLER_COMMIT "+")
+        endif()
+    endif()
+endif()
+string(TIMESTAMP NIBBLER_BUILD_DATE "%Y-%m-%d" UTC)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildInfo.cpp.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/BuildInfo.cpp" @ONLY)
+target_sources(nibblerCore PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/BuildInfo.cpp")
 
 target_include_directories(nibblerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 

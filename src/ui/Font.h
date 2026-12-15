@@ -56,6 +56,16 @@ public:
     // descent leaves below the baseline for the UI face at 14. Zero
     // where the face has no 'H' to measure.
     float capCenter() const;
+    // The same for a lowercase letter, off the face's 'x': lower than
+    // capCenter(), and where most of a mixed-case word's ink is. Zero where
+    // the face has no 'x'.
+    float lowercaseCenter() const;
+    // How far to lift a mixed-case line that drawText() centres on its
+    // capitals so it looks level with an icon centred beside it: half the
+    // way from the capitals' middle to the lowercase letters' middle,
+    // where most of its ink is. Centred on the capitals alone, the
+    // lowercase body sat about a pixel below the icon's middle.
+    float opticalLift() const;
 
     int horizontalAdvance(const std::string& text) const;
     float horizontalAdvanceF(const std::string& text) const;

@@ -106,6 +106,22 @@ public:
     ExpanderHeader* expander(const Margins& margins);
     // The card's title on a part of its own.
     void header(const char* title);
+    // A header that carries a state and actions, as Windows 11 Settings'
+    // card headers do: the title at the left, the state right after it on
+    // the same line in secondary text (`status`, for the caller to fill;
+    // none where `withStatus` is false), and the `trailing` widgets --
+    // buttons, a switch -- at the right edge, each centred on the line.
+    // The state takes the room between and is cut short with an ellipsis
+    // where it runs out, so it never pushes the actions off. As tall as a
+    // header with a title alone, unless a trailing widget is taller than
+    // the title and its padding together. Its part shows the progress of
+    // what the card stands for as any part does (CardPart::setProgress()).
+    struct Header {
+        CardPart* part = nullptr;
+        Label* title = nullptr;
+        Label* status = nullptr;
+    };
+    Header header(const char* title, const std::vector<Widget*>& trailing, bool withStatus = true);
     // A row: the name at the left, a value at the right.
     Label* valueRow(const char* name);
     // A row: the name with a line under it -- returned, for the caller to

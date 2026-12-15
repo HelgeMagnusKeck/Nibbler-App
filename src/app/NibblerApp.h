@@ -6,17 +6,21 @@
 
 namespace nibbler {
 
+class AppUpdater;
 class FlyoutView;
 class BenchmarkPage;
 class HomePage;
 class MainWindow;
+class ModelViewPage;
 class NavigationView;
+class RoutesFeed;
 class ServerAppSettings;
 class ServerController;
 class SettingsPage;
 class SetupPage;
 class TrayFlyout;
 class TrayIcon;
+class UiInterfaceSettings;
 
 // The application put together: the server's controller, the main
 // window's pages -- the setup until it is through, then, as Windows 11's
@@ -28,10 +32,18 @@ class TrayIcon;
 // running, and loads the model where the user asked for that
 // (ServerAppSettings::startOnLaunch()). A click on the tray icon shows the
 // flyout; a double click, or Open in the flyout, the window.
+//
+// The application's own update (AppUpdater) is asked for at the start
+// where the user leaves UiInterfaceSettings::checkUpdatesOnStart() on, and
+// shown on Home. The installer it runs closes this copy and starts the new
+// one with kUpdatedArgument, which brings the window up on Home.
 class NibblerApp : public Object
 {
 public:
-    NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* settings);
+    // `ui` may be null: no check for updates at the start, no setting for
+    // it on Home.
+    NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* settings,
+               UiInterfaceSettings* ui = nullptr);
     ~NibblerApp() override;
 
     // Brings the application up, as above. Once, after the event loop's
@@ -42,26 +54,44 @@ public:
     void shutdown();
 
     ServerController* controller() const { return m_controller.get(); }
+    AppUpdater* updater() const { return m_updater.get(); }
+    // The main window's navigation: Home, the settings' sections, the
+    // benchmark and the Model view.
+    NavigationView* navigation() const { return m_nav; }
+    ModelViewPage* modelView() const { return m_modelView; }
+    // The tray icon's flyout and what it shows.
+    TrayFlyout* flyout() const { return m_flyout.get(); }
+    FlyoutView* flyoutView() const { return m_flyoutView; }
+    // The expert routes' poller and column order, shared by the Model
+    // view and the flyout's grid.
+    RoutesFeed* routesFeed() const { return m_routes.get(); }
 
 private:
     void showSetup();
     void showHome();
-    // The settings' first section, or the one on show, where the setup is
-    // through; the setup otherwise.
-    void showSettings();
-    // The navigation's item `index`: Home, then the settings' sections.
+    // The flyout's gear: Home, where the setup is through; the setup
+    // otherwise.
+    void showHomeFromFlyout();
+    // The navigation's item `index`: Home, the settings' sections, the
+    // benchmark, the Model view.
     void showPage(int index);
     void toggleFlyout();
 
     MainWindow* m_window;
     TrayIcon* m_tray;
     ServerAppSettings* m_settings;
+    UiInterfaceSettings* m_ui;
     std::unique_ptr<ServerController> m_controller;
+    std::unique_ptr<AppUpdater> m_updater;
+    // Shared: the Model view lives in the main window, which outlives
+    // this object.
+    std::shared_ptr<RoutesFeed> m_routes;
     SetupPage* m_setup = nullptr;
     NavigationView* m_nav = nullptr;
     HomePage* m_home = nullptr;
     SettingsPage* m_settingsPage = nullptr;
     BenchmarkPage* m_benchmark = nullptr;
+    ModelViewPage* m_modelView = nullptr;
     std::unique_ptr<TrayFlyout> m_flyout;
     FlyoutView* m_flyoutView = nullptr;
 };

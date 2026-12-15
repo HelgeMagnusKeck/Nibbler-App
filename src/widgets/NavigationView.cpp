@@ -4,6 +4,7 @@
 
 #include "NavigationView.h"
 
+#include "Button.h"
 #include "icons/IconEngine.h"
 #include "icons/IconSpec.h"
 #include "theme/PlatformStyle.h"
@@ -19,13 +20,15 @@
 namespace nibbler {
 
 namespace {
-constexpr int kIconSize = 16;
+// A step above WinUI's 16, at the user's wish; the title bar's pane
+// toggle draws its glyph at the same size (TitleBarStyle::paneToggleGlyph).
+constexpr int kIconSize = 20;
 // The text's room before the item's right end.
 constexpr int kTextEnd = 8;
 } // namespace
 
-// An item of the pane, and the hamburger: a 16 px icon centred in the
-// first 40, the text after it where there is room for it, on a subtle fill
+// An item of the pane: a 20 px icon centred in the first 40, the text
+// after it where there is room for it, on a subtle fill
 // under the pointer and while selected (WinUI's NavigationViewItem: the
 // secondary subtle fill under the pointer and selected, the tertiary one
 // pressed and under the pointer while selected).
@@ -100,10 +103,14 @@ protected:
         const int room = width() - style.textLeft - kTextEnd;
         if (!m_text.empty() && room > 0) {
             const Font font = Typography::body();
+            // One screen pixel below centred on its capitals: centred, the
+            // text looked high beside these icons to the user's eye (and
+            // lifted, as the title is beside the pane toggle, higher still).
+            const float down = 1.0f / painter.devicePixelRatio();
             painter.save();
             painter.setFont(font);
             painter.setPen(ink);
-            painter.drawText(RectF(static_cast<float>(style.textLeft), 0.0f,
+            painter.drawText(RectF(static_cast<float>(style.textLeft), down,
                                    static_cast<float>(room), box.height),
                              AlignLeft | AlignVCenter, FontMetrics(font).elidedText(m_text, room));
             painter.restore();
@@ -197,9 +204,6 @@ NavigationView::NavigationView(Widget* parent)
     auto* column = new VBoxLayout(m_pane);
     column->setContentsMargins(style.inset, style.inset, style.inset, style.inset);
     column->setSpacing(style.itemSpacing);
-    m_toggle = new Item("", ":/nibbler/icons/menu.svg", m_pane);
-    m_toggle->setFixedSize(style.iconColumn, style.itemHeight);
-    column->addWidget(m_toggle, 0, AlignLeft);
     // The room under the items.
     auto* rest = new Widget(m_pane);
     rest->setSizePolicy(SizePolicy::Preferred, SizePolicy::Expanding);
@@ -211,8 +215,6 @@ NavigationView::NavigationView(Widget* parent)
     pages->setContentsMargins(0, 0, 0, 0);
     pages->setSpacing(0);
     layout->addWidget(m_content, 1);
-
-    m_toggle->clicked.connect(this, [this] { setPaneOpen(!m_open); });
 }
 
 NavigationView::~NavigationView() = default;
@@ -221,8 +223,8 @@ int NavigationView::addItem(const std::string& text, const std::string& icon)
 {
     const int index = count();
     auto* item = new Item(text, icon, m_pane);
-    // After the hamburger and the items before it.
-    m_pane->layout()->insertWidget(1 + index, item);
+    // After the items before it, before the room under them.
+    m_pane->layout()->insertWidget(index, item);
     m_items.push_back(item);
     item->clicked.connect(this, [this, index] { setSelectedIndex(index); });
     return index;
@@ -250,6 +252,34 @@ void NavigationView::setPaneOpen(bool open)
     const NavigationStyle style = navigationStyle();
     m_pane->setPaneWidth(open ? style.paneWidth : style.compactWidth);
     updateGeometry();
+}
+
+void NavigationView::setPaneToggle(Button* toggle)
+{
+    m_toggle = toggle;
+    m_toggleAlive = toggle ? toggle->lifetime() : nullptr;
+    if (!toggle)
+        return;
+    toggle->clicked.connect(this, [this] { setPaneOpen(!m_open); });
+    showToggle();
+}
+
+void NavigationView::showEvent()
+{
+    Widget::showEvent();
+    showToggle();
+}
+
+void NavigationView::hideEvent()
+{
+    Widget::hideEvent();
+    showToggle();
+}
+
+void NavigationView::showToggle()
+{
+    if (m_toggle && m_toggleAlive && *m_toggleAlive)
+        m_toggle->setVisible(!isHidden());
 }
 
 void NavigationView::resizeEvent(const Size& oldSize, const Size& newSize)

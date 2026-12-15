@@ -1,6 +1,7 @@
 #define NIBBLER_TEST_SUITE "TestDisplayText"
 #include "NibblerTest.h"
 
+#include "app/AppUpdater.h"
 #include "app/DisplayText.h"
 #include "server/ModelInstaller.h"
 #include "server/ServerPackageInstaller.h"
@@ -184,4 +185,81 @@ NIBBLER_TEST_CASE(theServersInstallInWords)
     NIBBLER_COMPARE(DisplayText::packagePhase(progress), std::string("Unpacking"));
     NIBBLER_COMPARE(DisplayText::packageDetail(progress), std::string());
     NIBBLER_COMPARE(DisplayText::packageFraction(progress), -1.0);
+}
+
+NIBBLER_TEST_CASE(aReleaseDayInWords)
+{
+    NIBBLER_COMPARE(DisplayText::releaseDate("2026-12-20T10:00:00Z"), std::string("20 December 2026"));
+    NIBBLER_COMPARE(DisplayText::releaseDate("2027-01-05"), std::string("5 January 2027"));
+    NIBBLER_COMPARE(DisplayText::releaseDate(""), std::string());
+    NIBBLER_COMPARE(DisplayText::releaseDate("yesterday"), std::string());
+    NIBBLER_COMPARE(DisplayText::releaseDate("2026-13-01T00:00:00Z"), std::string());
+    NIBBLER_COMPARE(DisplayText::releaseDate("2026/12/20"), std::string());
+}
+
+NIBBLER_TEST_CASE(theApplicationsVersionLine)
+{
+    NIBBLER_COMPARE(DisplayText::appVersion("0.1.0", "arm64", "2026-12-14", "eef9a46"),
+                    std::string("0.1.0 (arm64), built 14 December 2026 from eef9a46"));
+    // A tree with changes not committed.
+    NIBBLER_COMPARE(DisplayText::appVersion("0.1.0", "arm64", "2026-12-14", "eef9a46+"),
+                    std::string("0.1.0 (arm64), built 14 December 2026 from eef9a46+"));
+    // Built where git was not to be asked.
+    NIBBLER_COMPARE(DisplayText::appVersion("0.1.0", "arm64", "2026-12-14", ""),
+                    std::string("0.1.0 (arm64), built 14 December 2026"));
+    NIBBLER_COMPARE(DisplayText::appVersion("0.1.0", "arm64", "", ""), std::string("0.1.0 (arm64)"));
+    NIBBLER_COMPARE(DisplayText::appVersion("0.1.0", "arm64", "", "eef9a46"),
+                    std::string("0.1.0 (arm64), built from eef9a46"));
+}
+
+NIBBLER_TEST_CASE(whatTheApplicationsUpdateDoes)
+{
+    using State = AppUpdateStatus::State;
+    AppUpdateStatus status;
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Not checked since Nibbler started."));
+    NIBBLER_COMPARE(DisplayText::appUpdateFraction(status), -1.0);
+    status.state = State::Checking;
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Checking for updates"));
+    status.state = State::UpToDate;
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Nibbler is up to date."));
+
+    AppReleaseInfo release;
+    release.version = "0.2.0";
+    release.publishedAt = "2026-12-20T10:00:00Z";
+    status.release = release;
+    status.state = State::Available;
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status),
+                    std::string("Version 0.2.0 is available, released 20 December 2026."));
+    // What became of the last update tried, on a line of its own.
+    status.message = "The update was cancelled; Nibbler was not changed.";
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status),
+                    std::string("Version 0.2.0 is available, released 20 December 2026.\n"
+                                "The update was cancelled; Nibbler was not changed."));
+    status.message.clear();
+    status.release->publishedAt.clear();
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Version 0.2.0 is available."));
+
+    status.state = State::Downloading;
+    status.total = 4710809;
+    status.done = 0;
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Downloading version 0.2.0 \xc2\xb7 0%"));
+    NIBBLER_COMPARE(DisplayText::appUpdateFraction(status), 0.0);
+    status.done = 2355405;
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Downloading version 0.2.0 \xc2\xb7 50%"));
+    NIBBLER_VERIFY(DisplayText::appUpdateFraction(status) > 0.49 && DisplayText::appUpdateFraction(status) < 0.51);
+    status.done = status.total;
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Downloading version 0.2.0 \xc2\xb7 100%"));
+    NIBBLER_COMPARE(DisplayText::appUpdateFraction(status), 1.0);
+    status.total = 0;
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Downloading version 0.2.0"));
+
+    status.state = State::Installing;
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status),
+                    std::string("Installing version 0.2.0: Windows asks for permission, then Nibbler "
+                                "closes and starts again."));
+    NIBBLER_COMPARE(DisplayText::appUpdateFraction(status), -1.0);
+
+    status.state = State::CheckFailed;
+    status.message = "GitHub answered 500.";
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Could not check for updates: GitHub answered 500."));
 }

@@ -20,17 +20,31 @@ how fast the server works.
   folder the user already has, `ModelInstaller`), Done.
 - **The navigation** follows it, laid out as Windows 11's Settings app
   (`src/widgets/NavigationView.*`, `NavigationStyle`): a pane at the left
-  with a hamburger and the items -- Home
-  (`src/app/HomePage.*`: the server's state, Load/Unload, the speed chart,
-  the requests, its version, address and folder, the setup again) and the
+  with the items, its hamburger in the title bar as WinUI puts it there
+  (`WindowTitleBar::paneToggle()`, `NavigationView::setPaneToggle()`; the
+  title bar shows no icon and no title, and no hamburger over the setup) -- Home
+  (`src/app/HomePage.*`: an info bar when something needs doing, then
+  the App card -- the application's version and build
+  (`src/app/BuildInfo.h`), its own update (`AppUpdater`, below), where it
+  and its settings and logs are, its code and licence -- above the
+  Server card, whose header holds the server's state and Load/Unload and
+  fills as the model loads, with the server's version, address and
+  folder under it, and the setup again) and the
   sections of the server's settings (`src/app/SettingsPage.*`: Network,
   Model and memory, Pictures, Thinking, Compatibility, one form with one
-  Save).
+  Save), Benchmark (`src/app/BenchmarkPage.*`) and Model view
+  (`src/app/ModelViewPage.*`: the routed experts each token goes through,
+  live, a 40 x 256 grid, `src/widgets/ExpertGrid.*`, from the server's
+  `GET /api/routes`, which servers from 0.3.0 have; its per-layer column
+  order is learned, `src/server/ExpertOrder.*`, and kept in
+  `expert-order.bin` in the data folder).
 - **The tray** (`src/platform/TrayIcon.*`): the application lives there.
   A click on the icon shows the flyout (`src/app/TrayFlyout.*`,
   `FlyoutView.*`: a popup window over the taskbar framed as Quick
   Settings, `QuickSettingsStyle`: the Writing/Reading tok/s figures and
-  graphs (`Readout`) above a footer with the play/stop glyph, the model's
+  graphs (`SpeedChart`) -- a click on the graph switches it to the Model
+  view's expert grid and back, remembered (`flyoutGraph`); the page and
+  the flyout share one `RoutesFeed` -- above a footer with the play/stop glyph, the model's
   state and address, and a gear that opens the window); a double
   click shows the window (`MainWindow::present()`), and closing the window
   puts it away again. The icon's menu's Quit ends it, as does Windows
@@ -43,15 +57,27 @@ how fast the server works.
 - **The server** (`src/server/`): `ServerController` (`src/app/`) holds it
   all together; `ServerProcess` starts and stops `nibbler.exe` (starting
   it loads the model, ending it frees the GPU), `ServerMonitor` polls its
-  `/metrics` and `/slots`. Quitting leaves the server running, the one
+  `/metrics` and `/slots`, `RoutesMonitor` its `/api/routes`. Quitting leaves the server running, the one
   the application started as well as one it found: the next start takes
   it on again, and only Unload ends it.
 
 The server is a separate program with its own repository and installer
 (`install.ps1`); this application installs it the same way, into the
 same layout (`ServerLayout`), so either can update or repair what the
-other installed. Its two download sources, the server's GitHub releases
-and Hugging Face, are the only places named in the code.
+other installed.
+
+Three download sources are named in the code, and no other: the server's
+GitHub releases, Hugging Face (the model), and the application's own
+GitHub releases (`src/app/AppUpdater.*`), from which Home's App card
+checks for a newer version -- at the start where the user leaves
+"Check for updates when Nibbler starts" on, quietly -- and, on a click,
+downloads its installer, checks its size and SHA-256 (the asset's digest,
+else the release's SHA256SUMS; nothing unverified runs) and starts it.
+The installer closes the application through the Restart Manager and
+starts the new version (`publish/Windows/setup.iss`, /RESTARTAPP=1); the
+server is untouched and runs on. GitHub's API code (`src/net/GitHubRelease.*`)
+and the checked download (`src/net/VerifiedDownload.*`) are shared by the
+server's update and the application's.
 
 The repository is standalone. Nothing builds from outside it, and nothing
 in it names where code came from: no other product, company or repository.

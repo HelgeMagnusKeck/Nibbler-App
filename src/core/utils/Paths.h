@@ -32,6 +32,10 @@ std::string home();
 // are not the user's.
 std::string appData();
 
+// The folder the running program is in: where the installer put
+// Nibbler.exe, or the build's folder.
+std::string executableDir();
+
 // True when `path` is an existing regular file.
 bool isFile(const std::string& path);
 

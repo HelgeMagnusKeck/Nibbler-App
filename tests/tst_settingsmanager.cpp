@@ -91,6 +91,27 @@ NIBBLER_TEST_CASE(theTrayNoticeIsShownOnce)
     NIBBLER_VERIFY(again.uiInterface()->trayNoticeShown());
 }
 
+NIBBLER_TEST_CASE(theCheckForUpdatesAtStartIsOnUntilTurnedOff)
+{
+    // Home's "Check for updates when Nibbler starts": on with a fresh
+    // profile, stored as such, and off for good once turned off.
+    TempDir dir("nibbler-settings");
+    const std::string path = dir.path() + "/settings.db";
+    {
+        SettingsManager settings(path);
+        NIBBLER_VERIFY(settings.uiInterface()->checkUpdatesOnStart());
+        NIBBLER_VERIFY(contains(settings.database()->getAll(), "Settings/UiInterface/checkUpdatesOnStart"));
+        settings.uiInterface()->setCheckUpdatesOnStart(false);
+    }
+    {
+        SettingsManager again(path);
+        NIBBLER_VERIFY(!again.uiInterface()->checkUpdatesOnStart());
+        again.uiInterface()->setCheckUpdatesOnStart(true);
+    }
+    SettingsManager third(path);
+    NIBBLER_VERIFY(third.uiInterface()->checkUpdatesOnStart());
+}
+
 NIBBLER_TEST_CASE(whatIsKeptAboutTheServerRoundTrips)
 {
     TempDir dir("nibbler-settings");

@@ -1,32 +1,48 @@
 #pragma once
 
 // The main window's Home, the first item of its navigation: the server's
-// state and the model's load button, and what it is, laid out as Windows
-// 11 Settings' Home.
+// state and the model's load button, what the application is -- its
+// version, its update, where it lives -- and what the server is, laid out
+// as Windows 11 Settings' Home.
 
 #include "ui/Widget.h"
 
 namespace nibbler {
 
+class AppUpdater;
+class CardPart;
 class InfoBar;
 class Label;
-class ProgressBar;
 class PushButton;
 class ScrollArea;
 class ServerAppSettings;
 class ServerController;
+struct ServerStatus;
 class ToggleSwitch;
+class UiInterfaceSettings;
 
-// The title, then a hero -- the mark, the state, the load button -- and
-// under it the cards, one under the other, each the page's width. A card
-// is a header part and rows, 2 apart, the page's ground between them, as
-// Settings' Home cards are:
+// The title, then what needs doing (an info bar, while something does),
+// and the cards, one under the other, each the page's width. A card is a
+// header part and rows, 2 apart, the page's ground between them, as
+// Settings' Home cards are. The Server card's header carries the server's
+// state and the load button, and fills from the left as the model loads:
 //
 //   Home
-//   [mark]  Nibbler                                  [ Load the model ]
-//           Running · Serving on 127.0.0.1:8085
-//   [==========              ]                       while it loads
-//   +- Server ---------------------------------------------------------+
+//   [!] Something went wrong  The server stopped.        [Try again]
+//   +- App ------------------------------------------------------------+
+//   | Version   0.1.0 (arm64), built ... from ...      [Release notes] |
+//   | Updates   Nibbler is up to date.             [Check for updates] |
+//   |           [Update] once a newer version is out, [Cancel] while   |
+//   |           it downloads                                           |
+//   | Check for updates when Nibbler starts                     On [o] |
+//   | Location  C:\Program Files\Nibbler                 [Open folder] |
+//   | Settings and logs  ...\AppData\Roaming\Nibbler     [Open folder] |
+//   | Source code  github.com/...                     [Open on GitHub] |
+//   | Licence   MIT ...         [Licence] [Notices]  where they are    |
+//   +------------------------------------------------------------------+
+//   +------------------------------------------------------------------+
+//   | Server  Running · Serving on 127.0.0.1:8085  [Unload the model] |
+//   +------------------------------------------------------------------+
 //   | Version   0.2.2                              [Check for updates] |
 //   | Address   http://127.0.0.1:8085              [Open dashboard]    |
 //   | Location  ...                                [Open folder]       |
@@ -38,7 +54,11 @@ class ToggleSwitch;
 class HomePage : public Widget
 {
 public:
-    HomePage(ServerController* controller, ServerAppSettings* settings, Widget* parent = nullptr);
+    // `updater`, the application's own update, and `ui`, where the
+    // setting to check for one at start is kept: either may be null (no
+    // update rows, no setting).
+    HomePage(ServerController* controller, ServerAppSettings* settings, AppUpdater* updater,
+             UiInterfaceSettings* ui, Widget* parent = nullptr);
 
     // Run the setup again: to repair the installation, update the model or
     // move it.
@@ -49,18 +69,32 @@ protected:
 
 private:
     void refresh();
+    void refresh(const ServerStatus& status);
+    void refreshApp();
 
     ServerController* m_controller;
     ServerAppSettings* m_settings;
+    AppUpdater* m_updater;
+    UiInterfaceSettings* m_ui;
 
     Widget* m_header;
     ScrollArea* m_scroll;
     Widget* m_page;
 
+    InfoBar* m_info;
+    // App.
+    PushButton* m_releaseNotes;
+    Label* m_appUpdate = nullptr;
+    CardPart* m_appUpdatePart = nullptr;
+    PushButton* m_appCheck = nullptr;
+    PushButton* m_appInstall = nullptr;
+    PushButton* m_appCancel = nullptr;
+    ToggleSwitch* m_checkOnStart = nullptr;
+    // Server: the header's part (its fill the load's progress), the state
+    // in it and the load button.
+    CardPart* m_serverHeader;
     Label* m_status;
     PushButton* m_toggle;
-    ProgressBar* m_progress;
-    InfoBar* m_info;
     Label* m_version;
     PushButton* m_checkUpdates;
     Label* m_address;

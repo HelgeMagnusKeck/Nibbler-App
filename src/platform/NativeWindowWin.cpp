@@ -424,10 +424,12 @@ bool filterMessage(HitTestFilter& filter, HWND hwnd, UINT message, WPARAM wParam
         const Point barOrigin = tb->mapTo(window, Point(0, 0));
         const int titleBarHeight = barOrigin.y + tb->titleBarHeight();
 
-        // Over the window's own buttons, the buttons but for their
-        // outermost pixels.
+        // Over the window's own buttons, and the pane toggle at the other
+        // end, the buttons but for their outermost pixels.
         const Rect buttons = tb->windowButtonsRect().translated(barOrigin.x, barOrigin.y);
-        const bool onButtons = !buttons.isEmpty() && buttons.contains(lx, ly);
+        const Rect toggle = tb->paneToggleRect().translated(barOrigin.x, barOrigin.y);
+        const bool onButtons = (!buttons.isEmpty() && buttons.contains(lx, ly))
+                               || (!toggle.isEmpty() && toggle.contains(lx, ly));
         const int border = onButtons ? kButtonBorderWidth : kBorderWidth;
         const int corner = onButtons ? kButtonBorderWidth : kCornerSize;
 
@@ -498,8 +500,9 @@ bool filterMessage(HitTestFilter& filter, HWND hwnd, UINT message, WPARAM wParam
             return true;
         }
 
-        // Only the bar's drag region is caption; the window buttons stay
-        // client area so they keep getting their mouse events.
+        // Only the bar's drag region is caption; the window buttons and the
+        // pane toggle stay client area so they keep getting their mouse
+        // events.
         if (tb->isDragArea(Point(lx - barOrigin.x, ly - barOrigin.y))) {
             *result = HTCAPTION;
             return true;

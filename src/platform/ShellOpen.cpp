@@ -86,4 +86,22 @@ bool openFolder(const std::string& folder)
     return true;
 }
 
+bool openTextFile(const std::string& path)
+{
+    std::error_code error;
+    const std::filesystem::path file = Paths::toFsPath(path);
+    if (path.empty() || !std::filesystem::is_regular_file(file, error))
+        return false;
+    std::wstring native = file.wstring();
+    std::replace(native.begin(), native.end(), L'/', L'\\');
+    const std::wstring parameters = L"\"" + native + L"\"";
+    const auto result = reinterpret_cast<INT_PTR>(
+        ShellExecuteW(nullptr, L"open", L"notepad.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL));
+    if (result <= 32) {
+        logWarning(lcApp) << "Notepad could not be opened on" << loggablePath(path);
+        return false;
+    }
+    return true;
+}
+
 } // namespace nibbler::ShellOpen

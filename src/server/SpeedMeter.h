@@ -21,10 +21,24 @@ struct SpeedSample {
 //     read    = totals.prompt - totals.reused
 //               + max(0, prefill_done - reused) of every processing slot
 //
-// A speed is how much either sum grew since the poll before, over the time
-// between the two. The totals count the finished requests and the slots
-// the running ones, so the sums move while a request runs, not only when
-// it ends.
+// The writing speed is how much its sum grew since the poll before, over
+// the time between the two. The totals count the finished requests and the
+// slots the running ones, so the sums move while a request runs, not only
+// when it ends.
+//
+// The reading speed is over the reading's own time, where the server gives
+// it (a `read_ms` key in its /slots rows, null on an idle one):
+//
+//     reading ms = totals.prompt_ms + read_ms of every processing slot
+//     read speed = growth of `read` / growth of `reading ms`
+//
+// A slot's read_ms is the engine's time up to the step of the read that
+// last moved its prefill_done, so the two move together. Over the time
+// between the polls a prompt read in whole chunks of 8,192 tokens (about
+// 1.4 s each) read 0 at one poll and 8,000 and more at the next. While a
+// chunk is under way neither moves and the last speed holds; with no slot
+// reading it is 0. A server without read_ms gets the speed over the time
+// between the polls.
 //
 // /metrics is read before /slots. A request that ends between the two
 // reads is then in neither, and the sums dip; each running sum is kept as
@@ -59,6 +73,8 @@ private:
     std::optional<double> m_since;
     double m_written = 0;
     double m_read = 0;
+    double m_readMs = 0;
+    double m_lastReadTokS = 0;
     double m_lastSeconds = 0;
 };
 

@@ -1,5 +1,6 @@
 #include "DisplayText.h"
 
+#include "app/AppUpdater.h"
 #include "server/ModelInstaller.h"
 #include "server/ServerPackageInstaller.h"
 #include "server/ServerProcess.h"
@@ -292,6 +293,76 @@ double packageFraction(const PackageProgress& progress)
         || progress.total <= 0)
         return -1.0;
     const double fraction = static_cast<double>(progress.done) / static_cast<double>(progress.total);
+    return fraction < 0 ? 0.0 : (fraction > 1 ? 1.0 : fraction);
+}
+
+std::string releaseDate(const std::string& timestamp)
+{
+    static const char* const kMonths[] = { "January", "February", "March", "April", "May", "June", "July",
+                                           "August", "September", "October", "November", "December" };
+    int year = 0, month = 0, day = 0;
+    char dash1 = 0, dash2 = 0;
+    if (timestamp.size() < 10
+        || std::sscanf(timestamp.c_str(), "%4d%c%2d%c%2d", &year, &dash1, &month, &dash2, &day) != 5
+        || dash1 != '-' || dash2 != '-' || year < 1 || month < 1 || month > 12 || day < 1 || day > 31)
+        return {};
+    return std::to_string(day) + ' ' + kMonths[month - 1] + ' ' + std::to_string(year);
+}
+
+std::string appVersion(const char* version, const char* architecture, const char* buildDate,
+                       const char* commit)
+{
+    std::string line = std::string(version) + " (" + architecture + ")";
+    const std::string day = releaseDate(buildDate ? buildDate : "");
+    const bool hasCommit = commit && *commit;
+    if (!day.empty())
+        line += ", built " + day;
+    if (hasCommit)
+        line += (day.empty() ? ", built from " : " from ") + std::string(commit);
+    return line;
+}
+
+std::string appUpdateState(const AppUpdateStatus& status)
+{
+    using State = AppUpdateStatus::State;
+    const std::string version = status.release ? status.release->version : std::string();
+    switch (status.state) {
+    case State::Idle:
+        return "Not checked since Nibbler started.";
+    case State::Checking:
+        return "Checking for updates";
+    case State::UpToDate:
+        return "Nibbler is up to date.";
+    case State::Available: {
+        const std::string day = releaseDate(status.release ? status.release->publishedAt : std::string());
+        std::string line = "Version " + version + " is available"
+                           + (day.empty() ? std::string(".") : ", released " + day + ".");
+        if (!status.message.empty())
+            line += "\n" + status.message;
+        return line;
+    }
+    case State::Downloading: {
+        std::string line = "Downloading version " + version;
+        if (status.total > 0) {
+            const int64_t done = status.done < 0 ? 0 : (status.done > status.total ? status.total : status.done);
+            line += kSeparator + std::to_string(done * 100 / status.total) + "%";
+        }
+        return line;
+    }
+    case State::Installing:
+        return "Installing version " + version
+               + ": Windows asks for permission, then Nibbler closes and starts again.";
+    case State::CheckFailed:
+        return "Could not check for updates: " + status.message;
+    }
+    return {};
+}
+
+double appUpdateFraction(const AppUpdateStatus& status)
+{
+    if (status.state != AppUpdateStatus::State::Downloading || status.total <= 0)
+        return -1.0;
+    const double fraction = static_cast<double>(status.done) / static_cast<double>(status.total);
     return fraction < 0 ? 0.0 : (fraction > 1 ? 1.0 : fraction);
 }
 

@@ -599,6 +599,26 @@ float FontMetrics::capCenter() const
     return glyph ? (glyph->Y0 + glyph->Y1) / 2.0f : 0.0f;
 }
 
+float FontMetrics::lowercaseCenter() const
+{
+    if (!m_imFont)
+        return 0.0f;
+    ImFontBaked* baked = m_imFont->GetFontBaked(m_imSize);
+    if (!baked)
+        return 0.0f;
+    const ImFontGlyph* glyph = baked->FindGlyph('x');
+    return glyph ? (glyph->Y0 + glyph->Y1) / 2.0f : 0.0f;
+}
+
+float FontMetrics::opticalLift() const
+{
+    const float caps = capCenter();
+    const float lowercase = lowercaseCenter();
+    if (caps <= 0.0f || lowercase <= 0.0f)
+        return 0.0f;
+    return std::max(0.0f, (lowercase - caps) / 2.0f);
+}
+
 float FontMetrics::horizontalAdvanceF(const std::string& text) const
 {
     if (!m_imFont || text.empty())

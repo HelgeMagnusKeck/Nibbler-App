@@ -5,6 +5,7 @@
 #include "theme/Backdrop.h"
 #include "theme/PlatformStyle.h"
 #include "theme/ThemeManager.h"
+#include "theme/Typography.h"
 #include "widgets/ButtonStyle.h"
 
 #include <cmath>
@@ -148,7 +149,7 @@ NIBBLER_TEST_CASE(everyColourResolves)
                &t.controlAltFillPressed, &t.subtleFillHover, &t.subtleFillPressed,
                &t.controlFillInputActive, &t.textSelectionBackground, &t.cardBackground, &t.cardStroke, &t.layerBackground, &t.dividerStroke,
                &t.flyoutBackground, &t.flyoutStroke, &t.flyoutFooterBackground,
-               &t.successColor, &t.cautionColor,
+               &t.chartWriting, &t.chartReading, &t.successColor, &t.cautionColor,
                &t.criticalColor, &t.successBackground, &t.cautionBackground,
                &t.criticalBackground, &t.attentionBackground, &t.windowButtonBackground,
                &t.windowButtonHover, &t.windowButtonPressed, &t.closeButtonHover,
@@ -162,10 +163,11 @@ NIBBLER_TEST_CASE(everyColourResolves)
                &t.cautionBackground,
                &t.criticalBackground })
             NIBBLER_COMPARE(ground->alpha(), 255);
-        // So are the accent and the status colours, which marks are drawn
-        // in.
-        for (const Color* mark : { &t.primaryAccentColor, &t.accentFill, &t.successColor,
-                                   &t.cautionColor, &t.criticalColor })
+        // So are the accent, the charts' and the status colours, which marks
+        // are drawn in.
+        for (const Color* mark : { &t.primaryAccentColor, &t.accentFill, &t.chartWriting,
+                                   &t.chartReading, &t.successColor, &t.cautionColor,
+                                   &t.criticalColor })
             NIBBLER_COMPARE(mark->alpha(), 255);
     }
 }
@@ -446,20 +448,38 @@ NIBBLER_TEST_CASE(colours_asWindowsHasThem)
                   std::string("#fde7e9"));
 }
 
+// The charts' speeds in Nibbler's own colours, the README's and the
+// server dashboard's, whatever the accent: writing blue, reading orange.
+NIBBLER_TEST_CASE(chartColours_nibblersOwn)
+{
+    const Theme dark = Theme::forStyle(WindowStyle::Dark);
+    const Theme light = Theme::forStyle(WindowStyle::Light);
+    NIBBLER_COMPARE(dark.chartWriting.name(), std::string("#338ced"));
+    NIBBLER_COMPARE(light.chartWriting.name(), std::string("#257de0"));
+    NIBBLER_COMPARE(dark.chartReading.name(), std::string("#e76624"));
+    NIBBLER_COMPARE(light.chartReading.name(), std::string("#f47230"));
+}
+
 NIBBLER_TEST_CASE(titleBar_asWindowsDrawsIt)
 {
     const TitleBarStyle bar = titleBarStyle();
     NIBBLER_COMPARE(bar.height, 32);
-    // The title in the Caption style: 12 px, regular, 16 in where there is
-    // no icon.
-    NIBBLER_COMPARE(bar.titleFontSize, 12);
+    // The title in the navigation items' Body style (the user's wish, not
+    // Windows' 12 px Caption): 14 px, regular, 16 in where nothing stands
+    // before it.
+    NIBBLER_COMPARE(bar.titleFontSize, 14);
     NIBBLER_COMPARE(static_cast<int>(bar.titleWeight), static_cast<int>(Font::Weight::Normal));
+    NIBBLER_COMPARE(Typography::windowTitle().pixelSize, Typography::body().pixelSize);
+    NIBBLER_COMPARE(static_cast<int>(Typography::windowTitle().weight),
+                    static_cast<int>(Typography::body().weight));
     NIBBLER_COMPARE(bar.titleInset, 16);
-    // The icon 16 square and 8 in, the title 8 after it, as the system's
-    // own caption has them.
-    NIBBLER_COMPARE(bar.iconSize, 16);
-    NIBBLER_COMPARE(bar.iconInset, 8);
-    NIBBLER_COMPARE(bar.iconTitleGap, 8);
+    // The navigation's pane toggle before it: the navigation's glyph, 20 px
+    // (a step above WinUI's 16, at the user's wish), centred 24 in, over
+    // the items' icons, so 48 wide; the title right after it, at 48, where
+    // the items' text starts.
+    NIBBLER_COMPARE(bar.paneToggleGlyph, 20);
+    NIBBLER_COMPARE(bar.paneToggleWidth, 48);
+    NIBBLER_COMPARE(bar.paneToggleTitleGap, 0);
     // Caption buttons 46 wide, filling the bar's height.
     NIBBLER_COMPARE(bar.buttonWidth, 46);
     NIBBLER_COMPARE(bar.buttonHeight, 32);

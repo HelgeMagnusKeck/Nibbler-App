@@ -41,6 +41,33 @@ std::string slots(const std::string& a, const std::string& b)
     return "[" + a + ", " + b + "]";
 }
 
+// /metrics of a server that times its reads: the reading ms of the
+// finished requests in the totals.
+std::string timedMetrics(long long prompt, long long promptMs)
+{
+    return "{\"requests\": [], \"totals\": {\"since\": 1765400000, \"requests\": 3, \"prompt\": "
+         + std::to_string(prompt) + ", \"reused\": 0, \"written\": 0, \"prompt_ms\": "
+         + std::to_string(promptMs) + ", \"decode_ms\": 0}, \"engine\": {\"slots\": 2, \"queued\": 0}}";
+}
+
+// A slot reading its prompt, on such a server: read_ms is the time up to
+// the step that last moved prefill_done.
+std::string readingSlot(int id, long long promptTokens, long long prefillDone, long long readMs)
+{
+    return "{\"id\": " + std::to_string(id) + ", \"is_processing\": true, \"state\": \"prefill\", "
+         + "\"generated\": 0, \"prompt_tokens\": " + std::to_string(promptTokens)
+         + ", \"prefill_done\": " + std::to_string(prefillDone) + ", \"reused\": 0, \"read_ms\": "
+         + std::to_string(readMs) + "}";
+}
+
+// An idle row of such a server: read_ms there, null.
+std::string timedIdleSlot(int id)
+{
+    return "{\"id\": " + std::to_string(id) + ", \"is_processing\": false, \"state\": \"idle\", "
+           "\"generated\": 0, \"prompt_tokens\": 0, \"prefill_done\": 0, \"reused\": null, "
+           "\"read_ms\": null}";
+}
+
 } // namespace
 
 // The first poll only sets where the counters stand; an idle server then
@@ -96,6 +123,48 @@ NIBBLER_TEST_CASE(readingLeavesTheReusedPartOut)
     NIBBLER_VERIFY(after.has_value());
     NIBBLER_COMPARE(after->readTokS, 2000.0);
     NIBBLER_COMPARE(after->running, 1);
+}
+
+// A prompt read in whole chunks moves prefill_done a chunk at a time,
+// about 1.4 s apart. Over the time between 1 s polls that read 0 or 8,000
+// and more; over the reading's own time it reads what the chunks took.
+NIBBLER_TEST_CASE(chunkedReadIsOverItsOwnTime)
+{
+    SpeedMeter meter;
+    const std::string idle = timedIdleSlot(1);
+    NIBBLER_VERIFY(!meter.feed(timedMetrics(0, 0), slots(readingSlot(0, 19000, 0, 0), idle), 0.0));
+    // Nothing read yet, no chunk done: no speed to show.
+    auto sample = meter.feed(timedMetrics(0, 0), slots(readingSlot(0, 19000, 0, 0), idle), 1.0);
+    NIBBLER_VERIFY(sample.has_value());
+    NIBBLER_COMPARE(sample->readTokS, 0.0);
+    // The first chunk: 8,000 tokens in 1,250 ms, though a poll apart.
+    sample = meter.feed(timedMetrics(0, 0), slots(readingSlot(0, 19000, 8000, 1250), idle), 2.0);
+    NIBBLER_COMPARE(sample->readTokS, 6400.0);
+    // The next chunk under way: the speed holds rather than drop to 0.
+    sample = meter.feed(timedMetrics(0, 0), slots(readingSlot(0, 19000, 8000, 1250), idle), 3.0);
+    NIBBLER_COMPARE(sample->readTokS, 6400.0);
+    sample = meter.feed(timedMetrics(0, 0), slots(readingSlot(0, 19000, 16000, 2500), idle), 4.0);
+    NIBBLER_COMPARE(sample->readTokS, 6400.0);
+    // The request ends: its last 3,000 tokens and 500 ms move to the
+    // totals with the rest, and only they are new.
+    sample = meter.feed(timedMetrics(19000, 3000), slots(timedIdleSlot(0), idle), 5.0);
+    NIBBLER_COMPARE(sample->readTokS, 6000.0);
+    NIBBLER_COMPARE(sample->running, 0);
+    // Nothing reading: 0, not the last speed.
+    sample = meter.feed(timedMetrics(19000, 3000), slots(timedIdleSlot(0), idle), 6.0);
+    NIBBLER_COMPARE(sample->readTokS, 0.0);
+}
+
+// A prompt read whole between two polls reads at its own speed, not at
+// its tokens over the second between them.
+NIBBLER_TEST_CASE(shortReadBetweenPollsIsOverItsOwnTime)
+{
+    SpeedMeter meter;
+    const std::string idle = slots(timedIdleSlot(0), timedIdleSlot(1));
+    NIBBLER_VERIFY(!meter.feed(timedMetrics(1000, 200), idle, 0.0));
+    const auto sample = meter.feed(timedMetrics(1000 + 4200, 200 + 700), idle, 1.0);
+    NIBBLER_VERIFY(sample.has_value());
+    NIBBLER_COMPARE(sample->readTokS, 6000.0);
 }
 
 // A request that ends between the read of /metrics and that of /slots is

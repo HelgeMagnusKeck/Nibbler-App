@@ -24,16 +24,16 @@ namespace nibbler {
 // point, in four steps, so the two share their gridlines. The x axis
 // starts at zero and grows with the points, never shorter than the least
 // span. Markers -- where a test began -- are dotted lines with their name
-// at the top, left out where it would run into the one before. The first
-// line is in the accent and faintly filled below, the second in the
-// chart's second colour (Theme::chartSecondary).
+// at the top, left out where it would run into the one before. A line
+// is in Nibbler's colour for writing or for reading (Theme::chartWriting,
+// Theme::chartReading); the first is faintly filled below.
 class XyChart : public ThemedWidget
 {
 public:
     enum class Scale { Left, Right };
-    // A line's colour: by its place (the first in the accent, the others in
-    // the second colour), or the one named.
-    enum class Tint { ByPlace, Accent, Secondary };
+    // A line's colour: by its place (the first in writing's colour, the
+    // others in reading's), or the one named.
+    enum class Tint { ByPlace, Writing, Reading };
 
     explicit XyChart(Widget* parent = nullptr);
 

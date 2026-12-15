@@ -6,24 +6,23 @@
 namespace nibbler {
 
 // How Windows 11 draws a window's title bar, as its own design guidance
-// (WinUI 3 TitleBar, Fluent) sets it out: 32 px tall, the application icon
-// 16 px square 8 px in from the left, as the system's own caption places
-// it, the title in the Caption style -- Segoe UI Variable 12 px regular --
-// 8 px after it (16 px in where there is no icon), and caption buttons
-// 46 x 32 filling the bar's height at the right, close turning red under
-// the pointer.
+// (WinUI 3 TitleBar, Fluent) sets it out: 32 px tall, 16 px in, and caption
+// buttons 46 x 32 filling the bar's height at the right, close turning red
+// under the pointer. Where the window has a navigation pane, its toggle
+// comes first, as WinUI's TitleBar carries it: a caption button with the
+// navigation's 20 px glyph. Nibbler's toggle and title read as one of the
+// navigation's items, at the user's wish: the title in the items' Body
+// style (Segoe UI Variable 14 px regular, not Windows' 12 px Caption), the
+// glyph over the items' icons and the title where their text starts
+// (titleBarStyle() takes both from NavigationStyle). Nibbler's bar shows
+// no application icon; the taskbar and Alt+Tab do.
 struct TitleBarStyle {
     int height = 32;
-    // The title's size in pixels.
-    int titleFontSize = 12;
+    // The title's size in pixels: the navigation items' Body.
+    int titleFontSize = 14;
     Font::Weight titleWeight = Font::Weight::Normal;
-    // Where the title starts when there is no icon.
+    // Where the title starts with nothing before it.
     int titleInset = 16;
-    // The application icon before the title, this square, `iconInset` in
-    // from the edge and `iconTitleGap` before the title; 0 for none.
-    int iconSize = 16;
-    int iconInset = 8;
-    int iconTitleGap = 8;
 
     // The caption buttons the application draws.
     int buttonWidth = 46;
@@ -31,6 +30,15 @@ struct TitleBarStyle {
     int minimizeGlyph = 10;
     int maximizeGlyph = 10;
     int closeGlyph = 10;
+    // The navigation pane's toggle, a caption button at the bar's left:
+    // the navigation's own glyph, at its size (20, a step above WinUI's
+    // 16, at the user's wish, as the navigation's icons); its width, which
+    // centres the glyph over the items' icons, and the room before the
+    // title, which starts it where the items' text starts. WinUI's are 46
+    // and 4; titleBarStyle() sets these two from NavigationStyle.
+    int paneToggleGlyph = 20;
+    int paneToggleWidth = 46;
+    int paneToggleTitleGap = 4;
 };
 
 TitleBarStyle titleBarStyle();
@@ -156,7 +164,7 @@ SettingsCardStyle settingsCardStyle();
 // room -- the speeds as one SpeedChart standing on the hairline: the
 // names, with the app's name and version centred between them, the
 // figures 2 under them, and the dotted rules' band 10 under the figures'
-// baseline, 94 high, where the chart's lines run, the whole width,
+// baseline, 119 high, where the chart's lines run, the whole width,
 // edge to edge. (Readout, the speeds' tile before, side by side 24 apart, keeps
 // its metrics: the figure 6 under the name, the graph 10 under the
 // baseline, 40 high.)
@@ -173,7 +181,7 @@ struct QuickSettingsStyle {
     int graphHeight = 40;
     // The speed chart (SpeedChart): its plot's height, and its gap under
     // the figures' baseline.
-    int chartHeight = 94;
+    int chartHeight = 119;
     int chartGap = 10;
     // The footer's tiles: the buttons' edge (and the footer's height),
     // the gaps between them, the text's room at either end of the middle
@@ -190,12 +198,14 @@ QuickSettingsStyle quickSettingsStyle();
 // The main window's navigation, as WinUI's NavigationView lays out Windows
 // 11's Settings: a pane at the left, 232 wide while open -- the longest
 // item's text and room after it, narrower than Settings' 296, which has
-// longer names to fit -- and 48 when it shows the icons alone, open by itself where the window is 1008 wide or
-// more. In it, 4 in from its sides, the hamburger and the items, 36 high
-// and 4 apart: a 16 px icon centred in the first 40, the text 44 in. The
+// longer names to fit -- and 48 when it shows the icons alone, open by
+// itself where the window is 1008 wide or more. In it, 4 in from its
+// sides, the items (the hamburger is in the title bar, TitleBarStyle), 36
+// high and 4 apart: a 20 px icon centred in the first 40, the text 44 in. The
 // selected item lies on a subtle fill, rounded by 4, with a 3 x 16 accent
-// pill at its left edge. The pages beside the pane keep 40 from it, and
-// from the right edge, and take the width between; their title 28 px,
+// pill at its left edge. The pages beside the pane keep 20 from it (half
+// WinUI's 40, at the user's wish) and 40 from the right edge, and take the
+// width between; their title 28 px,
 // 8 under the title bar.
 struct NavigationStyle {
     int paneWidth = 232;
@@ -208,7 +218,9 @@ struct NavigationStyle {
     int textLeft = 44;
     int pillWidth = 3;
     int pillHeight = 16;
-    // The pages' margins: their content takes the rest of the width.
+    // The pages' margins, beside the pane and at the right edge: their
+    // content takes the rest of the width.
+    int pageLeft = 20;
     int pageMargin = 40;
     int pageTop = 8;
 };

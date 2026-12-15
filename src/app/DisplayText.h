@@ -5,6 +5,7 @@
 
 namespace nibbler {
 
+struct AppUpdateStatus;
 struct ModelInstallProgress;
 struct PackageProgress;
 struct ServerStatus;
@@ -79,6 +80,25 @@ double modelFraction(const ModelInstallProgress& progress);
 std::string packagePhase(const PackageProgress& progress);
 std::string packageDetail(const PackageProgress& progress);
 double packageFraction(const PackageProgress& progress);
+
+// The day of a GitHub timestamp, "2026-12-20T10:00:00Z", as "20 December
+// 2026"; empty where it is not one.
+std::string releaseDate(const std::string& timestamp);
+
+// The application's version line for Home: "0.1.0 (arm64), built 14
+// December 2026 from eef9a46"; the build's day and commit left out where
+// they are not known.
+std::string appVersion(const char* version, const char* architecture, const char* buildDate,
+                       const char* commit);
+
+// What the application's update does, for Home's App section: "Checking
+// for updates", "Nibbler is up to date.", "Version 0.2.0 is available,
+// released 20 December 2026." (and on a line of its own what became of
+// the last update tried), "Downloading version 0.2.0 · 45%", "Installing
+// version 0.2.0: ...", "Could not check for updates: <why>".
+std::string appUpdateState(const AppUpdateStatus& status);
+// The download's progress, 0 to 1; -1 when nothing downloads.
+double appUpdateFraction(const AppUpdateStatus& status);
 
 } // namespace DisplayText
 } // namespace nibbler

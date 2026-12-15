@@ -2,7 +2,6 @@
 
 #include "Button.h"
 #include "WindowBackdrop.h"
-#include "icons/IconEngine.h"
 #include "platform/NativeWindow.h"
 #include "theme/ThemeManager.h"
 #include "theme/Typography.h"
@@ -30,6 +29,7 @@ WindowTitleBar::WindowTitleBar(Window* window, Widget* parent)
     : ThemedWidget(parent)
     , m_window(window)
     , m_layout(new HBoxLayout(this))
+    , m_paneToggle(new Button(&ButtonStyle::windowButton, this))
     , m_minimizeButton(new Button(&ButtonStyle::windowButton, this))
     , m_maximizeButton(new Button(&ButtonStyle::windowButton, this))
     , m_closeButton(new Button(&ButtonStyle::windowCloseButton, this))
@@ -43,6 +43,13 @@ WindowTitleBar::WindowTitleBar(Window* window, Widget* parent)
 
     m_layout->setContentsMargins(0, 0, 0, 0);
     m_layout->setSpacing(0);
+
+    // First, the pane toggle, a caption button: the drag region starts
+    // after it, so the hit test leaves it the window's client area and it
+    // keeps its clicks. Hidden until a navigation pane asks for it.
+    m_paneToggle->setFixedSize(m_style.paneToggleWidth, m_style.height);
+    m_paneToggle->hide();
+    m_layout->addWidget(m_paneToggle, 0, AlignTop);
 
     // The title is painted over the drag region rather than laid out.
     m_dragRegion->setSizePolicy(SizePolicy::Expanding, SizePolicy::Expanding);
@@ -113,6 +120,7 @@ void WindowTitleBar::applyForegroundColors()
         button->setIcon(spec);
     };
 
+    tint(m_paneToggle, m_style.paneToggleGlyph, ":/nibbler/icons/menu.svg", t.titleForeground);
     tint(m_minimizeButton, m_style.minimizeGlyph, ":/nibbler/icons/minimize.svg",
          t.titleForeground);
     tint(m_maximizeButton, m_style.maximizeGlyph,
@@ -178,6 +186,11 @@ Rect WindowTitleBar::windowButtonsRect() const
     return around;
 }
 
+Rect WindowTitleBar::paneToggleRect() const
+{
+    return m_paneToggle->isHidden() ? Rect() : m_paneToggle->geometry();
+}
+
 void WindowTitleBar::setMaximizeButtonHovered(bool hovered)
 {
     m_maximizeButton->setExtraHovered(hovered);
@@ -190,9 +203,9 @@ Size WindowTitleBar::sizeHint() const
 
 Size WindowTitleBar::minimumSizeHint() const
 {
-    int width = m_style.iconSize > 0
-        ? m_style.iconInset + m_style.iconSize + m_style.iconTitleGap
-        : m_style.titleInset;
+    int width = m_paneToggle->isHidden()
+        ? m_style.titleInset
+        : m_style.paneToggleWidth + m_style.paneToggleTitleGap;
     for (const Button* button : { m_minimizeButton, m_maximizeButton, m_closeButton }) {
         if (!button->isHidden())
             width += button->effectiveSizeHint().width;
@@ -206,12 +219,12 @@ WindowTitleBar::TitlePlacement WindowTitleBar::titlePlacement() const
     if (m_title.empty())
         return placement;
 
-    // The room the title has: after the icon, or the style's inset where
-    // there is none; up to the bar's own buttons.
+    // The room the title has: after the pane toggle, or the style's inset
+    // where there is none; up to the bar's own buttons.
     int left = m_style.titleInset;
-    const Rect icon = iconRect();
-    if (!icon.isEmpty())
-        left = icon.right() + 1 + m_style.iconTitleGap;
+    const Rect toggle = paneToggleRect();
+    if (!toggle.isEmpty())
+        left = toggle.x + toggle.width + m_style.paneToggleTitleGap;
     const Rect buttons = windowButtonsRect();
     const int right = buttons.isEmpty() ? width() - kTitleClearance : buttons.x - kTitleClearance;
     const int room = std::max(0, right - left);
@@ -221,14 +234,6 @@ WindowTitleBar::TitlePlacement WindowTitleBar::titlePlacement() const
     const int textWidth = std::min(room, metrics.horizontalAdvance(placement.text));
     placement.rect = Rect(left, 0, textWidth, height());
     return placement;
-}
-
-Rect WindowTitleBar::iconRect() const
-{
-    if (m_style.iconSize <= 0)
-        return {};
-    return Rect(m_style.iconInset, (height() - m_style.iconSize) / 2, m_style.iconSize,
-                m_style.iconSize);
 }
 
 void WindowTitleBar::paintEvent(Painter& painter)
@@ -244,23 +249,14 @@ void WindowTitleBar::paintEvent(Painter& painter)
                                       : t.titleBarInactiveBackground;
     painter.fillRect(RectF(rect()), background);
 
-    // The application's mark, a white glyph, in the title's colour: dark
-    // on the light theme, quieter while the window is not taking input.
-    const Rect icon = iconRect();
-    if (!icon.isEmpty()) {
-        const Texture& texture =
-            IconEngine::applicationIcon(icon.width, painter.devicePixelRatio());
-        if (!texture.isNull())
-            painter.drawTexture(RectF(icon), texture,
-                                active ? t.titleForeground : t.titleInactiveForeground);
-    }
-
     const TitlePlacement title = titlePlacement();
     if (title.text.empty())
         return;
+    // Level with the pane toggle's glyph to the eye (FontMetrics::opticalLift).
+    const float lift = FontMetrics(Typography::windowTitle()).opticalLift();
     painter.setFont(Typography::windowTitle());
     painter.setPen(active ? t.titleForeground : t.titleInactiveForeground);
-    painter.drawText(RectF(title.rect), AlignVCenter | AlignLeft, title.text);
+    painter.drawText(RectF(title.rect).translated(0.0f, -lift), AlignVCenter | AlignLeft, title.text);
 }
 
 void WindowTitleBar::mousePressEvent(MouseEvent& e)

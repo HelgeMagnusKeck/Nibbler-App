@@ -39,3 +39,13 @@ NIBBLER_TEST_CASE(onlyAFolderIsOpenedInExplorer)
     // A file is not a folder.
     NIBBLER_VERIFY(!ShellOpen::openFolder(NIBBLER_SOURCE_DIR "/CMakeLists.txt"));
 }
+
+NIBBLER_TEST_CASE(onlyAFileIsOpenedInNotepad)
+{
+    // What Home's licence row opens. A real file is not tried: it would
+    // open a window.
+    NIBBLER_VERIFY(!ShellOpen::openTextFile(""));
+    NIBBLER_VERIFY(!ShellOpen::openTextFile("Z:/there/is/no/such/file.md"));
+    // A folder is not a file.
+    NIBBLER_VERIFY(!ShellOpen::openTextFile(NIBBLER_SOURCE_DIR "/src"));
+}

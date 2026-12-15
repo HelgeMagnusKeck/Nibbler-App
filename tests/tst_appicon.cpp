@@ -4,10 +4,15 @@
 #include "app/PageKit.h"
 #include "icons/IconEngine.h"
 #include "platform/NativeAppIconWin.h"
+#include "theme/PlatformStyle.h"
 #include "theme/ThemeManager.h"
+#include "theme/Typography.h"
 #include "ui/Application.h"
+#include "ui/Font.h"
 #include "ui/Painter.h"
 #include "ui/Window.h"
+#include "widgets/Button.h"
+#include "widgets/NavigationView.h"
 #include "widgets/WindowTitleBar.h"
 
 #include <imgui.h>
@@ -19,6 +24,9 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
@@ -32,9 +40,10 @@
 // Windows asks for, each image square at its size, and the title bar takes
 // its icon from the executable's own resource. The tests hold the files to
 // their shape, the icon to a clear canvas round an opaque mark, the mark to
-// a white disc that nearly fills the canvas, its mouth open to the edge and
-// an eye cut out of it; and where the application draws the mark itself,
-// to the theme's colours rather than white.
+// a white brain that nearly fills the canvas, its mouth open to the edge
+// and as many grooves cut into it as its size carries; and where the
+// application draws the mark itself, to the theme's colours rather than
+// white.
 
 namespace {
 
@@ -87,45 +96,26 @@ uint32_t rgbAt(const NibblerWin::IconPixels& p, int x, int y)
     return (uint32_t(px[0]) << 16) | (uint32_t(px[1]) << 8) | px[2];
 }
 
-// The pixels mostly clear (alpha under half) that cannot be reached from
-// the canvas's edge through others such: the holes cut in the mark.
-int enclosedClearPixels(const NibblerWin::IconPixels& p, int* lowestRow)
+// Where a point of the mark's unit box (x to the right, y up) lands on the
+// icon `size` across, by tools/make-icons.py's fit: the outline's bounding
+// box centred, its larger side, the width, reaching both edges.
+std::pair<int, int> markPixel(int size, double x, double y)
 {
-    const int n = p.width;
-    std::vector<char> reached(static_cast<size_t>(n) * n, 0);
-    std::vector<std::pair<int, int>> todo;
-    const auto clear = [&](int x, int y) { return alphaAt(p, x, y) < 128; };
-    for (int i = 0; i < n; ++i) {
-        for (const auto& [x, y] : { std::pair { i, 0 }, std::pair { i, n - 1 },
-                                    std::pair { 0, i }, std::pair { n - 1, i } }) {
-            if (clear(x, y) && !reached[size_t(y) * n + x]) {
-                reached[size_t(y) * n + x] = 1;
-                todo.push_back({ x, y });
-            }
-        }
-    }
-    while (!todo.empty()) {
-        const auto [x, y] = todo.back();
-        todo.pop_back();
-        for (const auto& [dx, dy] : { std::pair { 1, 0 }, std::pair { -1, 0 },
-                                      std::pair { 0, 1 }, std::pair { 0, -1 } }) {
-            const int nx = x + dx, ny = y + dy;
-            if (nx < 0 || ny < 0 || nx >= n || ny >= n || reached[size_t(ny) * n + nx]
-                || !clear(nx, ny))
-                continue;
-            reached[size_t(ny) * n + nx] = 1;
-            todo.push_back({ nx, ny });
-        }
-    }
-    int count = 0;
-    *lowestRow = -1;
-    for (int y = 0; y < n; ++y)
-        for (int x = 0; x < n; ++x)
-            if (clear(x, y) && !reached[size_t(y) * n + x]) {
-                ++count;
-                *lowestRow = y;
-            }
-    return count;
+    constexpr double left = -1.015841, right = 1.004279, bottom = -0.8, top = 0.895;
+    const double scale = size / std::max(right - left, top - bottom);
+    return { int(size / 2.0 + (x - (left + right) / 2) * scale),
+             int(size / 2.0 - (y - (bottom + top) / 2) * scale) };
+}
+
+// The least alpha at a pixel and the four beside it: a groove cut through
+// there, even a thin one at 16 px, leaves one of them well under opaque.
+int leastAlphaAround(const NibblerWin::IconPixels& p, std::pair<int, int> at)
+{
+    int least = 255;
+    for (const auto& [dx, dy] : { std::pair { 0, 0 }, std::pair { 1, 0 }, std::pair { -1, 0 },
+                                  std::pair { 0, 1 }, std::pair { 0, -1 } })
+        least = std::min(least, alphaAt(p, at.first + dx, at.second + dy));
+    return least;
 }
 
 // The colour the texture `id` was first drawn in in `list`, as ImGui packs
@@ -208,11 +198,26 @@ NIBBLER_TEST_CASE(windows_titleBarIconFromTheExecutable)
 }
 
 // The mark: one colour, white, as the taskbar's glyphs are on Windows 11's
-// dark taskbar; a disc that nearly fills the canvas; its mouth open from
-// the centre to the right edge; an eye cut out of it above the mouth.
-NIBBLER_TEST_CASE(windows_theMarkIsAWhiteNibbler)
+// dark taskbar; a brain that nearly fills the canvas, side to side, and
+// sits in its middle top to bottom; its mouth open to the right edge; and
+// its grooves fewer the smaller it is -- six from 48 px up, the lateral,
+// central and temporal ones from 24 to 40 px, the lateral one alone at
+// 20 px and below -- each cut where it is drawn and solid where it is not.
+NIBBLER_TEST_CASE(windows_theMarkIsAWhiteBrainWithAMouth)
 {
-    for (int size : { 16, 24, 32, 48, 256 }) {
+    struct Groove {
+        const char* name;
+        double x, y;     // the curve's midpoint, in the mark's unit box
+        int fromSize;    // the least size that carries it
+    };
+    const Groove grooves[] = {
+        { "lateral", -0.2125, 0.09, 0 },
+        { "central", -0.08, 0.5875, 24 },
+        { "temporal", 0.0775, -0.35375, 24 },
+        { "frontal", 0.415, 0.5475, 48 },
+    };
+
+    for (int size : { 16, 20, 24, 32, 40, 48, 64, 256 }) {
         NIBBLER_DATA_ROW(std::to_string(size) + " px");
         const NibblerWin::IconPixels icon = NibblerWin::applicationIcon(size);
         NIBBLER_COMPARE(icon.width, size);
@@ -233,22 +238,28 @@ NIBBLER_TEST_CASE(windows_theMarkIsAWhiteNibbler)
         }
         NIBBLER_COMPARE(coloured, 0);
 
-        // Nearly filling the canvas: no more than a thirty-second of it
-        // clear above, below and to the left, and a pixel at least.
+        // Filling the canvas's width, edge to edge (the anti-aliased edge
+        // may leave the first column under half opaque); as much clear
+        // above as below, give or take a pixel.
         const int margin = std::max(1, size / 32) + 1;
-        NIBBLER_VERIFY(top <= margin);
-        NIBBLER_VERIFY(bottom >= size - 1 - margin);
-        NIBBLER_VERIFY(left <= margin);
+        NIBBLER_VERIFY(left <= 1);
+        NIBBLER_VERIFY(std::abs(top - (size - 1 - bottom)) <= 1);
+        NIBBLER_VERIFY(bottom - top + 1 >= size * 3 / 4);
 
-        // The mouth: clear at the right edge, level with the centre, and
+        // The mouth: clear at the right edge, level with its apex, and
         // opaque opposite it.
-        NIBBLER_COMPARE(alphaAt(icon, size - 1 - margin, size / 2), 0);
-        NIBBLER_COMPARE(alphaAt(icon, margin + 1, size / 2), 255);
+        const int mouthRow = markPixel(size, 0.16, -0.03).second;
+        NIBBLER_COMPARE(alphaAt(icon, size - 1 - margin, mouthRow), 0);
+        NIBBLER_COMPARE(alphaAt(icon, margin + 1, mouthRow), 255);
 
-        // The eye: a hole the edge does not reach, in the upper half.
-        int lowestRow = -1;
-        NIBBLER_VERIFY(enclosedClearPixels(icon, &lowestRow) > 0);
-        NIBBLER_VERIFY(lowestRow < size / 2);
+        for (const Groove& groove : grooves) {
+            NIBBLER_DATA_ROW(std::to_string(size) + " px, the " + groove.name + " groove");
+            const int least = leastAlphaAround(icon, markPixel(size, groove.x, groove.y));
+            if (size >= groove.fromSize)
+                NIBBLER_VERIFY(least <= 160);
+            else
+                NIBBLER_COMPARE(least, 255);
+        }
     }
 }
 
@@ -276,9 +287,10 @@ NIBBLER_TEST_CASE(windows_theMarkInAnotherColour)
     }
 }
 
-// Where the application draws the mark -- the title bar, the pages -- it
-// is tinted to the theme: white on the dark one, dark on the light one,
-// never the white glyph on a light page.
+// Where the application draws the mark -- the pages -- it is tinted to the
+// theme: white on the dark one, dark on the light one, never the white
+// glyph on a light page. The title bar draws none (its left end is the
+// navigation's pane toggle); the taskbar and Alt+Tab show the icon.
 NIBBLER_TEST_CASE(theMarkTakesTheThemesColours)
 {
     using namespace nibbler;
@@ -286,6 +298,7 @@ NIBBLER_TEST_CASE(theMarkTakesTheThemesColours)
     Window window;
     window.resize(800, 600);
     auto* bar = new WindowTitleBar(&window, &window);
+    bar->setTitle("Nibbler");
     bar->setGeometry(Rect(0, 0, 800, bar->titleBarHeight()));
     AppMark mark(48);
     mark.setGeometry(Rect(0, 0, 48, 48));
@@ -301,14 +314,142 @@ NIBBLER_TEST_CASE(theMarkTakesTheThemesColours)
         NIBBLER_VERIFY(!markTexture.isNull());
         NIBBLER_COMPARE(colourDrawnIn(list, markTexture.id), t.primaryForegroundColor.toImU32());
 
-        ImDrawList barList(ImGui::GetDrawListSharedData());
-        paintInto(barList, *bar);
-        const int iconSize = titleBarStyle().iconSize;
-        const Texture& barTexture = IconEngine::applicationIcon(iconSize, 1.0f);
-        NIBBLER_VERIFY(!barTexture.isNull());
-        const Color expected =
-            window.isActiveWindow() ? t.titleForeground : t.titleInactiveForeground;
-        NIBBLER_COMPARE(colourDrawnIn(barList, barTexture.id), expected.toImU32());
+        // The bar with its pane toggle shown and without: no mark at any
+        // size the bar could have drawn it at.
+        for (const bool toggle : { false, true }) {
+            NIBBLER_DATA_ROW(std::string(style == WindowStyle::Dark ? "Dark" : "Light")
+                             + (toggle ? ", with the pane toggle" : ", without"));
+            bar->paneToggle()->setVisible(toggle);
+            bar->activateLayout();
+            ImDrawList barList(ImGui::GetDrawListSharedData());
+            paintInto(barList, *bar);
+            for (int size : { 16, 20, 24, 32 }) {
+                const Texture& icon = IconEngine::applicationIcon(size, 1.0f);
+                NIBBLER_VERIFY(!icon.isNull());
+                NIBBLER_COMPARE(colourDrawnIn(barList, icon.id), ImU32(0));
+            }
+        }
     }
     ThemeManager::instance().setWindowStyle(WindowStyle::Dark);
+}
+
+// The title beside the pane toggle looks level with its glyph: the point
+// halfway between the middle of a capital ('N') and the middle of a
+// lowercase letter ('r') is at the toggle's middle or up to a pixel above
+// it (the text snaps to whole pixels), never below. Centred on the
+// capitals alone it was half a pixel below here, and the lowercase body
+// looked low beside the glyph's middle bar.
+NIBBLER_TEST_CASE(theTitleIsLevelWithThePaneToggle)
+{
+    using namespace nibbler;
+    Application app("Nibbler test", Size(800, 600));
+    Window window;
+    window.resize(800, 600);
+    auto* bar = new WindowTitleBar(&window, &window);
+    bar->setTitle("Nibbler");
+    bar->setGeometry(Rect(0, 0, 800, bar->titleBarHeight()));
+    bar->paneToggle()->setVisible(true);
+    bar->activateLayout();
+
+    ImDrawList list(ImGui::GetDrawListSharedData());
+    paintInto(list, *bar);
+
+    // The only vertices around the title are its glyphs' quads (the bar's
+    // fill reaches from 0 to 800, the toggle ends before the title and the
+    // window buttons start far after it). The leftmost quad edge is the
+    // 'N''s, the rightmost the 'r''s; each edge has the quad's top and
+    // bottom corners.
+    const Rect title = bar->titleRect();
+    std::vector<ImVec2> glyphs;
+    for (const ImDrawVert& v : list.VtxBuffer) {
+        if (v.pos.x >= float(title.x - 2) && v.pos.x <= float(title.x + title.width + 12))
+            glyphs.push_back(v.pos);
+    }
+    NIBBLER_VERIFY(!glyphs.empty());
+    float left = 1e9f, right = -1e9f;
+    for (const ImVec2& p : glyphs) {
+        left = std::min(left, p.x);
+        right = std::max(right, p.x);
+    }
+    float nTop = 1e9f, nBottom = -1e9f, rTop = 1e9f, rBottom = -1e9f;
+    for (const ImVec2& p : glyphs) {
+        if (p.x <= left + 0.25f) {
+            nTop = std::min(nTop, p.y);
+            nBottom = std::max(nBottom, p.y);
+        } else if (p.x >= right - 0.25f) {
+            rTop = std::min(rTop, p.y);
+            rBottom = std::max(rBottom, p.y);
+        }
+    }
+    NIBBLER_VERIFY(nBottom > nTop);
+    NIBBLER_VERIFY(rBottom > rTop);
+    // The lowercase letter's middle is below the capital's.
+    NIBBLER_VERIFY((rTop + rBottom) / 2.0f > (nTop + nBottom) / 2.0f);
+
+    const Rect toggle = bar->paneToggleRect();
+    const float toggleMiddle = float(toggle.y) + float(toggle.height) / 2.0f;
+    const float level = ((nTop + nBottom) / 2.0f + (rTop + rBottom) / 2.0f) / 2.0f;
+    if (level > toggleMiddle || level < toggleMiddle - 1.0f) {
+        char message[120];
+        std::snprintf(message, sizeof message, "the title's middle is at %.2f, the toggle's at %.2f",
+                      double(level), double(toggleMiddle));
+        NIBBLER_FAIL(message);
+    }
+}
+
+// A navigation item's text sits one pixel below centred on its capitals,
+// which looked high beside the icons to the user's eye: the capital's
+// ('H') middle a pixel below the icon's middle, give or take the half
+// pixel the text snaps by.
+NIBBLER_TEST_CASE(theNavigationTextIsLevelWithItsIcon)
+{
+    using namespace nibbler;
+    Application app("Nibbler test", Size(800, 600));
+    NavigationView nav;
+    nav.addItem("Home", ":/nibbler/icons/home.svg");
+    nav.setGeometry(Rect(0, 0, 320, 400));
+    nav.setPaneOpen(true);
+    nav.activateLayout();
+
+    ImDrawList list(ImGui::GetDrawListSharedData());
+    paintInto(list, nav);
+
+    // The icon is the only quad in the icon column (the pane's fill reaches
+    // across, the text starts after it); the text's glyphs are the only
+    // quads after the column.
+    const NavigationStyle style = navigationStyle();
+    float iconTop = 1e9f, iconBottom = -1e9f;
+    std::vector<ImVec2> glyphs;
+    for (const ImDrawVert& v : list.VtxBuffer) {
+        if (v.pos.x > 8.0f && v.pos.x < float(style.iconColumn))
+            iconTop = std::min(iconTop, v.pos.y), iconBottom = std::max(iconBottom, v.pos.y);
+        else if (v.pos.x >= float(style.textLeft) && v.pos.x < 300.0f)
+            glyphs.push_back(v.pos);
+    }
+    NIBBLER_VERIFY(iconBottom > iconTop);
+    NIBBLER_VERIFY(!glyphs.empty());
+    float left = 1e9f, right = -1e9f;
+    for (const ImVec2& p : glyphs) {
+        left = std::min(left, p.x);
+        right = std::max(right, p.x);
+    }
+    float hTop = 1e9f, hBottom = -1e9f, eTop = 1e9f, eBottom = -1e9f;
+    for (const ImVec2& p : glyphs) {
+        if (p.x <= left + 0.25f)
+            hTop = std::min(hTop, p.y), hBottom = std::max(hBottom, p.y);
+        else if (p.x >= right - 0.25f)
+            eTop = std::min(eTop, p.y), eBottom = std::max(eBottom, p.y);
+    }
+    NIBBLER_VERIFY(hBottom > hTop);
+    NIBBLER_VERIFY(eBottom > eTop);
+    NIBBLER_VERIFY((eTop + eBottom) / 2.0f > (hTop + hBottom) / 2.0f);
+
+    const float iconMiddle = (iconTop + iconBottom) / 2.0f;
+    const float capital = (hTop + hBottom) / 2.0f;
+    if (capital - iconMiddle < 0.5f || capital - iconMiddle > 1.5f) {
+        char message[120];
+        std::snprintf(message, sizeof message, "the capital's middle is at %.2f, the icon's at %.2f",
+                      double(capital), double(iconMiddle));
+        NIBBLER_FAIL(message);
+    }
 }

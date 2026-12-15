@@ -156,6 +156,16 @@ std::string appData()
     return base + "/Nibbler";
 }
 
+std::string executableDir()
+{
+    std::wstring path(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (length == 0 || length >= path.size())
+        return {};
+    path.resize(length);
+    return fromFsPath(fs::path(path).parent_path());
+}
+
 bool isFile(const std::string& path)
 {
     std::error_code ec;

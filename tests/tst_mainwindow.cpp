@@ -8,6 +8,9 @@
 #include "platform/NativeWindow.h"
 #include "theme/ThemeManager.h"
 #include "ui/Application.h"
+#include "ui/Layout.h"
+#include "widgets/Button.h"
+#include "widgets/NavigationView.h"
 #include "widgets/WindowTitleBar.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -71,6 +74,29 @@ LRESULT hitAtLeftEdge(const MainWindow& window)
     const int x = frame.left + 1;
     const int y = (frame.top + frame.bottom) / 2;
     return SendMessageW(handleOf(window), WM_NCHITTEST, 0, MAKELPARAM(x, y));
+}
+
+// What the window's hit test answers at `at`, a point of the window in its
+// logical units: the middle of the client pixel it covers.
+LRESULT hitAt(const MainWindow& window, const Point& at)
+{
+    const float scale = static_cast<float>(GetDpiForWindow(handleOf(window))) / USER_DEFAULT_SCREEN_DPI;
+    POINT pt = { static_cast<LONG>((at.x + 0.5f) * scale), static_cast<LONG>((at.y + 0.5f) * scale) };
+    ClientToScreen(handleOf(window), &pt);
+    return SendMessageW(handleOf(window), WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y));
+}
+
+// A click on `widget` at `at`, in its coordinates, as the window delivers
+// one: the press and the release to the widget the press went to.
+void click(Widget* widget, const Point& at)
+{
+    MouseEvent e;
+    e.pos = at;
+    e.button = MouseButton::Left;
+    e.buttons = static_cast<int>(MouseButton::Left);
+    widget->dispatchMousePress(e);
+    e.buttons = 0;
+    widget->dispatchMouseRelease(e);
 }
 
 bool hasStyle(const MainWindow& window, LONG bits)
@@ -263,4 +289,74 @@ NIBBLER_TEST_CASE(neverLargerThanTheWorkArea)
     NIBBLER_COMPARE(at.height, area.height);
     NIBBLER_COMPARE(at.x, area.x);
     NIBBLER_COMPARE(at.y, area.y);
+}
+
+// The navigation's pane toggle, in the title bar as WinUI puts it: the
+// bar's first button, a caption button's size, the title after it; the
+// window's client area rather than its drag region, so it keeps its clicks
+// -- its corner too, which elsewhere resizes the window -- while the rest
+// of the bar still moves the window; a click opens or closes the pane; and
+// hidden with the navigation, as while the setup is on show, when the
+// title goes back to the bar's left.
+NIBBLER_TEST_CASE(thePaneToggleIsInTheTitleBar)
+{
+    Application app("Nibbler test", Size(800, 600));
+    saveUsersGeometry();
+    MainWindow window;
+    auto* layout = new VBoxLayout(window.content());
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto* nav = new NavigationView(window.content());
+    layout->addWidget(nav, 1);
+    nav->addItem("Home", ":/nibbler/icons/home.svg");
+    WindowTitleBar* bar = window.titleBar();
+    // The main window's bar has no title (the user's wish); one is set here
+    // to see where the bar would put it.
+    NIBBLER_VERIFY(bar->titleRect().isEmpty());
+    bar->setTitle("Configuration");
+    Button* toggle = bar->paneToggle();
+    // None until a pane asks for it.
+    NIBBLER_VERIFY(toggle->isHidden());
+    NIBBLER_VERIFY(bar->paneToggleRect().isEmpty());
+
+    nav->setPaneToggle(toggle);
+    window.present();
+    window.activateLayout();
+    NIBBLER_VERIFY(!toggle->isHidden());
+    const Rect at = bar->paneToggleRect();
+    NIBBLER_COMPARE(at.x, 0);
+    NIBBLER_COMPARE(at.y, 0);
+    NIBBLER_COMPARE(at.width, titleBarStyle().paneToggleWidth);
+    NIBBLER_COMPARE(at.height, bar->titleBarHeight());
+    const Rect title = bar->titleRect();
+    NIBBLER_COMPARE(title.x, at.x + at.width + titleBarStyle().paneToggleTitleGap);
+    // The toggle and the title read as one of the navigation's items: the
+    // glyph centred over the items' icons, the title where their text
+    // starts (the navigation fills the content from its left edge).
+    const NavigationStyle navStyle = navigationStyle();
+    NIBBLER_COMPARE(at.x + at.width / 2, navStyle.inset + navStyle.iconColumn / 2);
+    NIBBLER_COMPARE(title.x, navStyle.inset + navStyle.textLeft);
+
+    NIBBLER_VERIFY(!bar->isDragArea(at.center()));
+    NIBBLER_COMPARE(static_cast<int>(hitAt(window, at.center())), HTCLIENT);
+    NIBBLER_COMPARE(static_cast<int>(hitAt(window, Point(at.x + 4, at.y + 4))), HTCLIENT);
+    const Point free(title.x + title.width + 40, bar->titleBarHeight() / 2);
+    NIBBLER_VERIFY(bar->isDragArea(free));
+    NIBBLER_COMPARE(static_cast<int>(hitAt(window, free)), HTCAPTION);
+
+    const bool open = nav->isPaneOpen();
+    click(toggle, Point(at.width / 2, at.height / 2));
+    NIBBLER_COMPARE(nav->isPaneOpen(), !open);
+    click(toggle, Point(at.width / 2, at.height / 2));
+    NIBBLER_COMPARE(nav->isPaneOpen(), open);
+
+    nav->hide();
+    window.activateLayout();
+    NIBBLER_VERIFY(toggle->isHidden());
+    NIBBLER_VERIFY(bar->paneToggleRect().isEmpty());
+    NIBBLER_COMPARE(bar->titleRect().x, titleBarStyle().titleInset);
+    NIBBLER_VERIFY(bar->isDragArea(at.center()));
+    NIBBLER_COMPARE(static_cast<int>(hitAt(window, at.center())), HTCAPTION);
+
+    nav->show();
+    NIBBLER_VERIFY(!toggle->isHidden());
 }

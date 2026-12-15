@@ -1,17 +1,27 @@
 #include "NibblerApp.h"
 
+#include "AppUpdater.h"
 #include "BenchmarkPage.h"
 #include "FlyoutView.h"
 #include "HomePage.h"
 #include "MainWindow.h"
+#include "ModelViewPage.h"
+#include "RoutesFeed.h"
 #include "ServerController.h"
 #include "SettingsPage.h"
 #include "SetupPage.h"
 #include "TrayFlyout.h"
 #include "core/settings/ServerAppSettings.h"
+#include "core/settings/UiInterfaceSettings.h"
 #include "platform/TrayIcon.h"
 #include "ui/Layout.h"
 #include "widgets/NavigationView.h"
+#include "widgets/WindowTitleBar.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 namespace nibbler {
 
@@ -21,11 +31,15 @@ namespace {
 constexpr Size kSetupWindowSize(900, 720);
 } // namespace
 
-NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* settings)
+NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* settings,
+                       UiInterfaceSettings* ui)
     : m_window(window)
     , m_tray(tray)
     , m_settings(settings)
+    , m_ui(ui)
     , m_controller(std::make_unique<ServerController>(settings))
+    , m_updater(std::make_unique<AppUpdater>())
+    , m_routes(std::make_shared<RoutesFeed>(m_controller.get()))
 {
     // The window's pages: the setup, the whole window to itself, or the
     // navigation with Home and the settings' sections.
@@ -36,22 +50,29 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
     m_setup = new SetupPage(m_controller.get(), m_settings, m_window, content);
     m_nav = new NavigationView(content);
     m_nav->hide();
+    // The pane's toggle in the title bar, as WinUI has it, on show with the
+    // navigation: none over the setup.
+    m_nav->setPaneToggle(m_window->titleBar()->paneToggle());
     layout->addWidget(m_setup, 1);
     layout->addWidget(m_nav, 1);
 
     Widget* pages = m_nav->content();
-    m_home = new HomePage(m_controller.get(), m_settings, pages);
+    m_home = new HomePage(m_controller.get(), m_settings, m_updater.get(), m_ui, pages);
     m_settingsPage = new SettingsPage(m_controller.get(), m_window, pages);
     m_settingsPage->hide();
     m_benchmark = new BenchmarkPage(m_controller.get(), pages);
     m_benchmark->hide();
+    m_modelView = new ModelViewPage(m_controller.get(), pages, m_routes);
+    m_modelView->hide();
     pages->layout()->addWidget(m_home, 1);
     pages->layout()->addWidget(m_settingsPage, 1);
     pages->layout()->addWidget(m_benchmark, 1);
+    pages->layout()->addWidget(m_modelView, 1);
     m_nav->addItem("Home", ":/nibbler/icons/home.svg");
     for (int i = 0; i < m_settingsPage->sectionCount(); ++i)
         m_nav->addItem(m_settingsPage->sectionTitle(i), m_settingsPage->sectionIcon(i));
     m_nav->addItem("Benchmark", ":/nibbler/icons/benchmark.svg");
+    m_nav->addItem(ModelViewPage::kTitle, ":/nibbler/icons/model-view.svg");
     m_nav->selectionChanged.connect(this, [this](int index) { showPage(index); });
     m_nav->setSelectedIndex(0);
 
@@ -65,13 +86,13 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
 
     // The tray icon's flyout.
     m_flyout = std::make_unique<TrayFlyout>();
-    m_flyoutView = new FlyoutView(m_controller.get(), m_flyout->content());
+    m_flyoutView = new FlyoutView(m_controller.get(), m_flyout->content(), m_routes, m_ui);
     auto* flyoutLayout = new VBoxLayout(m_flyout->content());
     flyoutLayout->setContentsMargins(0, 0, 0, 0);
     flyoutLayout->addWidget(m_flyoutView);
     m_flyoutView->openRequested.connect(this, [this] { m_window->present(); });
     m_flyoutView->settingsRequested.connect(this, [this] {
-        showSettings();
+        showHomeFromFlyout();
         m_window->present();
     });
     m_flyoutView->dismissRequested.connect(this, [this] { m_flyout->dismiss(); });
@@ -89,6 +110,11 @@ NibblerApp::~NibblerApp()
 
 void NibblerApp::start()
 {
+    // Quiet: the answer is Home's to show, and nothing is downloaded
+    // without a click.
+    if (m_ui && m_ui->checkUpdatesOnStart())
+        m_updater->check();
+
     const bool setupDone = m_settings && m_settings->setupDone();
     m_flyoutView->setSetupDone(setupDone);
     if (!setupDone) {
@@ -98,6 +124,10 @@ void NibblerApp::start()
         return;
     }
     showHome();
+    // Started by the update the user clicked on Home: Home again, with
+    // the version it brought.
+    if (AppUpdate::startedByUpdate(GetCommandLineW()))
+        m_window->present();
     // A start takes on a server already serving the port as well.
     if (m_settings->startOnLaunch() && m_controller->installation().ready())
         m_controller->start();
@@ -130,25 +160,26 @@ void NibblerApp::showHome()
     m_window->clearFixedWindowSize();
 }
 
-void NibblerApp::showSettings()
+void NibblerApp::showHomeFromFlyout()
 {
     // The setup on show, first or again, stays: the settings are its
     // installation's.
     if (!m_setup->isHidden())
         return;
-    const int selected = m_nav->selectedIndex();
-    if (selected < 1 || selected > m_settingsPage->sectionCount())
-        m_nav->setSelectedIndex(1);
+    // Home, wherever the window was left: the user's wish (2026-12-14);
+    // the settings' sections are one click away in its navigation.
+    m_nav->setSelectedIndex(0);
     m_window->clearFixedWindowSize();
 }
 
 void NibblerApp::showPage(int index)
 {
-    // Home, the settings' sections, then the benchmark.
+    // Home, the settings' sections, then the benchmark and the Model view.
     const int sections = m_settingsPage->sectionCount();
     const bool settings = index >= 1 && index <= sections;
     m_home->setVisible(index <= 0);
-    m_benchmark->setVisible(index > sections);
+    m_benchmark->setVisible(index == sections + 1);
+    m_modelView->setVisible(index == sections + 2);
     if (settings)
         m_settingsPage->setSection(index - 1);
     m_settingsPage->setVisible(settings);

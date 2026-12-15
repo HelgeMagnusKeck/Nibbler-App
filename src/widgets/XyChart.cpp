@@ -172,11 +172,11 @@ void XyChart::paintEvent(Painter& painter)
     const Font caption = Typography::caption();
     const FontMetrics metrics(caption);
     const float lineH = static_cast<float>(Typography::lineHeight(TextStyle::Caption));
-    const Color colors[2] = { t.accentFill, t.chartSecondary };
+    const Color colors[2] = { t.chartWriting, t.chartReading };
     auto colorOf = [&](size_t i) {
         switch (m_series[i].tint) {
-        case Tint::Accent: return colors[0];
-        case Tint::Secondary: return colors[1];
+        case Tint::Writing: return colors[0];
+        case Tint::Reading: return colors[1];
         case Tint::ByPlace: break;
         }
         return colors[std::min<size_t>(i, 1)];

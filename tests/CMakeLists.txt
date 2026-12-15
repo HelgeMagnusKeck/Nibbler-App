@@ -3,6 +3,7 @@
 # through nibblerCore.
 set(NIBBLER_TESTS
     tst_appicon
+    tst_appupdater
     tst_backdrop
     tst_backgroundtask
     tst_consoleprogram
@@ -10,9 +11,11 @@ set(NIBBLER_TESTS
     tst_flyoutplacement
     tst_flyoutview
     tst_folderdialog
+    tst_homepage
     tst_httpclient
     tst_logging
     tst_mainwindow
+    tst_modelview
     tst_packageinstaller
     tst_pccheck
     tst_modelinstaller

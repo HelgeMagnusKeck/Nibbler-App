@@ -53,8 +53,10 @@ MainWindow::MainWindow()
     setMinimumWindowSize(kMinimumWidth, kMinimumHeight);
     ThemeManager::instance().themeChanged.connect(this, [this] { onThemeChanged(); });
 
-    // The title bar is Windows 11's own height and look (TitleBarStyle).
-    m_titleBar->setTitle("Nibbler");
+    // The title bar is Windows 11's own height and look (TitleBarStyle),
+    // with no title, at the user's wish: the navigation's hamburger alone
+    // at its left. The window's own name stays Nibbler (the taskbar,
+    // Alt+Tab).
 
     // One column: the title bar, then the content.
     auto* layout = new VBoxLayout(this);
