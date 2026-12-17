@@ -209,6 +209,8 @@ set(NIBBLER_SOURCES
     "${NIBBLER_SOURCE_ROOT}/src/widgets/Readout.h"
     "${NIBBLER_SOURCE_ROOT}/src/widgets/Separator.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/widgets/Separator.h"
+    "${NIBBLER_SOURCE_ROOT}/src/widgets/Slider.cpp"
+    "${NIBBLER_SOURCE_ROOT}/src/widgets/Slider.h"
     "${NIBBLER_SOURCE_ROOT}/src/widgets/Sparkline.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/widgets/Sparkline.h"
     "${NIBBLER_SOURCE_ROOT}/src/widgets/SpeedChart.cpp"

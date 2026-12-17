@@ -23,7 +23,8 @@ namespace nibbler {
 // Each scale runs from zero to a round figure over its line's highest
 // point, in four steps, so the two share their gridlines. The x axis
 // starts at zero and grows with the points, never shorter than the least
-// span. Markers -- where a test began -- are dotted lines with their name
+// span -- until the points are complete (setFitToPoints()): then it ends
+// at the last point, so a finished run reaches the right edge. Markers -- where a test began -- are dotted lines with their name
 // at the top, left out where it would run into the one before. A line
 // is in Nibbler's colour for writing or for reading (Theme::chartWriting,
 // Theme::chartReading); the first is faintly filled below.
@@ -45,6 +46,11 @@ public:
     void clearPoints();
     // The x axis's least span, in seconds.
     void setMinimumSpan(double seconds);
+    // The points are complete: the x axis ends at the last of them, the
+    // least span no longer kept. clearPoints() switches it off again.
+    void setFitToPoints(bool fit);
+    // The x axis's span now, in seconds.
+    double xSpan() const;
     // A scale's least top, for when its lines are low or not there yet.
     void setScaleFloor(Scale scale, double floor);
     // What it says while there are no points.
@@ -75,6 +81,7 @@ private:
     std::vector<Series> m_series;
     std::vector<Marker> m_markers;
     double m_minimumSpan = 60.0;
+    bool m_fitToPoints = false;
     double m_floor[2] = { 1.0, 1.0 };
     std::string m_placeholder;
 };

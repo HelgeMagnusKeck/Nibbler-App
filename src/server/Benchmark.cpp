@@ -4,12 +4,14 @@
 
 #include "Benchmark.h"
 
+#include "ServerLayout.h"
 #include "core/utils/StringUtils.h"
 #include "net/HttpClient.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -72,10 +74,12 @@ std::string fenced(const char* language, const std::string& code)
 // About `thousands` thousand tokens of source code -- the three samples
 // over and over, four characters a token as measured -- then a question
 // with a short answer.
-std::string codePrompt(int thousands)
+// Code of about `tokens` tokens, then the question: the samples run about
+// 3.84 characters a token, so 3.8 a token comes out a little short.
+std::string codePrompt(int tokens)
 {
     const std::string code = cppFile() + "\n" + csFile() + "\n" + jsFile();
-    const size_t chars = static_cast<size_t>(thousands) * 1000 * 4;
+    const size_t chars = static_cast<size_t>(tokens) * 38 / 10;
     std::string text = code;
     while (text.size() < chars)
         text = text + "\n" + text;
@@ -124,12 +128,6 @@ std::string describe(const std::string& name)
           "Thinks first, then writes the ring buffer in C# with Volatile and Interlocked." },
         { "JS think, then code",
           "Thinks first, then writes the ring buffer over a SharedArrayBuffer with Atomics." },
-        { "Read 4K tokens of code",
-          "About 4,000 tokens of source code read, then a one-word answer: a file as context." },
-        { "Read 32K tokens of code",
-          "About 32,000 tokens of code: several files as context." },
-        { "Read 128K tokens of code",
-          "About 128,000 tokens of code: a large part of a project as context." },
     };
     for (const auto& [testName, line] : kLines)
         if (name == testName)
@@ -246,10 +244,23 @@ std::vector<BenchmarkTest> makeTests()
                      "tryPush/tryPop and correct memory ordering (Atomics). Explain the memory "
                      "ordering briefly, then give the code.",
                      true));
-    t.push_back(test(G::Reading, "Read 4K tokens of code", 1, codePrompt(4)));
-    t.push_back(test(G::Reading, "Read 32K tokens of code", 1, codePrompt(32)));
-    t.push_back(test(G::Reading, "Read 128K tokens of code", 1, codePrompt(128)));
-    for (const int n : { 1, 2, 4, 8 })
+    // A read for each context length the settings page offers, its prompt
+    // 97 % of the step in thousands so that it fits a context of the step
+    // and one of as many thousands ("128K": 124,160 tokens, under 128,000
+    // as under 131,072), with the answer and the chat template.
+    for (const int step : ServerLimits::kCtxSteps) {
+        const int k = step / 1024;
+        const std::string size = k % 1024 == 0 ? std::to_string(k / 1024) + "M" : std::to_string(k) + "K";
+        const int tokens = k * 970;
+        BenchmarkTest r = test(G::Reading, ("Read " + size + " tokens of code").c_str(), 1, codePrompt(tokens));
+        r.description = "About " + benchmarkFigure(std::round(tokens / 1000.0) * 1000.0, 0)
+                        + " tokens of source code read, then a one-word answer: fits a context of " + size + ".";
+        t.push_back(std::move(r));
+    }
+    // Every count up to the most the settings allow (kSlotsMax), so the
+    // list never changes under a run; the page shows some of them
+    // (benchmarkShown()).
+    for (int n = 1; n <= ServerLimits::kSlotsMax; ++n)
         t.push_back(test(G::AtOnce, n == 1 ? "1 at once" : format("%d at once", n).c_str(), 1536,
                          csNew, false, n));
     // A rewrite writes its file back; an edit its file and a little more.
@@ -288,6 +299,9 @@ std::string requestBody(const BenchmarkTest& t)
         { "stream", true },
         { "timings_per_token", true },
         { "return_progress", true },
+        // A server without timings (another engine on the port) still gives
+        // the token counts at the end.
+        { "stream_options", { { "include_usage", true } } },
     };
     if (!t.think)
         body["chat_template_kwargs"] = { { "enable_thinking", false } };
@@ -345,6 +359,33 @@ const std::vector<BenchmarkTest>& benchmarkTests()
 {
     static const std::vector<BenchmarkTest> tests = makeTests();
     return tests;
+}
+
+int benchmarkPromptTokens(const BenchmarkTest& test)
+{
+    return static_cast<int>((test.prompt.size() * 10 + 37) / 38) + 32;
+}
+
+bool benchmarkShown(const BenchmarkTest& test, int slots, int ctx)
+{
+    // The server takes a prompt that leaves it room to answer: the prompt
+    // and 8 more under the context.
+    if (test.group == BenchmarkGroup::Reading)
+        return ctx <= 0 || benchmarkPromptTokens(test) + test.maxTokens + 8 < ctx;
+    if (test.group != BenchmarkGroup::AtOnce)
+        return true;
+    const int n = test.requests;
+    const bool step = (n & (n - 1)) == 0;
+    return n == slots || (step && n <= std::max(8, slots));
+}
+
+bool benchmarkServerAnswers(int port, const std::string& apiKey, int timeoutMs)
+{
+    Http::Options options;
+    options.timeoutMs = timeoutMs;
+    if (!apiKey.empty())
+        options.headers.push_back({ "Authorization", "Bearer " + apiKey });
+    return Http::get(format("http://127.0.0.1:%d/v1/models", port), options).ok();
 }
 
 double benchmarkMetric(const BenchmarkTest& test, const BenchmarkResult& result)
@@ -411,6 +452,15 @@ struct BenchmarkRun::Stream {
     int lastKind = -1;
     std::string error;
     bool stopped = false;
+    // A server that sends no timings: when the request went out, the text
+    // chunks it streamed and when the first and the last came, and its own
+    // prompt time where it reports one (seconds; below zero for none).
+    double sentAt = 0.0;
+    int64_t chunks = 0;
+    int64_t chars = 0;
+    double firstAt = -1.0;
+    double lastAt = -1.0;
+    double serverPrefill = -1.0;
 };
 
 BenchmarkRun::BenchmarkRun(int port, const std::string& apiKey, std::vector<int> tests)
@@ -461,6 +511,7 @@ BenchmarkRun::Update BenchmarkRun::take()
         u.currentStart = m_currentStart;
         u.finished = m_finished;
         u.totals = Totals { now(), m_written.load(), m_read.load() };
+        u.live.silentRead = m_other;
         if (m_current < 0 || m_streams.empty())
             return u;
 
@@ -521,17 +572,47 @@ void BenchmarkRun::work(std::vector<int> tests)
         const Json p = Json::parse(props.body, nullptr, false);
         if (p.is_object()) {
             slots = static_cast<int>(number(p, "total_slots", 0.0));
+            // Basalt and llama-server answer /props too, with the timings
+            // Nibbler sends; only Nibbler's has its "nibbler" block. The
+            // others are named by their build_info: Basalt's "basalt 0.8.0",
+            // llama-server's build number, "b13000-8b8de44c2".
             std::string build = text(p, "build_info");
-            say(Output::Kind::Log, "Nibbler server" + (build.empty() ? std::string() : " " + build)
+            const auto own = p.find("nibbler");
+            std::string who = "Nibbler server";
+            if (own == p.end() || !own->is_object()) {
+                const bool llama = build.size() > 1 && build[0] == 'b' && std::isdigit(static_cast<unsigned char>(build[1]));
+                who = llama ? "llama.cpp server" : "A server that is not Nibbler";
+            }
+            say(Output::Kind::Log, who + (build.empty() ? std::string() : " " + build)
                                        + " on " + m_url
-                                       + (slots > 0 ? format(", %d requests at once", slots) : "")
+                                       + (slots == 1   ? std::string(", one request at a time")
+                                          : slots > 1 ? format(", %d requests at once", slots)
+                                                      : std::string())
                                        + "\n");
         }
     } else if (!m_abort) {
-        say(Output::Kind::Error, "The server does not answer on " + m_url + ": "
-                                     + (props.error.empty() ? format("status %d", props.status)
-                                                            : props.error)
-                                     + "\n");
+        // Another engine on the port: no /props, but an OpenAI API.
+        const Http::Response models = Http::get(m_url + "/v1/models", options);
+        if (models.ok()) {
+            std::string id;
+            const Json m = Json::parse(models.body, nullptr, false);
+            if (m.is_object())
+                if (const auto data = m.find("data"); data != m.end() && data->is_array() && !data->empty()
+                                                      && (*data)[0].is_object())
+                    id = text((*data)[0], "id");
+            {
+                std::lock_guard lock(m_mutex);
+                m_other = true;
+            }
+            say(Output::Kind::Log, "A server that is not Nibbler" + (id.empty() ? std::string() : " (" + id + ")")
+                                       + " on " + m_url
+                                       + ": its tokens are counted from what it streams\n");
+        } else {
+            say(Output::Kind::Error, "The server does not answer on " + m_url + ": "
+                                         + (props.error.empty() ? format("status %d", props.status)
+                                                                : props.error)
+                                         + "\n");
+        }
     }
     int most = 0;
     for (const int index : tests)
@@ -670,7 +751,105 @@ BenchmarkResult BenchmarkRun::runTest(const BenchmarkTest& t)
 
 void BenchmarkRun::runStream(Stream& s, const std::string& body)
 {
-    const auto handle = [this, &s](const std::string& line) {
+    // A server that sends no timings (another engine on the port): its
+    // tokens are counted from what it streams, a text chunk at a time while
+    // it writes, and set right by its usage at the end. A chunk can carry a
+    // whole round of drafted tokens (2-4 on TensorFold), so chunks are no
+    // count: the live figures take the characters streamed over the
+    // characters a token has, as the run's last request had them.
+    // Called with the lock held.
+    const auto countOwn = [this, &s](const Json& event) {
+        if (const auto choices = event.find("choices");
+            choices != event.end() && choices->is_array() && !choices->empty()) {
+            const auto delta = (*choices)[0].find("delta");
+            const size_t chars = delta != (*choices)[0].end() && delta->is_object()
+                ? text(*delta, "content").size() + text(*delta, "reasoning_content").size()
+                : 0;
+            if (chars > 0) {
+                const double at = now();
+                if (s.firstAt < 0)
+                    s.firstAt = at;
+                s.lastAt = at;
+                ++s.chunks;
+                s.chars += static_cast<int64_t>(chars);
+                const double estimate = static_cast<double>(s.chars) / m_charsPerToken;
+                const auto tokens = static_cast<int64_t>(estimate);
+                if (tokens > s.predicted) {
+                    m_written += tokens - s.predicted;
+                    s.predicted = tokens;
+                }
+                s.points.emplace_back(at, estimate);
+                if (at > s.firstAt && s.chunks > 1)
+                    s.writePerSecond = estimate * static_cast<double>(s.chunks - 1)
+                                       / static_cast<double>(s.chunks) / (at - s.firstAt);
+            }
+        }
+        // Figures a server may add to its last chunk: its prompt time
+        // (TensorFold's "tensorfold" object), and its drafts.
+        if (const auto own = event.find("tensorfold"); own != event.end() && own->is_object())
+            s.serverPrefill = number(*own, "prefill_seconds");
+        if (const auto spec = event.find("speculative"); spec != event.end() && spec->is_object()) {
+            s.drafted = static_cast<int64_t>(number(*spec, "drafted", 0.0));
+            s.accepted = static_cast<int64_t>(number(*spec, "accepted", 0.0));
+        }
+        const auto usage = event.find("usage");
+        if (usage == event.end() || !usage->is_object())
+            return;
+        const auto tokens = static_cast<int64_t>(number(*usage, "completion_tokens", 0.0));
+        int64_t cached = 0;
+        if (const auto d = usage->find("prompt_tokens_details"); d != usage->end() && d->is_object())
+            cached = static_cast<int64_t>(number(*d, "cached_tokens", 0.0));
+        const int64_t prompt = static_cast<int64_t>(number(*usage, "prompt_tokens", 0.0)) - cached;
+        if (tokens > 0) {
+            // The points were estimates: scale them to the tokens, and learn
+            // the characters a token has for the next request's estimate.
+            if (s.chars > 0) {
+                const double estimate = static_cast<double>(s.chars) / m_charsPerToken;
+                const double scale = static_cast<double>(tokens) / estimate;
+                for (auto& point : s.points)
+                    point.second *= scale;
+                m_charsPerToken = static_cast<double>(s.chars) / static_cast<double>(tokens);
+            }
+            m_written += tokens - s.predicted;
+            s.predicted = tokens;
+            // From the first text to the last, without what the first chunk
+            // brought (on average a chunk's share).
+            const double span = s.lastAt - s.firstAt;
+            if (span > 0 && s.chunks > 1)
+                s.writePerSecond = static_cast<double>(tokens) * static_cast<double>(s.chunks - 1)
+                                   / static_cast<double>(s.chunks) / span;
+        }
+        if (prompt > 0) {
+            const double seconds = s.serverPrefill > 0 ? s.serverPrefill
+                                 : s.firstAt >= 0      ? s.firstAt - s.sentAt
+                                                       : -1.0;
+            s.promptTokens = prompt;
+            if (seconds > 0)
+                s.readPerSecond = static_cast<double>(prompt) / seconds;
+            m_read += prompt;
+            // Nothing came while it read (TensorFold streams only keepalives
+            // then, and its /health and /metrics move only afterwards): one
+            // step over the whole read, at its speed, for the reading chart
+            // and the peak, placed where the read was on the run's clock.
+            if (s.readPerSecond > 0 && !s.stepped) {
+                const bool charted = s.shown && m_current >= 0
+                                  && benchmarkTests()[static_cast<size_t>(m_current)].group
+                                         == BenchmarkGroup::Reading;
+                const double end = s.firstAt >= 0 ? s.firstAt : now();
+                if (charted) {
+                    m_readSteps.emplace_back(std::max(s.sentAt, end - seconds), s.readPerSecond);
+                    m_readSteps.emplace_back(end, s.readPerSecond);
+                }
+                s.stepRate = s.readPerSecond;
+                s.readPeak = std::max(s.readPeak, s.readPerSecond);
+                s.stepped = true;
+                s.readOver = true;
+            }
+        }
+        s.timed = true;
+    };
+
+    const auto handle = [this, &s, &countOwn](const std::string& line) {
         if (line.rfind("data: ", 0) != 0)
             return;
         const std::string data = line.substr(6);
@@ -708,8 +887,34 @@ void BenchmarkRun::runStream(Stream& s, const std::string& body)
                 if (read > from)
                     m_read += read - from;
                 s.processed = std::max(s.processed, read);
+                // A read whose progress reports never reached its end: the
+                // rest of it, up to the server's own prompt time, is the last
+                // step. Basalt reports on a heartbeat about a second apart,
+                // and its closing report keeps the last beat's time. Only the
+                // timings of a written token end the read: llama-server sends
+                // timings with every progress report too, the prompt so far.
+                const double promptMs = number(*t, "prompt_ms", 0.0);
+                const double rest = static_cast<double>(read) - s.stepTokens;
+                const bool answered = predicted > 0;
+                if (answered && s.stepped && !s.readOver && promptMs > s.stepMs && rest > 0) {
+                    if (rest >= 1000.0 || s.stepRate < 0) {
+                        s.stepRate = rest * 1000.0 / (promptMs - s.stepMs);
+                        s.readPeak = std::max(s.readPeak, s.stepRate);
+                    }
+                    const bool charted = s.shown && m_current >= 0
+                                      && benchmarkTests()[static_cast<size_t>(m_current)].group
+                                             == BenchmarkGroup::Reading;
+                    if (charted)
+                        m_readSteps.emplace_back(now(), s.stepRate);
+                    s.stepTokens = static_cast<double>(read);
+                    s.stepMs = promptMs;
+                }
+                if (answered && s.stepped)
+                    s.readOver = true;
             }
         }
+        if (!s.timed)
+            countOwn(event);
         if (const auto p = event.find("prompt_progress"); p != event.end() && p->is_object()) {
             const auto processed = static_cast<int64_t>(number(*p, "processed", 0.0));
             const double ms = number(*p, "time_ms", 0.0);
@@ -782,6 +987,7 @@ void BenchmarkRun::runStream(Stream& s, const std::string& body)
     options.abort = &m_abort;
     if (!m_apiKey.empty())
         options.headers.push_back({ "Authorization", "Bearer " + m_apiKey });
+    s.sentAt = now();
     options.onData = [&s, &handle](const char* data, size_t size) {
         s.pending.append(data, size);
         size_t start = 0;

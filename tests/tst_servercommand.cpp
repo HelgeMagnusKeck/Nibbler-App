@@ -52,10 +52,62 @@ const char* const kHelp021 =
     "  --image-cache-mib N    the embedding cache of tower rows (512; 4 KiB per row)\n"
     "  --fake-speed T         fake: tokens written per second per request (150)\n";
 
-// The server after 0.2.1: the same, and pictures from links can be turned
-// off.
+// The server after 0.2.1 (0.3.0): the same, and pictures from links can be
+// turned off.
 const std::string kHelpNext = std::string(kHelp021)
     + "  --no-image-fetch       do not fetch pictures from http(s) links in image parts\n";
+
+// The 0.4.1 server before 2026-12-17: the same, the largest prompt chunk,
+// the 8-bit conversation cache, the 16-bit streams, the chunked GDN scan,
+// the two-term 4-bit experts, the 16-bit attention and the shortest prompt
+// read on the 8-bit path.
+const std::string kHelp041 = kHelpNext
+    + "  --prompt-chunk N       largest prompt chunk in tokens: 64, 256, 1024, 4096, 8192 or\n"
+      "                         16384 (8192)\n"
+      "  --kv8                  the attention KV cache as 8-bit codes (16-bit without)\n"
+      "  --prompt-r16           long prompts (4,096 tokens and more) keep the model's inner streams in 16-bit while\n"
+      "                         they are read: reads them faster, changes the numbers slightly (default: 32-bit)\n"
+      "  --prompt-gdnc          prompts read with the GDN scan in chunked form on tensor cores (16 tokens at a time,\n"
+      "                         16-bit operands; maybe faster reading, changes the numbers slightly; under test,\n"
+      "                         default: the exact token-by-token scan)\n"
+      "  --prompt-k4x2          prompts read on the 8-bit path (4,096 tokens and more, see --prompt-k8-min) run\n"
+      "                         the routed experts' inputs as two 4-bit terms each (both products on the 4-bit\n"
+      "                         tensor rate, the weights as stored): reads them faster, changes the numbers\n"
+      "                         slightly, closer to 16-bit than the default (default: 8-bit inputs)\n"
+      "  --prompt-a16           with --kv8: prompts read on the 8-bit path (4,096 tokens and more, see\n"
+      "                         --prompt-k8-min) run their attention with 16-bit q and weights (one tensor-core\n"
+      "                         product instead of two): changes the numbers slightly (default: off)\n"
+      "  --prompt-k8-min N      prompts of N tokens and more are read on the 8-bit path (default 4096; 0: every\n"
+      "                         prompt). 0 read the writing tests' ~1K-token prompts 13-21 % faster with writing\n"
+      "                         speed about the same (2026-12-16); --prompt-r16 and --prompt-gdnc follow it\n";
+
+// The 0.4.1 server with the wide copy rounds, from the morning of
+// 2026-12-17.
+const std::string kHelpCopyWide = kHelp041
+    + "  --copy-wide N          after a confirmed copy from the prompt, a round of one request may verify up to\n"
+      "                         N rows (0 off, 64, 128; default off): long verbatim rewrites 36-47 % faster, the\n"
+      "                         same tokens; edits that change every few lines about the same; +0.6 GB GPU memory\n";
+
+// The 0.4.1 server with the 16-bit index copy, the snapshots along long
+// reads and the conversations kept in Windows RAM; the two-term experts
+// still off by default.
+const std::string kHelpBeforeK4x2On = kHelpCopyWide
+    + "  --qsa-key16            writing picks the attended groups from a 16-bit copy of the index keys (the same\n"
+      "                         groups, the same tokens): +4 % at 128K tokens, +16 % at 512K, +30 % at 1M; the copy\n"
+      "                         takes 660 bytes per token inside --kv-gib (5 % fewer tokens fit; default off)\n"
+      "  --snap-stride N        long prompts also keep a snapshot every N tokens (whole prompt chunks) and where\n"
+      "                         they leave the cached prefix: a new conversation about the same long document\n"
+      "                         resumes near its end (104K-token document, new question: 15.5 s -> 0.9 s, a third\n"
+      "                         question 0.03 s); 0 off (default); no extra GPU memory\n"
+      "  --host-cache-gib N     keep conversations the GPU cache evicts in N GiB of Windows RAM (pinned, taken at\n"
+      "                         start; 0 off, the default): a later turn copies them back instead of reading the\n"
+      "                         whole prompt again; the same tokens. 1 GiB holds ~92K tokens with --kv8\n";
+
+// The newest server (0.4.2): the same, the two-term experts on by default
+// and an option to turn them off.
+const std::string kHelpNewest = kHelpBeforeK4x2On
+    + "  --no-prompt-k4x2       prompts read on the 8-bit path run the routed experts' inputs in 8-bit, as servers\n"
+      "                         up to 0.4.1 did by default\n";
 
 // A server from before pictures: none of their options.
 const char* const kHelpOld =
@@ -74,7 +126,33 @@ const char* const kHelpOld =
 // A server that takes every option there is.
 ServerOptions everything()
 {
+    return ServerOptions::parseHelp(kHelpNewest);
+}
+
+// The 0.3.0 server, without --prompt-chunk, --kv8, --prompt-r16,
+// --prompt-gdnc, --prompt-k4x2, --prompt-a16 and --prompt-k8-min.
+ServerOptions installed030()
+{
     return ServerOptions::parseHelp(kHelpNext);
+}
+
+// The 0.4.1 server from before 2026-12-17, without --copy-wide.
+ServerOptions installed041()
+{
+    return ServerOptions::parseHelp(kHelp041);
+}
+
+// The 0.4.1 server with --copy-wide, without --qsa-key16, --snap-stride
+// and --host-cache-gib.
+ServerOptions installedCopyWide()
+{
+    return ServerOptions::parseHelp(kHelpCopyWide);
+}
+
+// The last 0.4.1 server: all but --no-prompt-k4x2.
+ServerOptions installedBeforeK4x2On()
+{
+    return ServerOptions::parseHelp(kHelpBeforeK4x2On);
 }
 
 // The server installed now.
@@ -138,10 +216,67 @@ NIBBLER_TEST_CASE(theHelpOfA021ServerListsEveryOption)
 
 NIBBLER_TEST_CASE(aNewerServerTakesPicturesFromLinksOff)
 {
-    const ServerOptions options = everything();
+    const ServerOptions options = installed030();
     NIBBLER_VERIFY(options.supports("--no-image-fetch"));
     NIBBLER_COMPARE(options.flags.size(), size_t(23));
+    NIBBLER_VERIFY(!options.supports("--prompt-chunk"));
+    NIBBLER_VERIFY(!options.supports("--kv8"));
+    NIBBLER_VERIFY(!options.supports("--prompt-r16"));
+    NIBBLER_VERIFY(!options.supports("--prompt-gdnc"));
+    NIBBLER_VERIFY(!options.supports("--prompt-k4x2"));
+    NIBBLER_VERIFY(!options.supports("--prompt-a16"));
+    NIBBLER_VERIFY(!options.supports("--prompt-k8-min"));
+    NIBBLER_VERIFY(!options.supports("--copy-wide"));
+    NIBBLER_VERIFY(!options.supports("--snap-stride"));
+    NIBBLER_VERIFY(!options.supports("--host-cache-gib"));
+    NIBBLER_VERIFY(!options.supports("--qsa-key16"));
     NIBBLER_VERIFY(!old().supports("--no-image-fetch"));
+}
+
+NIBBLER_TEST_CASE(theNewestServerTakesThePromptChunkAndKv8)
+{
+    const ServerOptions options = everything();
+    NIBBLER_VERIFY(options.supports("--prompt-chunk"));
+    NIBBLER_VERIFY(options.supports("--kv8"));
+    NIBBLER_VERIFY(options.supports("--no-image-fetch"));
+    NIBBLER_VERIFY(options.supports("--prompt-r16"));
+    NIBBLER_VERIFY(options.supports("--prompt-gdnc"));
+    NIBBLER_VERIFY(options.supports("--prompt-k4x2"));
+    NIBBLER_VERIFY(options.supports("--prompt-a16"));
+    NIBBLER_VERIFY(options.supports("--prompt-k8-min"));
+    NIBBLER_VERIFY(options.supports("--copy-wide"));
+    NIBBLER_VERIFY(options.supports("--snap-stride"));
+    NIBBLER_VERIFY(options.supports("--host-cache-gib"));
+    NIBBLER_VERIFY(options.supports("--qsa-key16"));
+    NIBBLER_VERIFY(options.supports("--no-prompt-k4x2"));
+    NIBBLER_COMPARE(options.flags.size(), size_t(35));
+    NIBBLER_VERIFY(!installedBeforeK4x2On().supports("--no-prompt-k4x2"));
+    NIBBLER_VERIFY(installedBeforeK4x2On().supports("--prompt-k4x2"));
+    NIBBLER_COMPARE(installedBeforeK4x2On().flags.size(), size_t(34));
+    // --prompt-a16's second line starts with "--prompt-k8-min)": no option.
+    NIBBLER_VERIFY(!options.supports("--prompt-k8-min)"));
+    // 0.4.1 before 2026-12-17: all of them but --copy-wide.
+    NIBBLER_COMPARE(installed041().flags.size(), size_t(30));
+    NIBBLER_VERIFY(installed041().supports("--prompt-a16"));
+    NIBBLER_VERIFY(!installed041().supports("--copy-wide"));
+    // With --copy-wide, before the three after it.
+    NIBBLER_COMPARE(installedCopyWide().flags.size(), size_t(31));
+    NIBBLER_VERIFY(installedCopyWide().supports("--copy-wide"));
+    for (const char* flag : { "--snap-stride", "--host-cache-gib", "--qsa-key16", "--no-prompt-k4x2" }) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(!installedCopyWide().supports(flag));
+        NIBBLER_VERIFY(!installed041().supports(flag));
+    }
+    for (const char* flag : { "--prompt-chunk", "--kv8", "--prompt-r16", "--prompt-gdnc",
+                              "--prompt-k4x2", "--prompt-a16", "--prompt-k8-min",
+                              "--copy-wide", "--snap-stride", "--host-cache-gib",
+                              "--qsa-key16" }) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(!installed021().supports(flag));
+        NIBBLER_VERIFY(!old().supports(flag));
+        // Not one every server has taken: unknown, it is not passed.
+        NIBBLER_VERIFY(!ServerOptions().supports(flag));
+    }
 }
 
 NIBBLER_TEST_CASE(anOldServerTakesNoPictureOptions)
@@ -187,12 +322,16 @@ NIBBLER_TEST_CASE(theDefaultsPassOnlyTheInstallersOptions)
     const ServerLayout layout("C:/Nibbler Server");
     const ServerSettings defaults;
     const std::vector<std::string> args = ServerCommand::arguments(layout, defaults, everything());
+    // The two-term experts, on by default, are said: a 0.4.1 server runs
+    // them only when told.
     const std::vector<std::string> expected = { "--port", "8085",      "--ctx",  "196608",
                                                 "--slots", "8",        "--host", "127.0.0.1",
-                                                "--models", "C:\\Nibbler Server\\models" };
+                                                "--models", "C:\\Nibbler Server\\models",
+                                                "--prompt-k4x2" };
     NIBBLER_COMPARE(args.size(), expected.size());
     NIBBLER_VERIFY(args == expected);
     NIBBLER_VERIFY(ServerCommand::leftOut(defaults, old()).empty());
+    NIBBLER_VERIFY(ServerCommand::leftOut(defaults, installed030()).empty());
     NIBBLER_COMPARE(ServerCommand::promptK8Value(defaults), std::string());
 }
 
@@ -227,6 +366,17 @@ NIBBLER_TEST_CASE(everyOptionIsPassedWhereItIsSet)
     s.trustedOrigins = { "https://example.com" };
     s.buildInfo = "my build";
     s.promptK8 = "off";
+    s.promptChunk = 16384;
+    s.kv8 = true;
+    s.promptR16 = true;
+    s.promptGdnc = true;
+    s.promptK4x2 = true;
+    s.promptA16 = true;
+    s.promptK8Min = 0;
+    s.copyWide = true;
+    s.snapStride = true;
+    s.hostCacheGib = 8;
+    s.qsaKey16 = true;
 
     const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
     NIBBLER_COMPARE(valueOf(args, "--port"), std::string("9000"));
@@ -251,6 +401,21 @@ NIBBLER_TEST_CASE(everyOptionIsPassedWhereItIsSet)
     NIBBLER_VERIFY(has(args, "*"));
     NIBBLER_COMPARE(valueOf(args, "--trusted-origin"), std::string("https://example.com"));
     NIBBLER_COMPARE(valueOf(args, "--build-info"), std::string("my build"));
+    NIBBLER_COMPARE(valueOf(args, "--prompt-chunk"), std::string("16384"));
+    NIBBLER_COMPARE(countOf(args, "--kv8"), 1);
+    NIBBLER_COMPARE(countOf(args, "--prompt-r16"), 1);
+    NIBBLER_COMPARE(countOf(args, "--prompt-gdnc"), 1);
+    NIBBLER_COMPARE(countOf(args, "--prompt-k4x2"), 1);
+    NIBBLER_COMPARE(countOf(args, "--prompt-a16"), 1);
+    NIBBLER_COMPARE(countOf(args, "--prompt-k8-min"), 1);
+    NIBBLER_COMPARE(valueOf(args, "--prompt-k8-min"), std::string("0"));
+    NIBBLER_COMPARE(countOf(args, "--copy-wide"), 1);
+    NIBBLER_COMPARE(valueOf(args, "--copy-wide"), std::string("128"));
+    NIBBLER_COMPARE(countOf(args, "--snap-stride"), 1);
+    NIBBLER_COMPARE(valueOf(args, "--snap-stride"), std::string("8192"));
+    NIBBLER_COMPARE(countOf(args, "--host-cache-gib"), 1);
+    NIBBLER_COMPARE(valueOf(args, "--host-cache-gib"), std::string("8"));
+    NIBBLER_COMPARE(countOf(args, "--qsa-key16"), 1);
     // The prompt path is the environment's, not an option.
     NIBBLER_COMPARE(ServerCommand::promptK8Value(s), std::string("0"));
     s.promptK8 = "on";
@@ -270,6 +435,310 @@ NIBBLER_TEST_CASE(everyOptionIsPassedWhereItIsSet)
     NIBBLER_VERIFY(line.find("--alias my-model") != std::string::npos);
     NIBBLER_VERIFY(line.find("--allowed-host \"*\"") == std::string::npos);
     NIBBLER_VERIFY(line.find("--allowed-host *") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --prompt-chunk 16384") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --kv8") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --prompt-r16") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --prompt-gdnc") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --prompt-k4x2") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --prompt-a16") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --prompt-k8-min 0") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --copy-wide 128") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --snap-stride 8192") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --host-cache-gib 8") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --qsa-key16") != std::string::npos);
+}
+
+NIBBLER_TEST_CASE(theEightBitCacheIsPassedOnlyWhenOnAndTaken)
+{
+    const ServerLayout layout("C:/N");
+    ServerSettings s;
+    // Off, the default: nothing passed, the 16-bit cache.
+    NIBBLER_VERIFY(!s.kv8);
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, everything()), "--kv8"));
+
+    s.kv8 = true;
+    const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+    NIBBLER_COMPARE(countOf(args, "--kv8"), 1);
+    // A flag, with no value after it: the models folder comes before it,
+    // so --kv8 is last or followed by another option.
+    const auto at = std::find(args.begin(), args.end(), "--kv8");
+    NIBBLER_VERIFY(at + 1 == args.end() || (at + 1)->rfind("--", 0) == 0);
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+
+    // The 0.3.0 server does not take it, and would end at it: left out,
+    // and said.
+    const std::vector<std::string> older = ServerCommand::arguments(layout, s, installed030());
+    NIBBLER_VERIFY(!has(older, "--kv8"));
+    NIBBLER_VERIFY(has(older, "--port"));
+    NIBBLER_COMPARE(ServerCommand::leftOut(s, installed030()), (std::vector<std::string> { "--kv8" }));
+    s.promptChunk = 16384;
+    NIBBLER_COMPARE(ServerCommand::leftOut(s, installed030()),
+                    (std::vector<std::string> { "--prompt-chunk", "--kv8" }));
+    // Nor before the server has said what it takes.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), "--kv8"));
+}
+
+// The 16-bit streams, the chunked GDN scan and the 16-bit attention, as
+// the 8-bit cache (the two-term 4-bit experts, on by default, below).
+NIBBLER_TEST_CASE(theReadingSwitchesArePassedOnlyWhenOnAndTaken)
+{
+    const ServerLayout layout("C:/N");
+    struct Row {
+        const char* flag;
+        bool ServerSettings::* on;
+    };
+    const Row rows[] = {
+        { "--prompt-r16", &ServerSettings::promptR16 },
+        { "--prompt-gdnc", &ServerSettings::promptGdnc },
+        { "--prompt-a16", &ServerSettings::promptA16 },
+    };
+    for (const Row& row : rows) {
+        NIBBLER_DATA_ROW(row.flag);
+        ServerSettings s;
+        // Off, the default: nothing passed.
+        NIBBLER_VERIFY(!(s.*row.on));
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, everything()), row.flag));
+
+        s.*row.on = true;
+        const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+        NIBBLER_COMPARE(countOf(args, row.flag), 1);
+        // A flag, with no value after it.
+        const auto at = std::find(args.begin(), args.end(), row.flag);
+        NIBBLER_VERIFY(at + 1 == args.end() || (at + 1)->rfind("--", 0) == 0);
+        NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+
+        // The 0.3.0 server does not take it: left out, and said.
+        const std::vector<std::string> older = ServerCommand::arguments(layout, s, installed030());
+        NIBBLER_VERIFY(!has(older, row.flag));
+        NIBBLER_VERIFY(has(older, "--port"));
+        NIBBLER_COMPARE(ServerCommand::leftOut(s, installed030()),
+                        (std::vector<std::string> { row.flag }));
+        // Nor before the server has said what it takes.
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), row.flag));
+    }
+
+    // All eleven newer settings on, against 0.3.0: each said, in the order
+    // they would be passed, but the two-term experts (on by default, see
+    // below).
+    ServerSettings all;
+    all.promptChunk = 16384;
+    all.kv8 = true;
+    all.promptR16 = true;
+    all.promptGdnc = true;
+    all.promptK4x2 = true;
+    all.promptA16 = true;
+    all.promptK8Min = 0;
+    all.copyWide = true;
+    all.snapStride = true;
+    all.hostCacheGib = 8;
+    all.qsaKey16 = true;
+    NIBBLER_COMPARE(ServerCommand::leftOut(all, installed030()),
+                    (std::vector<std::string> { "--prompt-chunk", "--kv8", "--prompt-r16",
+                                                "--prompt-gdnc", "--prompt-a16",
+                                                "--prompt-k8-min", "--copy-wide", "--snap-stride",
+                                                "--host-cache-gib", "--qsa-key16" }));
+}
+
+// The two-term 4-bit experts are on by default since server 0.4.2, which
+// takes --no-prompt-k4x2 to turn them off; 0.4.1 has them off by default
+// and takes only --prompt-k4x2.
+NIBBLER_TEST_CASE(theTwoTermExpertsAreOnByDefaultAndTurnedOffWhereTheServerCan)
+{
+    const ServerLayout layout("C:/N");
+    ServerSettings s;
+    NIBBLER_VERIFY(s.promptK4x2);
+
+    // On: --prompt-k4x2, to the newest server and to 0.4.1 alike, a flag
+    // with no value after it.
+    for (const ServerOptions& options : { everything(), installedBeforeK4x2On(), installed041() }) {
+        const std::vector<std::string> args = ServerCommand::arguments(layout, s, options);
+        NIBBLER_COMPARE(countOf(args, "--prompt-k4x2"), 1);
+        NIBBLER_VERIFY(!has(args, "--no-prompt-k4x2"));
+        const auto at = std::find(args.begin(), args.end(), "--prompt-k4x2");
+        NIBBLER_VERIFY(at + 1 == args.end() || (at + 1)->rfind("--", 0) == 0);
+        NIBBLER_VERIFY(ServerCommand::leftOut(s, options).empty());
+    }
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything()).find(" --prompt-k4x2")
+                   != std::string::npos);
+    // A server before 0.4.1 does not take it: not passed, and not said --
+    // the defaults would otherwise warn at every start.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, installed030()), "--prompt-k4x2"));
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, installed030()).empty());
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), "--prompt-k4x2"));
+
+    // Off: --no-prompt-k4x2 to the newest server.
+    s.promptK4x2 = false;
+    const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+    NIBBLER_COMPARE(countOf(args, "--no-prompt-k4x2"), 1);
+    NIBBLER_VERIFY(!has(args, "--prompt-k4x2"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything()).find(" --no-prompt-k4x2")
+                   != std::string::npos);
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+    // An older server cannot be told, and needs not be: off is its default.
+    // Nothing passed, nothing said.
+    for (const ServerOptions& older :
+         { installedBeforeK4x2On(), installed041(), installed030(), old(), ServerOptions() }) {
+        const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, s, older);
+        NIBBLER_VERIFY(!has(olderArgs, "--no-prompt-k4x2"));
+        NIBBLER_VERIFY(!has(olderArgs, "--prompt-k4x2"));
+        NIBBLER_VERIFY(has(olderArgs, "--port"));
+        if (older.known)
+            NIBBLER_VERIFY(ServerCommand::leftOut(s, older).empty());
+    }
+}
+
+NIBBLER_TEST_CASE(wideCopyRoundsArePassedOnlyWhenOnAndTaken)
+{
+    const ServerLayout layout("C:/N");
+    ServerSettings s;
+    // Off, the default: nothing passed, the server's own (off).
+    NIBBLER_VERIFY(!s.copyWide);
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, everything()), "--copy-wide"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything()).find("--copy-wide")
+                   == std::string::npos);
+
+    // On: 128 rows, a value after the option.
+    s.copyWide = true;
+    const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+    NIBBLER_COMPARE(countOf(args, "--copy-wide"), 1);
+    NIBBLER_COMPARE(valueOf(args, "--copy-wide"), std::string("128"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything()).find(" --copy-wide 128")
+                   != std::string::npos);
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+
+    // A 0.4.1 server from before it, and 0.3.0, do not take it, and would
+    // end at it: left out, and said.
+    for (const ServerOptions& older : { installed041(), installed030() }) {
+        const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, s, older);
+        NIBBLER_VERIFY(!has(olderArgs, "--copy-wide"));
+        NIBBLER_VERIFY(!has(olderArgs, "128"));
+        NIBBLER_VERIFY(has(olderArgs, "--port"));
+        NIBBLER_COMPARE(ServerCommand::leftOut(s, older),
+                        (std::vector<std::string> { "--copy-wide" }));
+    }
+    // Nor before the server has said what it takes.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), "--copy-wide"));
+}
+
+NIBBLER_TEST_CASE(theSnapshotsTheRamCacheAndTheIndexCopyArePassedOnlyWhenOnAndTaken)
+{
+    const ServerLayout layout("C:/N");
+    // Off, the defaults: none passed, the server's own (off).
+    const ServerSettings off;
+    NIBBLER_VERIFY(!off.snapStride);
+    NIBBLER_COMPARE(off.hostCacheGib, 0.0);
+    NIBBLER_VERIFY(!off.qsaKey16);
+    const std::string offLine = ServerCommand::commandLine(layout, off, everything());
+    for (const char* flag : { "--snap-stride", "--host-cache-gib", "--qsa-key16" }) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, off, everything()), flag));
+        NIBBLER_VERIFY(offLine.find(flag) == std::string::npos);
+    }
+
+    struct Row {
+        const char* flag;
+        void (*set)(ServerSettings&);
+        // The value after the option; empty for a flag alone.
+        const char* value;
+    };
+    const Row rows[] = {
+        { "--snap-stride", [](ServerSettings& s) { s.snapStride = true; }, "8192" },
+        { "--host-cache-gib", [](ServerSettings& s) { s.hostCacheGib = 8; }, "8" },
+        // A part of a GiB, as the server's double takes it: a point, not
+        // the locale's comma.
+        { "--host-cache-gib", [](ServerSettings& s) { s.hostCacheGib = 1.5; }, "1.5" },
+        { "--qsa-key16", [](ServerSettings& s) { s.qsaKey16 = true; }, "" },
+    };
+    for (const Row& row : rows) {
+        NIBBLER_DATA_ROW(std::string(row.flag) + " " + row.value);
+        ServerSettings s;
+        row.set(s);
+        const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+        NIBBLER_COMPARE(countOf(args, row.flag), 1);
+        const auto at = std::find(args.begin(), args.end(), row.flag);
+        if (*row.value) {
+            NIBBLER_COMPARE(valueOf(args, row.flag), std::string(row.value));
+            NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything())
+                               .find(" " + std::string(row.flag) + " " + row.value)
+                           != std::string::npos);
+        } else {
+            // A flag, with no value after it.
+            NIBBLER_VERIFY(at + 1 == args.end() || (at + 1)->rfind("--", 0) == 0);
+        }
+        NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+
+        // The servers before them -- with the wide copy rounds, 0.4.1
+        // before those, 0.3.0 -- do not take them, and would end at them:
+        // left out, and said.
+        for (const ServerOptions& older : { installedCopyWide(), installed041(), installed030() }) {
+            const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, s, older);
+            NIBBLER_VERIFY(!has(olderArgs, row.flag));
+            NIBBLER_VERIFY(has(olderArgs, "--port"));
+            NIBBLER_COMPARE(ServerCommand::leftOut(s, older),
+                            (std::vector<std::string> { row.flag }));
+        }
+        // Nor before the server has said what it takes.
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), row.flag));
+    }
+}
+
+NIBBLER_TEST_CASE(shortPromptsOnTheEightBitPathArePassedOnlyWhenOnAndTaken)
+{
+    const ServerLayout layout("C:/N");
+    ServerSettings s;
+    // Off, the default: nothing passed, the server's 4096 in charge.
+    NIBBLER_VERIFY(!s.promptK8Min);
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, everything()), "--prompt-k8-min"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything()).find("--prompt-k8-min")
+                   == std::string::npos);
+
+    // On: 0, every prompt; nought is a value, passed as one.
+    s.promptK8Min = 0;
+    const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+    NIBBLER_COMPARE(countOf(args, "--prompt-k8-min"), 1);
+    NIBBLER_COMPARE(valueOf(args, "--prompt-k8-min"), std::string("0"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything()).find(" --prompt-k8-min 0")
+                   != std::string::npos);
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+    // The 8-bit prompt path's own choice is the environment's, untouched.
+    NIBBLER_COMPARE(ServerCommand::promptK8Value(s), std::string());
+
+    // The 0.3.0 server does not take it, and would end at it: left out,
+    // and said.
+    const std::vector<std::string> older = ServerCommand::arguments(layout, s, installed030());
+    NIBBLER_VERIFY(!has(older, "--prompt-k8-min"));
+    NIBBLER_VERIFY(has(older, "--port"));
+    NIBBLER_COMPARE(ServerCommand::leftOut(s, installed030()),
+                    (std::vector<std::string> { "--prompt-k8-min" }));
+    // Nor before the server has said what it takes.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), "--prompt-k8-min"));
+}
+
+NIBBLER_TEST_CASE(largerPromptChunksArePassedOnlyWhenOnAndTaken)
+{
+    const ServerLayout layout("C:/N");
+    ServerSettings s;
+    // Off, the default: nothing passed, the server's 8192 in charge.
+    NIBBLER_COMPARE(s.promptChunk, 0);
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, everything()), "--prompt-chunk"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything()).find("--prompt-chunk")
+                   == std::string::npos);
+
+    s.promptChunk = ServerLimits::kPromptChunkLarge;
+    const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+    NIBBLER_COMPARE(countOf(args, "--prompt-chunk"), 1);
+    NIBBLER_COMPARE(valueOf(args, "--prompt-chunk"), std::string("16384"));
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+
+    // The 0.3.0 server does not take it, and would end at it: left out,
+    // and said.
+    const std::vector<std::string> older = ServerCommand::arguments(layout, s, installed030());
+    NIBBLER_VERIFY(!has(older, "--prompt-chunk"));
+    NIBBLER_VERIFY(has(older, "--port"));
+    NIBBLER_COMPARE(ServerCommand::leftOut(s, installed030()),
+                    (std::vector<std::string> { "--prompt-chunk" }));
+    // Nor before the server has said what it takes.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), "--prompt-chunk"));
 }
 
 NIBBLER_TEST_CASE(picturesOffPassNoVisionAndNoPictureOptions)
@@ -372,7 +841,46 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(now.supports("--no-vision"));
     NIBBLER_VERIFY(now.supports("--image-cache-mib"));
     NIBBLER_VERIFY(now.supports("--no-image-fetch"));
+    NIBBLER_VERIFY(now.supports("--prompt-chunk"));
+    NIBBLER_VERIFY(now.supports("--kv8"));
+    NIBBLER_VERIFY(now.supports("--prompt-r16"));
+    NIBBLER_VERIFY(now.supports("--prompt-gdnc"));
+    NIBBLER_VERIFY(now.supports("--prompt-k4x2"));
+    NIBBLER_VERIFY(now.supports("--prompt-a16"));
+    NIBBLER_VERIFY(now.supports("--prompt-k8-min"));
+    NIBBLER_VERIFY(now.supports("--copy-wide"));
+    NIBBLER_VERIFY(now.supports("--snap-stride"));
+    NIBBLER_VERIFY(now.supports("--host-cache-gib"));
+    NIBBLER_VERIFY(now.supports("--qsa-key16"));
+    NIBBLER_VERIFY(now.supports("--no-prompt-k4x2"));
     NIBBLER_VERIFY(now.supports("--alias"));
+
+    setVariable("FAKE_NIBBLER_HELP", "0.4.1");
+    const ServerOptions v041 = ServerOptions::probe(exe, &why);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(v041.known);
+    NIBBLER_VERIFY(v041.supports("--prompt-k4x2"));
+    NIBBLER_VERIFY(v041.supports("--qsa-key16"));
+    NIBBLER_VERIFY(!v041.supports("--no-prompt-k4x2"));
+    NIBBLER_COMPARE(v041.flags.size() + 1, now.flags.size());
+
+    setVariable("FAKE_NIBBLER_HELP", "0.3.0");
+    const ServerOptions v030 = ServerOptions::probe(exe, &why);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(v030.known);
+    NIBBLER_VERIFY(v030.supports("--no-image-fetch"));
+    NIBBLER_VERIFY(!v030.supports("--prompt-chunk"));
+    NIBBLER_VERIFY(!v030.supports("--kv8"));
+    NIBBLER_VERIFY(!v030.supports("--prompt-r16"));
+    NIBBLER_VERIFY(!v030.supports("--prompt-gdnc"));
+    NIBBLER_VERIFY(!v030.supports("--prompt-k4x2"));
+    NIBBLER_VERIFY(!v030.supports("--prompt-a16"));
+    NIBBLER_VERIFY(!v030.supports("--prompt-k8-min"));
+    NIBBLER_VERIFY(!v030.supports("--copy-wide"));
+    NIBBLER_VERIFY(!v030.supports("--snap-stride"));
+    NIBBLER_VERIFY(!v030.supports("--host-cache-gib"));
+    NIBBLER_VERIFY(!v030.supports("--qsa-key16"));
+    NIBBLER_VERIFY(!v030.supports("--no-prompt-k4x2"));
 
     setVariable("FAKE_NIBBLER_HELP", "old");
     const ServerOptions before = ServerOptions::probe(exe, &why);
@@ -381,6 +889,17 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(!before.supports("--no-vision"));
     NIBBLER_VERIFY(!before.supports("--image-max-pixels"));
     NIBBLER_VERIFY(!before.supports("--no-image-fetch"));
+    NIBBLER_VERIFY(!before.supports("--prompt-chunk"));
+    NIBBLER_VERIFY(!before.supports("--kv8"));
+    NIBBLER_VERIFY(!before.supports("--prompt-r16"));
+    NIBBLER_VERIFY(!before.supports("--prompt-gdnc"));
+    NIBBLER_VERIFY(!before.supports("--prompt-k4x2"));
+    NIBBLER_VERIFY(!before.supports("--prompt-a16"));
+    NIBBLER_VERIFY(!before.supports("--prompt-k8-min"));
+    NIBBLER_VERIFY(!before.supports("--copy-wide"));
+    NIBBLER_VERIFY(!before.supports("--snap-stride"));
+    NIBBLER_VERIFY(!before.supports("--host-cache-gib"));
+    NIBBLER_VERIFY(!before.supports("--qsa-key16"));
     NIBBLER_VERIFY(before.supports("--alias"));
 
     // A program that is not there: not known, and why.

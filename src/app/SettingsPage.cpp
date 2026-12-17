@@ -1,21 +1,26 @@
 #include "SettingsPage.h"
+#include "CardBuilder.h"
 
 #include "PageKit.h"
 #include "ServerController.h"
 #include "core/utils/Paths.h"
 #include "platform/FolderDialog.h"
 #include "theme/PlatformStyle.h"
+#include "ui/Font.h"
 #include "ui/Layout.h"
-#include "widgets/Card.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
 #include "widgets/PushButton.h"
 #include "widgets/ScrollArea.h"
 #include "widgets/Separator.h"
+#include "widgets/Slider.h"
 #include "widgets/TextField.h"
 #include "widgets/ToggleSwitch.h"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <cstdlib>
 #include <optional>
 
 namespace nibbler {
@@ -25,12 +30,60 @@ namespace {
 // The text boxes' widths: a number, a line of text, a path.
 constexpr int kNumberWidth = 160;
 constexpr int kPathWidth = 320;
-// The reset arrow's square.
-constexpr int kResetSize = 32;
+// Between two cards of a section, as on the Home page.
+constexpr int kCardGap = 12;
 
 bool blank(const std::string& text)
 {
     return text.find_first_not_of(" \t\r\n") == std::string::npos;
+}
+
+// The context length's steps, 4K to 1M tokens (the benchmark reads the same).
+constexpr const auto& kContextSteps = ServerLimits::kCtxSteps;
+
+// A step as the readout says it: "4K", "192K", "1M".
+std::string stepText(int tokens)
+{
+    constexpr int kMega = 1024 * 1024;
+    return tokens % kMega == 0 ? std::to_string(tokens / kMega) + "M"
+                               : std::to_string(tokens / 1024) + "K";
+}
+
+// A number off the steps, its thousands apart: "128,000".
+std::string withThousands(long long value)
+{
+    std::string digits = std::to_string(value < 0 ? -value : value);
+    for (int at = static_cast<int>(digits.size()) - 3; at > 0; at -= 3)
+        digits.insert(static_cast<size_t>(at), 1, ',');
+    return value < 0 ? "-" + digits : digits;
+}
+
+// The form's context length as a number, where it is one.
+std::optional<long long> tokensOf(const std::string& text)
+{
+    const size_t first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos)
+        return std::nullopt;
+    const size_t last = text.find_last_not_of(" \t\r\n");
+    long long value = 0;
+    const char* begin = text.data() + first;
+    const char* end = text.data() + last + 1;
+    const auto [stop, error] = std::from_chars(begin, end, value);
+    if (error != std::errc() || stop != end)
+        return std::nullopt;
+    return value;
+}
+
+// The step nearest a number of tokens.
+int nearestStep(long long tokens)
+{
+    int best = 0;
+    for (int i = 1; i < static_cast<int>(kContextSteps.size()); ++i) {
+        if (std::llabs(kContextSteps[static_cast<size_t>(i)] - tokens)
+            < std::llabs(kContextSteps[static_cast<size_t>(best)] - tokens))
+            best = i;
+    }
+    return best;
 }
 
 // The text a text box edits, in the form.
@@ -44,6 +97,7 @@ std::string* textOf(SettingsForm& form, SettingsField field)
     case SettingsField::Ctx: return &form.ctx;
     case SettingsField::Slots: return &form.slots;
     case SettingsField::KvGib: return &form.kvGib;
+    case SettingsField::HostCacheGib: return &form.hostCacheGib;
     case SettingsField::W4File: return &form.w4File;
     case SettingsField::ImageMaxPixels: return &form.imageMaxPixels;
     case SettingsField::ImageCacheMib: return &form.imageCacheMib;
@@ -63,12 +117,19 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::Images: return &form.images;
     case SettingsField::ImageFetch: return &form.imageFetch;
     case SettingsField::LateSystemAsUser: return &form.lateSystemAsUser;
+    case SettingsField::PromptChunk: return &form.largePromptChunks;
+    case SettingsField::Kv8: return &form.kv8;
+    case SettingsField::PromptR16: return &form.promptR16;
+    case SettingsField::PromptGdnc: return &form.promptGdnc;
+    case SettingsField::PromptK4x2: return &form.promptK4x2;
+    case SettingsField::PromptA16: return &form.promptA16;
+    case SettingsField::PromptK8Min: return &form.shortPromptsK8;
+    case SettingsField::CopyWide: return &form.copyWide;
+    case SettingsField::SnapStride: return &form.snapStride;
+    case SettingsField::QsaKey16: return &form.qsaKey16;
     default: return nullptr;
     }
 }
-
-// The 8-bit prompt path's three choices, in the order of the buttons.
-constexpr const char* kPromptK8Values[] = { "", "on", "off" };
 
 } // namespace
 
@@ -107,7 +168,7 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     m_scroll->setContent(m_content);
     layout->addWidget(m_scroll, 1);
 
-    Widget* network = group(m_content, "Network", ":/nibbler/icons/network.svg");
+    Widget* network = card(group(m_content, "Network", ":/nibbler/icons/network.svg"), nullptr);
     addTextRow(network, SettingsField::Port, "Port", "The server answers on http://127.0.0.1:8085.",
                kNumberWidth);
     addSwitchRow(network, SettingsField::Lan, "Local network",
@@ -125,9 +186,11 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                "https://example.com, separated by commas; * for any.",
                cards.textBoxWidth);
 
-    Widget* model = group(m_content, "Model and memory", ":/nibbler/icons/model.svg");
-    addTextRow(model, SettingsField::Ctx, "Context length",
-               "The most tokens a conversation can hold, from 256 to 1048576.", kNumberWidth);
+    // Two cards: what the server holds, then the options that change only
+    // its speed.
+    Widget* memory = group(m_content, "Model and memory", ":/nibbler/icons/model.svg");
+    Widget* model = card(memory, "Configuration");
+    addContextRow(model);
     addTextRow(model, SettingsField::Slots, "Requests at once",
                "How many requests the server works on together, from 1 to 32.", kNumberWidth);
     addTextRow(model, SettingsField::KvGib, "Conversation cache",
@@ -152,29 +215,96 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
         path->setMaxLength(1024);
         m_browse->clicked.connect(this, [this] { browseW4File(); });
     }
+    Widget* speed = card(memory, "Performance");
     {
-        // The 8-bit prompt path: the build's choice, on or off.
-        Widget* choice = PageKit::row(nullptr, controls.spacingLarge);
-        for (const char* text : { "Default", "On", "Off" }) {
-            auto* button = new RadioButton(text, choice);
-            m_promptK8.addButton(button);
-            choice->layout()->addWidget(button, 0, AlignVCenter);
-        }
-        addRow(model, SettingsField::PromptK8, "8-bit prompt path",
-               "Reads prompts with 8-bit weights. Off: the 4-bit weights, about 6 % slower "
-               "reading. Default: on.",
-               choice);
-        m_promptK8.selectionChanged.connect(this, [this](int index) {
-            if (m_loading || index < 0 || index > 2)
+        // The 8-bit prompt path: on unless the file says "off". On is the
+        // server's own default, so switching it on leaves the key out of
+        // settings.json; a file's "on" stays until the switch is touched.
+        auto* toggle = new ToggleSwitch;
+        Row& row = addRow(speed, SettingsField::PromptK8, "8-bit prompt path",
+                          "Reads prompts of 4,096 tokens or more about 5-8 % faster, with 8-bit "
+                          "weights on the GPU's fast 8-bit arithmetic, and takes no extra memory; "
+                          "shorter prompts always take the 4-bit path. It passed Nibbler's quality "
+                          "checks, but an answer after a long prompt can differ a little from one "
+                          "with it off. Default: on.",
+                          toggle);
+        row.toggle = toggle;
+        toggle->toggled.connect(this, [this](bool on) {
+            if (m_loading)
                 return;
-            m_form.promptK8 = kPromptK8Values[index];
+            m_form.promptK8 = on ? std::string() : std::string("off");
             m_justSaved = false;
             m_saveError.clear();
             formChanged();
         });
     }
+    addSwitchRow(speed, SettingsField::PromptChunk, "Larger prompt chunks",
+                 "Reads long prompts in chunks of 16K tokens instead of 8K: prompts over 8K tokens "
+                 "may read 1-2 % faster. Takes about 1.2 GB more GPU memory while reading, which "
+                 "the conversation cache then lacks.");
+    addSwitchRow(speed, SettingsField::Kv8, "8-bit conversation cache",
+                 "Keeps the conversation cache as 8-bit codes instead of 16-bit: twice as much "
+                 "context fits in the same memory and long prompts read faster; writing is about as "
+                 "fast as with the 16-bit cache. It passed Nibbler's quality checks, but answers are "
+                 "no longer exactly the same as with the 16-bit cache.");
+    addSwitchRow(speed, SettingsField::PromptR16, "16-bit streams while reading",
+                 "Reads prompts of 4,096 tokens or more about 5 % faster by keeping the model's "
+                 "inner streams in 16-bit instead of 32-bit while it reads them. Takes no extra "
+                 "memory. It passed Nibbler's quality checks, but an answer after a long prompt "
+                 "can differ a little from one with it off. Default: off.");
+    addSwitchRow(speed, SettingsField::PromptGdnc, "Chunked linear attention",
+                 "Reads prompts of 4,096 tokens or more about 4-5 % faster by running the model's "
+                 "linear-attention layers 16 tokens at a time on the tensor cores instead of one "
+                 "token after another; shorter prompts are read as before. Takes no extra memory. "
+                 "It passed Nibbler's quality checks, but an answer after a long prompt can differ "
+                 "a little from one with it off, and a long conversation continued from the prompt "
+                 "cache is no longer exactly the same as one read fresh. Default: off.");
+    addSwitchRow(speed, SettingsField::PromptK4x2, "Two-term 4-bit experts for long prompts",
+                 "Reads prompts of 4,096 tokens or more with the routed experts' inputs as two "
+                 "4-bit parts each instead of one 8-bit part: 32K-token prompts were read about "
+                 "4-5 % faster in Nibbler's tests. Takes no extra memory. An answer after a long "
+                 "prompt can differ a little from one with it off, closer to the full-precision "
+                 "model than without it. Default: on.");
+    addSwitchRow(speed, SettingsField::PromptA16, "16-bit attention for long prompts",
+                 "Needs the 8-bit conversation cache. Runs the attention of prompts of 4,096 "
+                 "tokens or more in one 16-bit pass instead of two: 32K-token prompts were read "
+                 "about 1-2 % faster in Nibbler's tests. Takes no extra memory. An answer after a "
+                 "long prompt can differ a little from one with it off. Default: off.");
+    addSwitchRow(speed, SettingsField::PromptK8Min, "8-bit reading for short prompts",
+                 "Reads every prompt on the 8-bit path, not only those of 4,096 tokens or more: "
+                 "prompts of 1,000-3,000 tokens are read 10-20 % faster, and in Nibbler's writing "
+                 "tests answers were written about as fast as without it. The 16-bit streams, "
+                 "chunked linear attention, two-term 4-bit experts and 16-bit attention options "
+                 "then also apply to every prompt. Takes no extra memory. For testing. "
+                 "Default: off.");
+    addSwitchRow(speed, SettingsField::CopyWide, "Wide copy rounds",
+                 "When the model copies long stretches of your file verbatim, check up to 128 "
+                 "tokens per step instead of 32. Rewrites and edits get 8-61 % faster; new code, "
+                 "tests and thinking are unaffected. Uses about 0.6 GB more GPU memory; greedy "
+                 "output is identical.");
+    addSwitchRow(speed, SettingsField::SnapStride, "Fast follow-up questions on long documents",
+                 "Long prompts keep extra snapshots, so a new conversation about the same large "
+                 "document or codebase resumes near its end instead of reading it again. On a "
+                 "104K-token document a new question took 0.9 s instead of 15 s, and every further "
+                 "one 0.03 s. No measurable extra read time and no extra GPU memory.");
+    // An amount, as the conversation cache's: the RAM is taken as the
+    // server starts, so the number matters, not only on or off.
+    addTextRow(speed, SettingsField::HostCacheGib, "Keep evicted conversations in RAM",
+               "When the GPU's conversation cache is full, conversations it pushes out are kept in "
+               "this much Windows RAM (pinned, taken when the server starts) instead of being "
+               "forgotten. A later turn copies them back in about 0.1 s instead of reading the "
+               "whole prompt again (47K tokens: 72 ms instead of 6 s; 120K: 90 ms instead of "
+               "18 s), with the same answers. 1 GiB holds about 92K tokens with the 8-bit cache. "
+               "In GiB, up to 32; 8 is a good start. Empty or 0: off.",
+               kNumberWidth, "Off");
+    addSwitchRow(speed, SettingsField::QsaKey16, "Faster writing in long conversations",
+                 "Keeps a compact 16-bit copy of the attention index so the server finds the "
+                 "relevant parts of a long conversation with less memory traffic. Writing gets "
+                 "about 4 % faster at 128K tokens, 16 % at 512K and 30 % at 1M, with exactly the "
+                 "same output. The copy uses about 5 % of the conversation memory, so slightly "
+                 "fewer tokens fit.");
 
-    Widget* pictures = group(m_content, "Pictures", ":/nibbler/icons/pictures.svg");
+    Widget* pictures = card(group(m_content, "Pictures", ":/nibbler/icons/pictures.svg"), nullptr);
     addSwitchRow(pictures, SettingsField::Images, "Pictures and video",
                  "Lets requests carry pictures and video. Off leaves the vision model out of the "
                  "GPU's memory.");
@@ -186,7 +316,7 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     addTextRow(pictures, SettingsField::ImageCacheMib, "Picture cache",
                "The memory for pictures already read, in MiB. Empty: 512.", kNumberWidth, "512");
 
-    Widget* thinking = group(m_content, "Thinking", ":/nibbler/icons/thinking.svg");
+    Widget* thinking = card(group(m_content, "Thinking", ":/nibbler/icons/thinking.svg"), nullptr);
     addTextRow(thinking, SettingsField::ThinkingLoop, "Thinking loop",
                "This many equal tokens in a row end the thinking; 0 never. Empty: 256.",
                kNumberWidth, "256");
@@ -195,7 +325,8 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                "-1: a quarter of the limit, at least 512 and at most half.",
                kNumberWidth, "-1");
 
-    Widget* compatibility = group(m_content, "Compatibility", ":/nibbler/icons/compatibility.svg");
+    Widget* compatibility =
+        card(group(m_content, "Compatibility", ":/nibbler/icons/compatibility.svg"), nullptr);
     addTextRow(compatibility, SettingsField::Alias, "Model name",
                "The model's name in the API. Empty: the server's own.", cards.textBoxWidth,
                ServerLimits::kDefaultAlias);
@@ -206,6 +337,9 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "System messages after the first one are passed on as the user's.");
 
     rows->addWidget(PageKit::stretch(m_content), 1);
+    // Every card's outer corners rounded, now that its parts are all in.
+    for (const auto& builder : m_builders)
+        builder->finish();
 
     // The footer, which stays as the rows scroll.
     layout->addWidget(new Separator(this));
@@ -252,11 +386,33 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
 Widget* SettingsPage::group(Widget* content, const char* title, const char* icon)
 {
     // No heading of its own: shown one at a time, a section has the
-    // page's title.
-    Widget* column = PageKit::column(content, settingsCardStyle().rowSpacing);
+    // page's title. Its cards as far apart as the Home page's.
+    Widget* column = PageKit::column(content, kCardGap);
     content->layout()->addWidget(column);
     m_groups.push_back(Group { column, title, icon });
     return column;
+}
+
+Widget* SettingsPage::card(Widget* section, const char* title)
+{
+    auto builder = std::make_unique<CardBuilder>(section);
+    if (title)
+        builder->header(title);
+    Widget* column = builder->finish();
+    section->layout()->addWidget(column);
+    m_builderOf[column] = builder.get();
+    m_builders.push_back(std::move(builder));
+    if (title)
+        m_titled.emplace_back(title, column);
+    return column;
+}
+
+Widget* SettingsPage::card(const std::string& title) const
+{
+    for (const auto& [name, column] : m_titled)
+        if (name == title)
+            return column;
+    return nullptr;
 }
 
 std::string SettingsPage::sectionTitle(int index) const
@@ -287,16 +443,14 @@ SettingsPage::Row& SettingsPage::addRow(Widget* group, SettingsField field, cons
                                         const char* note, Widget* control)
 {
     const SettingsCardStyle cards = settingsCardStyle();
-    auto* card = new Card(group);
-    card->setCornerRadius(cards.cornerRadius);
-    card->setPadding(cards.padding.left);
-    card->setMinimumSize(0, cards.minHeight);
-    // The control as far in from the card's right edge as it stands from
-    // the top and the bottom in a row of the least height, the controls of
-    // every row on one edge.
+    // A part of the card: the control as far in from its right edge as it
+    // stands from the top and the bottom in a row of the least height, the
+    // controls of every row on one edge.
     const int edge = (cards.minHeight - controlStyle().controlHeight) / 2;
-    card->contentLayout()->setContentsMargins(cards.padding.left, cards.padding.left, edge,
-                                              cards.padding.left);
+    CardPart* card = m_builderOf.at(group)->add(
+        false, Margins { cards.padding.left, cards.padding.left, edge, cards.padding.left },
+        cards.minHeight);
+    card->layout()->setSpacing(controlStyle().spacingSmall);
 
     Widget* line = PageKit::row(card, cards.contentGap);
     Widget* texts = PageKit::column(line, 0);
@@ -306,39 +460,19 @@ SettingsPage::Row& SettingsPage::addRow(Widget* group, SettingsField field, cons
     texts->layout()->addWidget(noteLabel);
     line->layout()->addWidget(texts, 1, AlignVCenter);
 
-    // The arrow back to the default just before the control, its room kept
-    // while it is hidden so the control stays where it is.
-    Widget* end = PageKit::row(line, controlStyle().spacingSmall);
-    auto* slot = new Widget(end);
-    slot->setFixedSize(kResetSize, kResetSize);
-    auto* reset = new PushButton("", PushButton::Kind::Subtle, slot);
-    reset->setIcon(":/nibbler/icons/reset.svg");
-    reset->setFixedSize(kResetSize, kResetSize);
-    reset->setGeometry(Rect(0, 0, kResetSize, kResetSize));
-    reset->hide();
-    end->layout()->addWidget(slot, 0, AlignVCenter);
-    control->setParent(end);
-    end->layout()->addWidget(control, 0, AlignVCenter);
-    line->layout()->addWidget(end, 0, AlignVCenter);
-    card->contentLayout()->addWidget(line);
+    // The control at the row's right edge; the footer's Reset to defaults
+    // is the page's only way back to the defaults.
+    control->setParent(line);
+    line->layout()->addWidget(control, 0, AlignVCenter);
+    card->layout()->addWidget(line);
 
     Label* message = PageKit::label(card, "", TextStyle::Caption, TextRole::Critical, true);
     message->hide();
-    card->contentLayout()->addWidget(message);
-    group->layout()->addWidget(card);
-
-    reset->clicked.connect(this, [this, field] {
-        m_form.resetField(field);
-        m_justSaved = false;
-        m_saveError.clear();
-        showForm();
-        formChanged();
-    });
+    card->layout()->addWidget(message);
 
     Row& row = m_rows[field];
     row.card = card;
     row.message = message;
-    row.reset = reset;
     if (field == SettingsField::Port)
         m_portNote = noteLabel;
     return row;
@@ -393,6 +527,72 @@ ToggleSwitch* SettingsPage::addSwitchRow(Widget* group, SettingsField field, con
     return toggle;
 }
 
+void SettingsPage::addContextRow(Widget* group)
+{
+    const ControlStyle controls = controlStyle();
+    // The value, then the slider as wide as the rows' text boxes.
+    Widget* line = PageKit::row(nullptr, controls.toggleSwitchTextGap);
+    Label* readout = PageKit::label(line, "", TextStyle::Body);
+    readout->setAlignment(AlignRight | AlignVCenter);
+    // Room for the widest step, so the slider stays put along the steps.
+    const FontMetrics metrics(Typography::body());
+    int widest = 0;
+    for (const int tokens : kContextSteps)
+        widest = std::max(widest, metrics.horizontalAdvance(stepText(tokens)));
+    readout->setMinimumSize(widest, 0);
+    line->layout()->addWidget(readout, 0, AlignVCenter);
+    auto* slider = new Slider(line);
+    slider->setStepCount(static_cast<int>(kContextSteps.size()));
+    slider->setFixedSize(settingsCardStyle().textBoxWidth, controls.controlHeight);
+    line->layout()->addWidget(slider, 0, AlignVCenter);
+
+    Row& row = addRow(group, SettingsField::Ctx, "Context length",
+                      "The most tokens a conversation can hold. More takes more GPU memory for "
+                      "the conversation cache.",
+                      line);
+    row.slider = slider;
+    row.readout = readout;
+    // The form takes a step only from the user: a number off the steps in
+    // settings.json stays as it is until the slider is moved -- or let go
+    // on the step it was shown at, which is a choice of that step too.
+    const auto take = [this](int index) {
+        if (m_loading)
+            return;
+        const std::string tokens = std::to_string(kContextSteps[static_cast<size_t>(index)]);
+        if (m_form.ctx == tokens)
+            return;
+        m_form.ctx = tokens;
+        showContext();
+        m_justSaved = false;
+        m_saveError.clear();
+        formChanged();
+    };
+    slider->valueChanged.connect(this, take);
+    slider->released.connect(this, take);
+}
+
+void SettingsPage::showContext()
+{
+    const auto it = m_rows.find(SettingsField::Ctx);
+    if (it == m_rows.end() || !it->second.slider)
+        return;
+    // A number on a step: the step's name. Off the steps: the thumb on the
+    // nearest, the number itself in the readout. Not a number at all: the
+    // thumb on the default, the text as it is.
+    int index = nearestStep(*tokensOf(SettingsForm::defaults().ctx));
+    std::string text = m_form.ctx;
+    if (const std::optional<long long> tokens = tokensOf(m_form.ctx)) {
+        index = nearestStep(*tokens);
+        const int step = kContextSteps[static_cast<size_t>(index)];
+        text = step == *tokens ? stepText(step) : withThousands(*tokens);
+    }
+    const bool loading = m_loading;
+    m_loading = true;
+    it->second.slider->setValue(index);
+    m_loading = loading;
+    it->second.readout->setText(text);
+}
+
 void SettingsPage::reload()
 {
     m_saved = SettingsForm::fromSettings(m_controller->installation().settings);
@@ -414,13 +614,11 @@ void SettingsPage::showForm()
         if (row.toggle) {
             if (const bool* value = flagOf(m_form, field))
                 row.toggle->setOn(*value);
+            else if (field == SettingsField::PromptK8)
+                row.toggle->setOn(m_form.promptK8 != "off");
         }
     }
-    int index = 0;
-    for (int i = 0; i < 3; ++i)
-        if (m_form.promptK8 == kPromptK8Values[i])
-            index = i;
-    m_promptK8.setSelectedIndex(index);
+    showContext();
     m_loading = false;
 }
 
@@ -483,7 +681,6 @@ void SettingsPage::refreshRows()
         row.message->setTextRole(role);
         row.message->setText(message);
         row.message->setVisible(!message.empty());
-        row.reset->setVisible(supported && !picturesOff && !m_form.isDefault(field));
     }
     updateGeometry();
 }
@@ -604,7 +801,19 @@ ToggleSwitch* SettingsPage::toggleSwitch(SettingsField field) const
     return it == m_rows.end() ? nullptr : it->second.toggle;
 }
 
-Card* SettingsPage::row(SettingsField field) const
+Slider* SettingsPage::slider(SettingsField field) const
+{
+    const auto it = m_rows.find(field);
+    return it == m_rows.end() ? nullptr : it->second.slider;
+}
+
+std::string SettingsPage::sliderReadout(SettingsField field) const
+{
+    const auto it = m_rows.find(field);
+    return it == m_rows.end() || !it->second.readout ? std::string() : it->second.readout->text();
+}
+
+CardPart* SettingsPage::row(SettingsField field) const
 {
     const auto it = m_rows.find(field);
     return it == m_rows.end() ? nullptr : it->second.card;
@@ -616,12 +825,6 @@ std::string SettingsPage::rowMessage(SettingsField field) const
     if (it == m_rows.end() || it->second.message->isHidden())
         return {};
     return it->second.message->text();
-}
-
-PushButton* SettingsPage::resetButton(SettingsField field) const
-{
-    const auto it = m_rows.find(field);
-    return it == m_rows.end() ? nullptr : it->second.reset;
 }
 
 void SettingsPage::showEvent()

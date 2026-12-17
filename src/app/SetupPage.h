@@ -34,6 +34,8 @@ class Window;
 //   3. Model    -- the model's files, downloaded from Hugging Face with a
 //                  bar, or taken from a folder of files the user already
 //                  has, checked file by file and the rest downloaded.
+//                  Where the server's models.json offers a choice of
+//                  checkpoint, that choice comes first.
 //   4. Done     -- where Nibbler lives now, and whether to load the model.
 //
 // The jobs run in ServerController; this page shows them and follows
@@ -51,6 +53,9 @@ public:
     // Starts over at the first step.
     void restart();
     Step currentStep() const { return m_step; }
+    // Shows `step` as Next and Back do, whatever the steps before it say:
+    // for the tests.
+    void showStep(Step step);
 
     // Finish: the setup is through. `loadNow`: the model is to be loaded.
     Signal<bool> finished;
@@ -72,7 +77,6 @@ private:
     void buildModelStep(Widget* page);
     void buildDoneStep(Widget* page);
 
-    void showStep(Step step);
     void next();
     void back();
     // Brings the step on show, and the footer, up to date.
@@ -80,6 +84,12 @@ private:
     void refreshPc();
     void refreshServer();
     void refreshModel();
+    // Builds the checkpoint choice's options anew where the manifest's
+    // choices have changed, and brings their text and choice up to date.
+    void refreshCheckpoints();
+    // The checkpoint the Model step works on: the one picked, else the
+    // installation's; "" where the manifest offers no choice.
+    std::string selectedCheckpoint() const;
     void refreshFooter();
 
     void changeInstallFolder();
@@ -120,7 +130,26 @@ private:
     std::string m_serverError;
     bool m_serverCancelled = false;
 
-    // Model.
+    // Model: the choice of checkpoint, where the manifest offers one.
+    struct CheckpointRow {
+        std::string id;
+        Widget* box = nullptr;
+        RadioButton* button = nullptr;
+        Label* badge = nullptr;
+        Label* detail = nullptr;
+        Label* size = nullptr;
+    };
+    Card* m_checkpointCard;
+    Widget* m_checkpointList;
+    std::unique_ptr<RadioGroup> m_checkpoint;
+    std::vector<CheckpointRow> m_checkpointRows;
+    Label* m_switchNote;
+    // The checkpoint the user picked; "" follows the installation's.
+    std::string m_checkpointId;
+    // Set while the page itself moves the choice, which is no pick.
+    bool m_syncingCheckpoint = false;
+
+    // Model: the files.
     Card* m_modelDoneCard;
     Label* m_modelDoneDetail;
     Card* m_modelChoice;

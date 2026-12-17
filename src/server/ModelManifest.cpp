@@ -210,12 +210,134 @@ std::string ModelFile::url(const std::string& base) const
          + encodedPath(path);
 }
 
-int64_t ModelManifest::totalBytes() const
+namespace {
+
+int64_t sumOf(const std::vector<ModelFile>& files)
 {
     int64_t total = 0;
     for (const ModelFile& file : files)
         total += file.size;
     return total;
+}
+
+// Folder names as Windows compares them, and as install.ps1's -ne does.
+bool sameDir(const std::string& a, const std::string& b)
+{
+    return toLower(a) == toLower(b);
+}
+
+// A string member that may be left out, but is a string where it is there.
+bool readOptionalString(const Json& object, const char* name, std::string* out)
+{
+    const auto it = object.find(name);
+    if (it == object.end())
+        return true;
+    if (!it->is_string())
+        return false;
+    *out = it->get<std::string>();
+    return true;
+}
+
+// "checkpoints", as strictly as "files": a manifest whose choice is half
+// understood would install half a checkpoint.
+bool readCheckpoints(const Json& object, ModelCheckpoints* out, std::string* error)
+{
+    if (!object.is_object())
+        return fail(error, "models.json's \"checkpoints\" is not an object");
+    if (!readString(object, "dir", &out->dir) || !isPlainName(out->dir))
+        return fail(error, "models.json's \"checkpoints\" has no plain folder name as \"dir\"");
+    if (!readString(object, "default", &out->defaultId) || out->defaultId.empty())
+        return fail(error, "models.json's \"checkpoints\" has no \"default\"");
+    const auto list = object.find("choices");
+    if (list == object.end() || !list->is_array() || list->empty())
+        return fail(error, "models.json's \"checkpoints\" has no \"choices\"");
+
+    std::set<std::string> ids;
+    for (size_t i = 0; i < list->size(); ++i) {
+        const Json& entry = (*list)[i];
+        std::string where = nibbler::format("checkpoint %zu", i + 1);
+        if (!entry.is_object())
+            return fail(error, where + " is not an object");
+        ModelCheckpoint choice;
+        if (!readString(entry, "id", &choice.id) || choice.id.empty())
+            return fail(error, where + " has no \"id\"");
+        where += " (" + choice.id + ")";
+        // As install.ps1's -eq compares them: case aside.
+        if (!ids.insert(toLower(choice.id)).second)
+            return fail(error, "models.json offers the checkpoint " + choice.id + " twice");
+        if (!readString(entry, "name", &choice.name) || choice.name.empty())
+            return fail(error, where + " has no \"name\"");
+        if (!readOptionalString(entry, "repo", &choice.repo))
+            return fail(error, where + ": \"repo\" is not text");
+        if (!readOptionalString(entry, "detail", &choice.detail))
+            return fail(error, where + ": \"detail\" is not text");
+        const auto files = entry.find("files");
+        if (files == entry.end() || !files->is_array() || files->empty())
+            return fail(error, where + " lists no files");
+        std::set<std::string> seen;
+        for (size_t f = 0; f < files->size(); ++f) {
+            ModelFile file;
+            if (!readEntry((*files)[f], where + nibbler::format(", file %zu", f + 1), &file, error))
+                return false;
+            if (!sameDir(file.dir, out->dir))
+                return fail(error, where + ": " + file.key() + " is not in the folder "
+                                       + out->dir);
+            if (!seen.insert(toLower(file.key())).second)
+                return fail(error, where + " lists " + file.key() + " twice");
+            choice.files.push_back(std::move(file));
+        }
+        out->choices.push_back(std::move(choice));
+    }
+    if (!out->find(out->defaultId))
+        return fail(error, "models.json's checkpoint default, " + out->defaultId
+                               + ", is none of its choices");
+    return true;
+}
+
+} // namespace
+
+int64_t ModelCheckpoint::totalBytes() const
+{
+    return sumOf(files);
+}
+
+const ModelCheckpoint* ModelCheckpoints::find(const std::string& id) const
+{
+    for (const ModelCheckpoint& choice : choices)
+        if (choice.id == id)
+            return &choice;
+    return nullptr;
+}
+
+std::vector<ModelFile> ModelManifest::filesFor(const std::string& id) const
+{
+    const ModelCheckpoint* choice = checkpoints ? checkpoints->find(id) : nullptr;
+    if (!choice)
+        return files;
+    std::vector<ModelFile> list;
+    for (const ModelFile& file : files)
+        if (!sameDir(file.dir, checkpoints->dir))
+            list.push_back(file);
+    list.insert(list.end(), choice->files.begin(), choice->files.end());
+    return list;
+}
+
+ModelManifest ModelManifest::withCheckpoint(const std::string& id) const
+{
+    ModelManifest one;
+    one.format = format;
+    one.files = filesFor(id);
+    return one;
+}
+
+int64_t ModelManifest::totalBytes() const
+{
+    return sumOf(files);
+}
+
+int64_t ModelManifest::totalBytes(const std::string& id) const
+{
+    return sumOf(filesFor(id));
 }
 
 std::optional<ModelManifest> ModelManifest::parse(const std::string& json, std::string* error)
@@ -273,6 +395,15 @@ std::optional<ModelManifest> ModelManifest::parse(const std::string& json, std::
             return std::nullopt;
         }
         manifest.files.push_back(std::move(file));
+    }
+
+    // Older packages have none; older applications ignore it and install
+    // "files", which names one of the choices.
+    if (const auto checkpoints = root.find("checkpoints"); checkpoints != root.end()) {
+        ModelCheckpoints choice;
+        if (!readCheckpoints(*checkpoints, &choice, error))
+            return std::nullopt;
+        manifest.checkpoints = std::move(choice);
     }
     return manifest;
 }

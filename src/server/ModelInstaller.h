@@ -17,6 +17,9 @@ namespace nibbler {
 struct ModelInstallOptions {
     // Where the files go: <root>\models\<dir>\<name>, the cache beside them.
     ServerLayout layout;
+    // The files to install: their list is `manifest.files`. For a manifest
+    // that offers a choice of checkpoint, the one withCheckpoint() makes
+    // for the checkpoint chosen.
     ModelManifest manifest;
     // A folder to take files from before downloading them: a previous
     // installation, or a folder of files downloaded by hand. Searched with
@@ -112,9 +115,13 @@ struct ModelInstallResult {
 //     only once its hash is right;
 //   * the cache is saved after every file, so a run that is cut short
 //     keeps what it got;
-//   * at the end, any *.safetensors the manifest does not name is removed
-//     from the manifest's folders -- the server loads every one it finds --
-//     and the cache forgets files the manifest no longer has.
+//   * at the end, once every file is in place, any *.safetensors the
+//     manifest does not name is removed from the manifest's folders -- the
+//     server loads every one it finds; after a switch of checkpoint, the
+//     other checkpoint's shards -- and the cache forgets files the manifest
+//     no longer has. A run that failed part way leaves both alone (where
+//     install.ps1 goes on regardless), so the other checkpoint's files stay
+//     for a switch back.
 //
 // Beyond the installer, it checks first that the target's volume can hold
 // what is still to fetch, and drops a download's leftover .part once its
@@ -172,11 +179,24 @@ public:
     };
     static Status inspect(const ServerLayout& layout, const ModelManifest& manifest);
 
+    // The first of the manifest's checkpoints whose files are all in the
+    // checkpoint folder with the right size, as install.ps1 picks the one
+    // to keep; "" where none is, or the manifest offers no choice.
+    static std::string checkpointInPlace(const ServerLayout& layout,
+                                         const ModelManifest& manifest);
+    // The checkpoint to install when the user is not asked, and to offer
+    // first when they are: the one in place, else the manifest's default;
+    // "" where the manifest offers no choice.
+    static std::string preferredCheckpoint(const ServerLayout& layout,
+                                           const ModelManifest& manifest);
+
     // What a source folder holds for the manifest, by name and size, no
     // hashing: for the wizard to say "17 of 17 files found (45.3 GB)"
     // before anything is copied. Files inside the target's own models
     // folder do not count.
     struct SourceScan {
+        // The files looked for: the manifest's.
+        int files = 0;
         // Manifest files with at least one candidate, and their bytes.
         int found = 0;
         int64_t bytes = 0;

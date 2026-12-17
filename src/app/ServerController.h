@@ -41,8 +41,20 @@ public:
         // models.json, where it is there and could be read.
         std::optional<ModelManifest> manifest;
         std::string manifestError;
-        // The model files, taken at the cache's word.
+        // The checkpoint the installation goes by, where the manifest
+        // offers a choice ("" where not): one whose files are all there and
+        // checked, where one is; else the one in place or the default, as
+        // install.ps1 picks it (ModelInstaller::preferredCheckpoint).
+        std::string checkpoint;
+        // The model files -- `checkpoint`'s list -- taken at the cache's
+        // word.
         ModelInstaller::Status models;
+        // The same for each of the manifest's checkpoints, in its order.
+        std::vector<ModelInstaller::Status> checkpointModels;
+
+        // What is there of the files checkpoint `id` installs: `models`
+        // for "" or an id the manifest does not offer.
+        const ModelInstaller::Status& modelsFor(const std::string& id) const;
         // The server's own settings: the port it serves, its API key.
         ServerSettings settings;
 
@@ -102,14 +114,18 @@ public:
     Signal<PackageResult> serverInstallFinished;
 
     // ---- the model ----
-    // What `folder` holds of the model's files, by name and size.
-    void scanModelSource(const std::string& folder);
+    // What `folder` holds of the model's files, by name and size: of the
+    // files checkpoint `checkpoint` installs ("": the installation's).
+    void scanModelSource(const std::string& folder, const std::string& checkpoint = {});
     bool modelSourceScanning() const { return m_scanRunning; }
     Signal<std::string, ModelInstaller::SourceScan> modelSourceScanned;
     // Puts the model's files in place: from `sourceFolder` where it has
-    // them, downloaded where not. False, doing nothing, without a
-    // manifest, or while a job or the server runs.
-    bool installModels(const std::string& sourceFolder);
+    // them, downloaded where not; those of checkpoint `checkpoint` ("": the
+    // installation's), whose job removes the other checkpoint's shards
+    // once all of them are in place. False, doing nothing, without a
+    // manifest, for a checkpoint it does not offer, or while a job or the
+    // server runs.
+    bool installModels(const std::string& sourceFolder, const std::string& checkpoint = {});
     void cancelModelInstall();
     bool modelInstallRunning() const { return m_modelInstaller && m_modelInstaller->isRunning(); }
     Signal<ModelInstallProgress> modelInstallProgress;

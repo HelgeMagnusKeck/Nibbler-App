@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <optional>
 #include <string>
 #include <vector>
@@ -112,6 +113,57 @@ struct ServerSettings {
     // choice (promptK8). Not an option: NIBBLER_PROMPT_K8, 1 or 0, in the
     // server's environment.
     std::string promptK8;
+    // The largest chunk a long prompt is read in, in tokens (promptChunk,
+    // --prompt-chunk): ServerLimits::kPromptChunkLarge, or 0 for the
+    // server's own (kPromptChunkDefault).
+    int promptChunk = 0;
+    // The conversation cache of the attention layers kept as 8-bit codes
+    // rather than 16-bit (kv8, --kv8): twice the context in the same
+    // memory, answers no longer bit-for-bit those of the 16-bit cache.
+    bool kv8 = false;
+    // Long prompts (4,096 tokens and more) read with the model's inner
+    // streams in 16-bit rather than 32-bit (promptR16, --prompt-r16):
+    // faster, the numbers slightly different.
+    bool promptR16 = false;
+    // Prompts read with the linear-attention (GDN) scan in chunked form on
+    // the tensor cores, 16 tokens at a time (promptGdnc, --prompt-gdnc):
+    // faster, the numbers slightly different.
+    bool promptGdnc = false;
+    // Long prompts (those read on the 8-bit path) run the routed experts'
+    // inputs as two 4-bit terms each rather than one 8-bit (promptK4x2,
+    // --prompt-k4x2): faster, the numbers slightly different, closer to
+    // 16-bit. On by default, as servers from 0.4.2 run it; false starts the
+    // server with --no-prompt-k4x2.
+    bool promptK4x2 = true;
+    // With kv8: long prompts' attention in one 16-bit tensor-core pass
+    // rather than two (promptA16, --prompt-a16): faster, the numbers
+    // slightly different.
+    bool promptA16 = false;
+    // The shortest prompt, in tokens, read on the 8-bit path (promptK8Min,
+    // --prompt-k8-min): 0 for every prompt, or empty for the server's own
+    // (kPromptK8MinDefault). The settings offer 0 alone: short prompts read
+    // faster, but the drafter guesses fewer tokens right after them.
+    std::optional<int> promptK8Min;
+    // After a confirmed copy from the prompt, a round of one request may
+    // verify up to ServerLimits::kCopyWideRows rows rather than 32
+    // (copyWide, --copy-wide): long verbatim rewrites faster, the same
+    // tokens, about 0.6 GB more GPU memory.
+    bool copyWide = false;
+    // Long prompts also keep a snapshot every ServerLimits::kSnapStride
+    // tokens and where they leave the cached prefix (snapStride,
+    // --snap-stride): a new conversation about the same long document
+    // resumes near its end rather than reading it all again. No extra GPU
+    // memory, the same tokens.
+    bool snapStride = false;
+    // Conversations the GPU's cache evicts are kept in this many GiB of
+    // pinned Windows RAM, taken as the server starts, and copied back for
+    // a later turn (hostCacheGib, --host-cache-gib); 0 is off.
+    double hostCacheGib = 0;
+    // Writing picks the attended parts of a long conversation from a
+    // compact 16-bit copy of the attention index (qsaKey16, --qsa-key16):
+    // faster at long context, the same tokens; the copy takes about 5 % of
+    // the conversation cache, so a little less context fits.
+    bool qsaKey16 = false;
 
     bool operator==(const ServerSettings&) const = default;
 };
@@ -127,6 +179,11 @@ inline constexpr int kPortMax = 65535;
 inline constexpr int kCtxMin = 256;
 inline constexpr int kCtxMax = 1048576;
 inline constexpr int kCtxStep = 256;
+// The context lengths the settings page's slider offers, 4K to 1M tokens,
+// and the benchmark's reads, one to fit each: 192K is the server's default
+// (ServerSettings::ctx), 1M the model's longest.
+inline constexpr std::array<int, 10> kCtxSteps { 4096,   8192,   16384,  32768,  65536,
+                                                 131072, 196608, 262144, 524288, 1048576 };
 inline constexpr int kSlotsMin = 1;
 inline constexpr int kSlotsMax = 32;
 // Less than about 433 MiB the engine refuses: its expert re-layout
@@ -145,6 +202,29 @@ inline constexpr int kThinkingLoopDefault = 256;
 inline constexpr int kAnswerRoomMin = -1;
 inline constexpr int kAnswerRoomMax = 1048576;
 inline constexpr const char* kDefaultAlias = "qwen4-35b-a3b-nibbler";
+// The server reads long prompts in chunks of 8192 tokens; 16384 is the
+// larger chunk the settings offer. The server takes 64, 256, 1024 and
+// 4096 as well, and refuses any other value; the settings offer none of
+// them.
+inline constexpr int kPromptChunkDefault = 8192;
+inline constexpr int kPromptChunkLarge = 16384;
+// The server reads prompts of 4096 tokens and more on the 8-bit path; 0,
+// every prompt, is the one other value the settings offer.
+inline constexpr int kPromptK8MinDefault = 4096;
+// The rows a wide copy round may verify. The server takes 0 (off), 64 and
+// 128; the settings offer off and 128, and read any other positive number
+// in settings.json as on.
+inline constexpr int kCopyWideRows = 128;
+// The tokens between two snapshots of a long read. The server rounds any
+// positive number up to whole prompt chunks; the settings offer off and
+// one chunk of the default size, and read any other positive number in
+// settings.json as on.
+inline constexpr int kSnapStride = 8192;
+// Pinned Windows RAM for evicted conversations. The server takes any
+// amount; pinned memory is taken from Windows for as long as the server
+// runs, so the settings hold it to 32 GiB (1 GiB holds about 92K tokens
+// with the 8-bit cache).
+inline constexpr double kHostCacheGibMax = 32.0;
 // Text the server is given on its command line: a model name, a build
 // line, a key, a host name. Longer is a mistake, not a setting.
 inline constexpr int kTextMaxLength = 256;

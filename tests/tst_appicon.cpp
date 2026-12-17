@@ -40,8 +40,8 @@
 // Windows asks for, each image square at its size, and the title bar takes
 // its icon from the executable's own resource. The tests hold the files to
 // their shape, the icon to a clear canvas round an opaque mark, the mark to
-// a white brain that nearly fills the canvas, its mouth open to the edge
-// and as many grooves cut into it as its size carries; and where the
+// the nibble grid in white -- four squares, the bottom-right one hollow,
+// centred, their sides on whole pixels at every size -- and where the
 // application draws the mark itself, to the theme's colours rather than
 // white.
 
@@ -96,26 +96,33 @@ uint32_t rgbAt(const NibblerWin::IconPixels& p, int x, int y)
     return (uint32_t(px[0]) << 16) | (uint32_t(px[1]) << 8) | px[2];
 }
 
-// Where a point of the mark's unit box (x to the right, y up) lands on the
-// icon `size` across, by tools/make-icons.py's fit: the outline's bounding
-// box centred, its larger side, the width, reaching both edges.
-std::pair<int, int> markPixel(int size, double x, double y)
+// The runs of opaque pixels along row `y` of the icon (columns when
+// `column`), each as its first and last pixel.
+std::vector<std::pair<int, int>> opaqueRuns(const NibblerWin::IconPixels& p, int at, bool column)
 {
-    constexpr double left = -1.015841, right = 1.004279, bottom = -0.8, top = 0.895;
-    const double scale = size / std::max(right - left, top - bottom);
-    return { int(size / 2.0 + (x - (left + right) / 2) * scale),
-             int(size / 2.0 - (y - (bottom + top) / 2) * scale) };
+    std::vector<std::pair<int, int>> runs;
+    for (int i = 0; i < p.width; ++i) {
+        const int alpha = column ? alphaAt(p, at, i) : alphaAt(p, i, at);
+        if (alpha != 255)
+            continue;
+        if (!runs.empty() && runs.back().second == i - 1)
+            runs.back().second = i;
+        else
+            runs.push_back({ i, i });
+    }
+    return runs;
 }
 
-// The least alpha at a pixel and the four beside it: a groove cut through
-// there, even a thin one at 16 px, leaves one of them well under opaque.
-int leastAlphaAround(const NibblerWin::IconPixels& p, std::pair<int, int> at)
+// How many pixels along row `y` (or the column) are neither clear nor
+// opaque: none where the line crosses only the cells' straight sides.
+int partialPixels(const NibblerWin::IconPixels& p, int at, bool column)
 {
-    int least = 255;
-    for (const auto& [dx, dy] : { std::pair { 0, 0 }, std::pair { 1, 0 }, std::pair { -1, 0 },
-                                  std::pair { 0, 1 }, std::pair { 0, -1 } })
-        least = std::min(least, alphaAt(p, at.first + dx, at.second + dy));
-    return least;
+    int partial = 0;
+    for (int i = 0; i < p.width; ++i) {
+        const int alpha = column ? alphaAt(p, at, i) : alphaAt(p, i, at);
+        partial += alpha != 0 && alpha != 255;
+    }
+    return partial;
 }
 
 // The colour the texture `id` was first drawn in in `list`, as ImGui packs
@@ -181,8 +188,8 @@ NIBBLER_TEST_CASE(windows_icoHoldsEverySize)
 
 // The title bar's icon: the executable's own, the .ico's image for each
 // size rather than the large one scaled -- here at 100 % and 150 % --
-// clear at the corners and the mark opaque left of the centre, where the
-// mouth is not.
+// clear at the corners and the mark opaque in the middle of its top-left
+// cell.
 NIBBLER_TEST_CASE(windows_titleBarIconFromTheExecutable)
 {
     NIBBLER_VERIFY(NibblerWin::applicationIcon(0).rgba.empty());
@@ -193,73 +200,79 @@ NIBBLER_TEST_CASE(windows_titleBarIconFromTheExecutable)
         NIBBLER_COMPARE(icon.height, size);
         NIBBLER_COMPARE(icon.rgba.size(), static_cast<size_t>(size) * size * 4);
         NIBBLER_COMPARE(alphaAt(icon, 0, 0), 0);
-        NIBBLER_COMPARE(alphaAt(icon, size / 4, size / 2), 255);
+        NIBBLER_COMPARE(alphaAt(icon, size * 28 / 100, size * 28 / 100), 255);
     }
 }
 
 // The mark: one colour, white, as the taskbar's glyphs are on Windows 11's
-// dark taskbar; a brain that nearly fills the canvas, side to side, and
-// sits in its middle top to bottom; its mouth open to the right edge; and
-// its grooves fewer the smaller it is -- six from 48 px up, the lateral,
-// central and temporal ones from 24 to 40 px, the lateral one alone at
-// 20 px and below -- each cut where it is drawn and solid where it is not.
-NIBBLER_TEST_CASE(windows_theMarkIsAWhiteBrainWithAMouth)
+// dark taskbar; the nibble grid -- two rows of two square cells, three
+// solid and the bottom-right one a ring -- centred on the canvas and
+// filling most of it. Each size is drawn on its own with the grid on whole
+// pixels: a line through the middle of a row of cells crosses only clear
+// and opaque pixels, and the ring's hole stays open down to 16 px.
+NIBBLER_TEST_CASE(windows_theMarkIsAWhiteNibbleGrid)
 {
-    struct Groove {
-        const char* name;
-        double x, y;     // the curve's midpoint, in the mark's unit box
-        int fromSize;    // the least size that carries it
-    };
-    const Groove grooves[] = {
-        { "lateral", -0.2125, 0.09, 0 },
-        { "central", -0.08, 0.5875, 24 },
-        { "temporal", 0.0775, -0.35375, 24 },
-        { "frontal", 0.415, 0.5475, 48 },
-    };
-
-    for (int size : { 16, 20, 24, 32, 40, 48, 64, 256 }) {
+    for (int size : { 16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256 }) {
         NIBBLER_DATA_ROW(std::to_string(size) + " px");
         const NibblerWin::IconPixels icon = NibblerWin::applicationIcon(size);
         NIBBLER_COMPARE(icon.width, size);
 
         int coloured = 0;
-        int top = size, bottom = -1, left = size;
-        for (int y = 0; y < size; ++y) {
-            for (int x = 0; x < size; ++x) {
-                const int alpha = alphaAt(icon, x, y);
-                if (alpha > 0 && rgbAt(icon, x, y) != 0xffffffu)
-                    ++coloured;
-                if (alpha >= 128) {
-                    top = std::min(top, y);
-                    bottom = std::max(bottom, y);
-                    left = std::min(left, x);
-                }
-            }
-        }
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x)
+                coloured += alphaAt(icon, x, y) > 0 && rgbAt(icon, x, y) != 0xffffffu;
         NIBBLER_COMPARE(coloured, 0);
 
-        // Filling the canvas's width, edge to edge (the anti-aliased edge
-        // may leave the first column under half opaque); as much clear
-        // above as below, give or take a pixel.
-        const int margin = std::max(1, size / 32) + 1;
-        NIBBLER_VERIFY(left <= 1);
-        NIBBLER_VERIFY(std::abs(top - (size - 1 - bottom)) <= 1);
-        NIBBLER_VERIFY(bottom - top + 1 >= size * 3 / 4);
+        // The top row of cells, across and down through the middle of the
+        // top-left one: two solid cells each way, at the same places, as
+        // much clear before the first as after the second.
+        const int firstMiddle = size * 28 / 100;
+        const auto across = opaqueRuns(icon, firstMiddle, false);
+        const auto down = opaqueRuns(icon, firstMiddle, true);
+        NIBBLER_COMPARE(int(across.size()), 2);
+        NIBBLER_VERIFY(across == down);
+        NIBBLER_COMPARE(partialPixels(icon, firstMiddle, false), 0);
+        NIBBLER_COMPARE(partialPixels(icon, firstMiddle, true), 0);
+        const auto [left, leftEnd] = across[0];
+        const auto [right, rightEnd] = across[1];
+        const int cell = leftEnd - left + 1;
+        NIBBLER_COMPARE(rightEnd - right + 1, cell);
+        NIBBLER_COMPARE(left, size - 1 - rightEnd);
+        NIBBLER_VERIFY(right - leftEnd - 1 >= 2);          // the gap
+        NIBBLER_VERIFY(left >= 1);                         // a margin
+        NIBBLER_VERIFY(rightEnd - left + 1 >= size * 3 / 4);
 
-        // The mouth: clear at the right edge, level with its apex, and
-        // opaque opposite it.
-        const int mouthRow = markPixel(size, 0.16, -0.03).second;
-        NIBBLER_COMPARE(alphaAt(icon, size - 1 - margin, mouthRow), 0);
-        NIBBLER_COMPARE(alphaAt(icon, margin + 1, mouthRow), 255);
+        // The gap between the cells clear right across and down.
+        const int middle = size / 2;
+        NIBBLER_VERIFY(opaqueRuns(icon, middle, false).empty());
+        NIBBLER_VERIFY(opaqueRuns(icon, middle, true).empty());
+        NIBBLER_COMPARE(alphaAt(icon, middle, middle), 0);
 
-        for (const Groove& groove : grooves) {
-            NIBBLER_DATA_ROW(std::to_string(size) + " px, the " + groove.name + " groove");
-            const int least = leastAlphaAround(icon, markPixel(size, groove.x, groove.y));
-            if (size >= groove.fromSize)
-                NIBBLER_VERIFY(least <= 160);
-            else
-                NIBBLER_COMPARE(least, 255);
+        // The bottom row, through the middle of its cells: the solid cell
+        // where the top-left one is, then the ring as wide as a cell, its
+        // two sides as thick as each other round a hole of 2 px or more;
+        // the same down through the right-hand column.
+        const int lastMiddle = size - 1 - firstMiddle;
+        for (const bool column : { false, true }) {
+            NIBBLER_DATA_ROW(std::to_string(size) + (column ? " px, the right column" : " px, the bottom row"));
+            const auto runs = opaqueRuns(icon, lastMiddle, column);
+            NIBBLER_COMPARE(partialPixels(icon, lastMiddle, column), 0);
+            NIBBLER_COMPARE(int(runs.size()), 3);
+            NIBBLER_VERIFY(runs[0] == across[0]);
+            NIBBLER_COMPARE(runs[1].first, right);
+            NIBBLER_COMPARE(runs[2].second, rightEnd);
+            const int ring = runs[1].second - runs[1].first + 1;
+            NIBBLER_VERIFY(ring >= 1);
+            NIBBLER_COMPARE(runs[2].second - runs[2].first + 1, ring);
+            NIBBLER_VERIFY(cell - 2 * ring >= 2);
         }
+        // The hole clear at its middle; the solid cells opaque at theirs.
+        NIBBLER_COMPARE(alphaAt(icon, lastMiddle, lastMiddle), 0);
+        NIBBLER_COMPARE(alphaAt(icon, firstMiddle, firstMiddle), 255);
+        NIBBLER_COMPARE(alphaAt(icon, lastMiddle, firstMiddle), 255);
+        NIBBLER_COMPARE(alphaAt(icon, firstMiddle, lastMiddle), 255);
+        NIBBLER_COMPARE(alphaAt(icon, 0, 0), 0);
+        NIBBLER_COMPARE(alphaAt(icon, size - 1, size - 1), 0);
     }
 }
 

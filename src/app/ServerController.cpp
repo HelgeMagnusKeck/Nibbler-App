@@ -37,6 +37,17 @@ std::string programKey(const ServerLayout& layout, const InstalledServer& server
 
 } // namespace
 
+const ModelInstaller::Status& ServerController::Installation::modelsFor(const std::string& id) const
+{
+    if (manifest && manifest->checkpoints) {
+        const std::vector<ModelCheckpoint>& choices = manifest->checkpoints->choices;
+        for (size_t i = 0; i < choices.size() && i < checkpointModels.size(); ++i)
+            if (choices[i].id == id)
+                return checkpointModels[i];
+    }
+    return models;
+}
+
 ServerController::ServerController(ServerAppSettings* settings)
     : m_settings(settings)
 {
@@ -99,8 +110,26 @@ void ServerController::reinspect()
         std::string error;
         found.manifest = ModelManifest::load(where.manifestFile(), &error);
         found.manifestError = error;
-        if (found.manifest)
-            found.models = ModelInstaller::inspect(where, *found.manifest);
+        if (found.manifest) {
+            const ModelManifest& manifest = *found.manifest;
+            found.checkpoint = ModelInstaller::preferredCheckpoint(where, manifest);
+            found.models = ModelInstaller::inspect(where, manifest.withCheckpoint(found.checkpoint));
+            if (manifest.checkpoints) {
+                for (const ModelCheckpoint& choice : manifest.checkpoints->choices)
+                    found.checkpointModels.push_back(
+                        choice.id == found.checkpoint
+                            ? found.models
+                            : ModelInstaller::inspect(where, manifest.withCheckpoint(choice.id)));
+                // Either checkpoint, all there and checked, is a model in
+                // place.
+                for (size_t i = 0; i < found.checkpointModels.size() && !found.models.complete(); ++i) {
+                    if (found.checkpointModels[i].complete()) {
+                        found.checkpoint = manifest.checkpoints->choices[i].id;
+                        found.models = found.checkpointModels[i];
+                    }
+                }
+            }
+        }
     }
     found.settings = ServerInstallation::readSettings(where);
     m_installation = std::move(found);
@@ -214,7 +243,7 @@ void ServerController::configureProcess()
 {
     m_process.setLayout(layout());
     m_process.setSettings(m_installation.settings);
-    m_process.setExpectedLoadBytes(m_installation.manifest ? m_installation.manifest->totalBytes() : 0);
+    m_process.setExpectedLoadBytes(m_installation.manifest ? m_installation.models.bytesTotal : 0);
     if (m_settings)
         m_process.setPreviousLoadSeconds(m_settings->loadMilliseconds() / 1000.0);
     m_monitor.setEndpoint(m_installation.settings.port, m_installation.settings.apiKey);
@@ -318,12 +347,13 @@ void ServerController::cancelServerInstall()
 // The model
 // ---------------------------------------------------------------------
 
-void ServerController::scanModelSource(const std::string& folder)
+void ServerController::scanModelSource(const std::string& folder, const std::string& checkpoint)
 {
     if (!m_installation.manifest)
         return;
     m_scanRunning = true;
-    const ModelManifest manifest = *m_installation.manifest;
+    const ModelManifest manifest = m_installation.manifest->withCheckpoint(
+        checkpoint.empty() ? m_installation.checkpoint : checkpoint);
     const ServerLayout where = layout();
     m_scanTask.start([this, folder, manifest, where](const std::atomic<bool>& cancelled) {
         ModelInstaller::SourceScan scan = ModelInstaller::scanSource(
@@ -337,13 +367,19 @@ void ServerController::scanModelSource(const std::string& folder)
     });
 }
 
-bool ServerController::installModels(const std::string& sourceFolder)
+bool ServerController::installModels(const std::string& sourceFolder, const std::string& checkpoint)
 {
     if (!m_installation.manifest || busy() || serverActive())
         return false;
+    const ModelManifest& manifest = *m_installation.manifest;
+    const std::string chosen = checkpoint.empty() ? m_installation.checkpoint : checkpoint;
+    if (manifest.checkpoints ? !manifest.checkpoints->find(chosen) : !chosen.empty())
+        return false;
+    if (!chosen.empty())
+        logInfo(lcServer) << "model files: the checkpoint" << chosen;
     ModelInstallOptions options;
     options.layout = layout();
-    options.manifest = *m_installation.manifest;
+    options.manifest = manifest.withCheckpoint(chosen);
     options.sourceFolder = sourceFolder;
     m_modelInstaller = std::make_unique<ModelInstaller>(std::move(options));
     m_modelInstaller->progress.connect(this, [this](const ModelInstallProgress& progress) {

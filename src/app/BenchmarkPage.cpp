@@ -88,7 +88,7 @@ const char* seriesName(BenchmarkGroup group)
 {
     switch (group) {
     case BenchmarkGroup::Writing: return "Writing, tok/s";
-    case BenchmarkGroup::Reading: return "Reading, tok/s";
+    case BenchmarkGroup::Reading: return "Prefill, tok/s";
     case BenchmarkGroup::AtOnce: return "All requests together, tok/s";
     }
     return "";
@@ -98,7 +98,7 @@ const char* groupTitle(BenchmarkGroup group)
 {
     switch (group) {
     case BenchmarkGroup::Writing: return "Writing code";
-    case BenchmarkGroup::Reading: return "Reading a long prompt";
+    case BenchmarkGroup::Reading: return "Prefill: reading a long prompt";
     case BenchmarkGroup::AtOnce: return "Several requests at once";
     }
     return "";
@@ -172,8 +172,8 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
     page->addWidget(PageKit::label(m_page,
                                    "Coding requests as an agent sends them, run against the server on this "
                                    "PC one after the other: new code, whole files rewritten, edits, tests "
-                                   "and thinking first, in C++, C# and JavaScript; prompts of 4K to 128K tokens read; "
-                                   "and up to 8 requests at the same moment.",
+                                   "and thinking first, in C++, C# and JavaScript; prompts of 4K tokens up to the context length set read; "
+                                   "and up to as many requests at the same moment as the server takes at once.",
                                    TextStyle::Body, TextRole::Secondary, true));
 
     m_info = new InfoBar(m_page);
@@ -211,8 +211,15 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
         // on the rest of it closes the card down to it.
         ExpanderHeader* head = card.expander(Margins { CardBuilder::kSide, 10, 8, 10 });
         head->setMinimumSize(0, kHeaderHeight);
+        g.head = head;
         head->layout()->setSpacing(28);
-        head->layout()->addWidget(PageKit::label(head, groupTitle(group), TextStyle::Subtitle), 0, AlignVCenter);
+        // The group's name on its check box, which picks or clears all its
+        // tests; a click on it is the box's, not the header's.
+        g.all = new CheckBox(groupTitle(group), head);
+        g.all->setFont(Typography::subtitle());
+        g.all->setChecked(true);
+        head->layout()->addWidget(g.all, 0, AlignVCenter);
+        head->addControl(g.all);
         // A figure: the value large, and what it is on one line after it,
         // on the value's baseline. Centred in the same line height, Body's
         // text sits 2 px above Subtitle's; at the bottom of a line 2 px
@@ -289,8 +296,23 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
             row.detail->setAlignment(AlignRight | AlignVCenter);
             results->layout()->addWidget(row.detail);
             part->layout()->addWidget(results, 0, AlignVCenter);
-            row.check->toggled.connect(this, [this](bool) { refresh(); });
+            row.check->toggled.connect(this, [this](bool) {
+                if (!m_syncing)
+                    refresh();
+            });
         }
+        const int gi = groupIndex(group);
+        g.all->toggled.connect(this, [this, gi](bool on) {
+            if (m_syncing)
+                return;
+            m_syncing = true;
+            const std::vector<BenchmarkTest>& all = benchmarkTests();
+            for (size_t i = 0; i < all.size(); ++i)
+                if (groupIndex(all[i].group) == gi)
+                    m_rows[i].check->setChecked(on);
+            m_syncing = false;
+            refresh();
+        });
         page->addWidget(card.finish());
     }
     page->addWidget(PageKit::stretch(m_page), 1);
@@ -312,13 +334,20 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
     m_info->actionClicked.connect(this, [this] { m_controller->start(); });
     m_controller->statusChanged.connect(this, [this](const ServerStatus&) { refresh(); });
     m_controller->installationChanged.connect(this, [this] { refresh(); });
+    m_probeTimer.setInterval(3000);
+    m_probeTimer.timeout.connect(this, [this] { probe(); });
+    m_probeTimer.start();
 
     updateSummary();
+    probe();
     refresh();
 }
 
 BenchmarkPage::~BenchmarkPage()
 {
+    m_probeTimer.stop();
+    if (m_probe.joinable())
+        m_probe.join();
     m_timer.stop();
     // BenchmarkRun's own end breaks off the request under way and waits.
     m_run.reset();
@@ -329,9 +358,9 @@ void BenchmarkPage::start(int group)
     const std::vector<BenchmarkTest>& tests = benchmarkTests();
     m_tests.clear();
     for (size_t i = 0; i < tests.size(); ++i)
-        if (m_rows[i].check->isChecked() && groupIndex(tests[i].group) == group)
+        if (m_rows[i].check->isChecked() && offered(i) && groupIndex(tests[i].group) == group)
             m_tests.push_back(static_cast<int>(i));
-    if (m_tests.empty() || m_controller->status().state != ServerState::Running)
+    if (m_tests.empty() || !serverReady())
         return;
 
     // A run of its own: the groups it runs start their charts again; what
@@ -478,6 +507,12 @@ void BenchmarkPage::markStart(int index, double at)
     g.chart->addMarker(at - g.start, t.name);
 }
 
+bool BenchmarkPage::offered(size_t index) const
+{
+    const ServerSettings& s = m_controller->installation().settings;
+    return benchmarkShown(benchmarkTests()[index], s.slots, s.ctx);
+}
+
 bool BenchmarkPage::inRun(int group) const
 {
     const std::vector<BenchmarkTest>& tests = benchmarkTests();
@@ -532,8 +567,11 @@ void BenchmarkPage::finish()
     m_run.reset();
     m_liveIndex = -1;
     showProgress(-1);
-    for (size_t g = 0; g < m_groups.size(); ++g)
+    for (size_t g = 0; g < m_groups.size(); ++g) {
         showCurrent(static_cast<int>(g), -1.0);
+        // The run is over: each chart's line reaches its right edge.
+        m_groups[g].chart->setFitToPoints(true);
+    }
     updateSummary();
     // Tests the run never came to.
     for (const int index : m_tests) {
@@ -606,8 +644,17 @@ void BenchmarkPage::showLive()
         detail = joined({ l.outputTokens > 0 ? tokens(l.outputTokens) : "", seconds });
         break;
     case BenchmarkGroup::Reading:
-        if (l.readPerSecond > 0)
+        if (l.readPerSecond > 0) {
             figure = tokS(l.readPerSecond, 0);
+        } else if (l.silentRead) {
+            // Another engine tells nothing while it reads (TensorFold sends
+            // only keepalives, even asked for progress): what it does and
+            // for how long, in whole seconds -- a change a second, as
+            // Nibbler's steps are.
+            figure = "Reading";
+            detail = benchmarkFigure(l.seconds, 0) + " s, its speed when it answers";
+            break;
+        }
         // No seconds ticking here: the reading figures change at the
         // server's steps only, and each change of the page is frames on
         // the GPU that reads the prompt.
@@ -663,23 +710,70 @@ void BenchmarkPage::updateSummary()
     }
 }
 
+bool BenchmarkPage::serverReady() const
+{
+    return m_controller->status().state == ServerState::Running || m_otherServer;
+}
+
+void BenchmarkPage::probe()
+{
+    // The application's own server needs no probe; a run keeps what was
+    // found when it began.
+    if (m_controller->status().state == ServerState::Running) {
+        m_otherServer = false;
+    } else if (!m_run && !m_probing) {
+        if (m_probe.joinable())
+            m_probe.join();
+        m_probing = true;
+        m_probe = std::thread([this, port = m_controller->servingPort(), key = m_controller->servingApiKey()] {
+            m_otherServer = benchmarkServerAnswers(port, key);
+            m_probing = false;
+        });
+    }
+    // What the last probe found, shown at the next tick.
+    if (m_otherServer != m_otherShown) {
+        m_otherShown = m_otherServer;
+        refresh();
+    }
+}
+
 void BenchmarkPage::refresh()
 {
     const ServerStatus& status = m_controller->status();
-    const bool running = status.state == ServerState::Running;
+    const bool own = status.state == ServerState::Running;
+    const bool running = own || m_otherServer;
     const bool active = m_run != nullptr;
 
     for (Row& row : m_rows)
         row.check->setEnabled(!active);
+    for (Group& g : m_groups)
+        g.all->setEnabled(!active);
+
+    // The tests at once go up to the requests at once set (the server's
+    // default, 8, at the least): more would only wait for a slot. Not
+    // during a run, which keeps the rows it has.
+    const std::vector<BenchmarkTest>& tests = benchmarkTests();
+    if (!active)
+        for (size_t i = 0; i < tests.size(); ++i)
+            m_groups[static_cast<size_t>(groupIndex(tests[i].group))].head->setPartShown(m_rows[i].part,
+                                                                                         offered(i));
 
     // A group's button: Stop while the run has its tests, else Start where
     // it has a test picked; nothing while another group's run is under way.
-    const std::vector<BenchmarkTest>& tests = benchmarkTests();
     for (size_t g = 0; g < m_groups.size(); ++g) {
         bool groupPicked = false;
         for (size_t i = 0; i < tests.size(); ++i)
-            if (groupIndex(tests[i].group) == static_cast<int>(g) && m_rows[i].check->isChecked())
+            if (groupIndex(tests[i].group) == static_cast<int>(g) && m_rows[i].check->isChecked()
+                && offered(i))
                 groupPicked = true;
+        // The group's box: checked while every test it offers is.
+        bool allPicked = true;
+        for (size_t i = 0; i < tests.size(); ++i)
+            if (groupIndex(tests[i].group) == static_cast<int>(g) && offered(i) && !m_rows[i].check->isChecked())
+                allPicked = false;
+        m_syncing = true;
+        m_groups[g].all->setChecked(allPicked);
+        m_syncing = false;
         const bool stops = active && inRun(static_cast<int>(g));
         PushButton* button = m_groups[g].button;
         button->setText(stops ? (m_stopping ? "Stopping" : "Stop") : "Start");
@@ -725,6 +819,14 @@ void BenchmarkPage::refresh()
         m_info->setMessage(starting ? "The benchmark can run once it is loaded."
                                     : "The benchmark runs against the server on this PC: load the model first.");
         m_info->setAction(!starting && m_controller->canStart() ? "Load the model" : "");
+        m_info->show();
+    } else if (!active && !own) {
+        // Another engine on the port, one the application did not start.
+        m_info->setSeverity(InfoBar::Severity::Informational);
+        m_info->setTitle("Another server answers on port " + std::to_string(m_controller->servingPort()));
+        m_info->setMessage("The benchmark measures it as it is. Without Nibbler's timings its tokens are counted "
+                           "from what it streams.");
+        m_info->setAction("");
         m_info->show();
     } else {
         m_info->hide();

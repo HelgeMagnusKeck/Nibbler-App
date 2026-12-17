@@ -146,7 +146,7 @@ NIBBLER_TEST_CASE(everyColourResolves)
                &t.controlFillHover, &t.controlFillPressed, &t.controlFillDisabled,
                &t.controlStroke, &t.controlStrokeBottom, &t.controlStrongStroke,
                &t.controlStrongStrokeDisabled, &t.controlAltFill, &t.controlAltFillHover,
-               &t.controlAltFillPressed, &t.subtleFillHover, &t.subtleFillPressed,
+               &t.controlAltFillPressed, &t.controlSolidFill, &t.subtleFillHover, &t.subtleFillPressed,
                &t.controlFillInputActive, &t.textSelectionBackground, &t.cardBackground, &t.cardStroke, &t.layerBackground, &t.dividerStroke,
                &t.flyoutBackground, &t.flyoutStroke, &t.flyoutFooterBackground,
                &t.chartWriting, &t.chartReading, &t.successColor, &t.cautionColor,

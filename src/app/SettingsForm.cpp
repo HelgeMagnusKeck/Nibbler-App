@@ -170,6 +170,17 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.alias = s.alias;
     form.buildInfo = s.buildInfo;
     form.lateSystemAsUser = s.lateSystemAsUser;
+    form.largePromptChunks = s.promptChunk == L::kPromptChunkLarge;
+    form.kv8 = s.kv8;
+    form.promptR16 = s.promptR16;
+    form.promptGdnc = s.promptGdnc;
+    form.promptK4x2 = s.promptK4x2;
+    form.promptA16 = s.promptA16;
+    form.shortPromptsK8 = s.promptK8Min == 0;
+    form.copyWide = s.copyWide;
+    form.snapStride = s.snapStride;
+    form.hostCacheGib = s.hostCacheGib > 0 ? ServerCommand::numberText(s.hostCacheGib) : std::string();
+    form.qsaKey16 = s.qsaKey16;
     return form;
 }
 
@@ -201,6 +212,21 @@ bool SettingsForm::isDefault(SettingsField field) const
     case SettingsField::Alias: return trimmed(alias).empty();
     case SettingsField::BuildInfo: return trimmed(buildInfo).empty();
     case SettingsField::LateSystemAsUser: return lateSystemAsUser == d.lateSystemAsUser;
+    case SettingsField::PromptChunk: return largePromptChunks == d.largePromptChunks;
+    case SettingsField::Kv8: return kv8 == d.kv8;
+    case SettingsField::PromptR16: return promptR16 == d.promptR16;
+    case SettingsField::PromptGdnc: return promptGdnc == d.promptGdnc;
+    case SettingsField::PromptK4x2: return promptK4x2 == d.promptK4x2;
+    case SettingsField::PromptA16: return promptA16 == d.promptA16;
+    case SettingsField::PromptK8Min: return shortPromptsK8 == d.shortPromptsK8;
+    case SettingsField::CopyWide: return copyWide == d.copyWide;
+    case SettingsField::SnapStride: return snapStride == d.snapStride;
+    case SettingsField::HostCacheGib: {
+        // 0 typed is off as much as nothing typed.
+        const std::optional<double> gib = decimalNumber(hostCacheGib);
+        return trimmed(hostCacheGib).empty() || (gib && *gib == 0);
+    }
+    case SettingsField::QsaKey16: return qsaKey16 == d.qsaKey16;
     }
     return true;
 }
@@ -231,6 +257,17 @@ void SettingsForm::resetField(SettingsField field)
     case SettingsField::Alias: alias.clear(); break;
     case SettingsField::BuildInfo: buildInfo.clear(); break;
     case SettingsField::LateSystemAsUser: lateSystemAsUser = d.lateSystemAsUser; break;
+    case SettingsField::PromptChunk: largePromptChunks = d.largePromptChunks; break;
+    case SettingsField::Kv8: kv8 = d.kv8; break;
+    case SettingsField::PromptR16: promptR16 = d.promptR16; break;
+    case SettingsField::PromptGdnc: promptGdnc = d.promptGdnc; break;
+    case SettingsField::PromptK4x2: promptK4x2 = d.promptK4x2; break;
+    case SettingsField::PromptA16: promptA16 = d.promptA16; break;
+    case SettingsField::PromptK8Min: shortPromptsK8 = d.shortPromptsK8; break;
+    case SettingsField::CopyWide: copyWide = d.copyWide; break;
+    case SettingsField::SnapStride: snapStride = d.snapStride; break;
+    case SettingsField::HostCacheGib: hostCacheGib.clear(); break;
+    case SettingsField::QsaKey16: qsaKey16 = d.qsaKey16; break;
     }
 }
 
@@ -277,6 +314,14 @@ std::string SettingsForm::problem(SettingsField field,
         const std::optional<double> gib = decimalNumber(kvGib);
         if (!gib || *gib < L::kKvGibMin || *gib > L::kKvGibMax)
             return "Enter a number of GiB from 0.5 to 64, or leave it empty.";
+        return {};
+    }
+    case SettingsField::HostCacheGib: {
+        if (trimmed(hostCacheGib).empty())
+            return {};
+        const std::optional<double> gib = decimalNumber(hostCacheGib);
+        if (!gib || *gib < 0 || *gib > L::kHostCacheGibMax)
+            return "Enter a number of GiB from 0 to 32, or leave it empty.";
         return {};
     }
     case SettingsField::W4File: {
@@ -329,6 +374,16 @@ std::string SettingsForm::problem(SettingsField field,
     case SettingsField::Images:
     case SettingsField::ImageFetch:
     case SettingsField::LateSystemAsUser:
+    case SettingsField::PromptChunk:
+    case SettingsField::Kv8:
+    case SettingsField::PromptR16:
+    case SettingsField::PromptGdnc:
+    case SettingsField::PromptK4x2:
+    case SettingsField::PromptA16:
+    case SettingsField::PromptK8Min:
+    case SettingsField::CopyWide:
+    case SettingsField::SnapStride:
+    case SettingsField::QsaKey16:
         return {};
     }
     return {};
@@ -393,6 +448,18 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     if (ok(SettingsField::BuildInfo))
         s.buildInfo = trimmed(buildInfo);
     s.lateSystemAsUser = lateSystemAsUser;
+    s.promptChunk = largePromptChunks ? L::kPromptChunkLarge : 0;
+    s.kv8 = kv8;
+    s.promptR16 = promptR16;
+    s.promptGdnc = promptGdnc;
+    s.promptK4x2 = promptK4x2;
+    s.promptA16 = promptA16;
+    s.promptK8Min = shortPromptsK8 ? std::optional<int>(0) : std::nullopt;
+    s.copyWide = copyWide;
+    s.snapStride = snapStride;
+    if (ok(SettingsField::HostCacheGib))
+        s.hostCacheGib = trimmed(hostCacheGib).empty() ? 0.0 : *decimalNumber(hostCacheGib);
+    s.qsaKey16 = qsaKey16;
     return s;
 }
 
@@ -410,6 +477,17 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::Alias: return "--alias";
     case SettingsField::BuildInfo: return "--build-info";
     case SettingsField::LateSystemAsUser: return "--late-system-as-user";
+    case SettingsField::PromptChunk: return "--prompt-chunk";
+    case SettingsField::Kv8: return "--kv8";
+    case SettingsField::PromptR16: return "--prompt-r16";
+    case SettingsField::PromptGdnc: return "--prompt-gdnc";
+    case SettingsField::PromptK4x2: return "--prompt-k4x2";
+    case SettingsField::PromptA16: return "--prompt-a16";
+    case SettingsField::PromptK8Min: return "--prompt-k8-min";
+    case SettingsField::CopyWide: return "--copy-wide";
+    case SettingsField::SnapStride: return "--snap-stride";
+    case SettingsField::HostCacheGib: return "--host-cache-gib";
+    case SettingsField::QsaKey16: return "--qsa-key16";
     default: return "";
     }
 }
@@ -420,10 +498,13 @@ const std::vector<SettingsField>& SettingsForm::allFields()
         SettingsField::Port,           SettingsField::Lan,          SettingsField::ApiKey,
         SettingsField::AllowedHosts,   SettingsField::TrustedOrigins, SettingsField::Ctx,
         SettingsField::Slots,          SettingsField::KvGib,        SettingsField::W4File,
-        SettingsField::PromptK8,       SettingsField::Images,       SettingsField::ImageFetch,
-        SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib, SettingsField::ThinkingLoop,
-        SettingsField::AnswerRoom,     SettingsField::Alias,        SettingsField::BuildInfo,
-        SettingsField::LateSystemAsUser,
+        SettingsField::PromptK8,       SettingsField::PromptChunk,  SettingsField::Kv8,
+        SettingsField::PromptR16,      SettingsField::PromptGdnc,   SettingsField::PromptK4x2,
+        SettingsField::PromptA16,      SettingsField::PromptK8Min,  SettingsField::CopyWide,
+        SettingsField::SnapStride,     SettingsField::HostCacheGib, SettingsField::QsaKey16,
+        SettingsField::Images,         SettingsField::ImageFetch,   SettingsField::ImageMaxPixels,
+        SettingsField::ImageCacheMib,  SettingsField::ThinkingLoop, SettingsField::AnswerRoom,
+        SettingsField::Alias,          SettingsField::BuildInfo,    SettingsField::LateSystemAsUser,
     };
     return fields;
 }

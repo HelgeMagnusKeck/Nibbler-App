@@ -99,12 +99,13 @@ void readText(const Json& object, const char* key, std::string* target,
     *target = value.get<std::string>();
 }
 
-// kvGib as a person would write it: 4 rather than 4.0.
-OrderedJson kvGibValue(double kvGib)
+// A number of GiB (kvGib, hostCacheGib) as a person would write it: 4
+// rather than 4.0.
+OrderedJson gibValue(double gib)
 {
-    if (std::isfinite(kvGib) && kvGib == std::floor(kvGib) && std::abs(kvGib) < 1e15)
-        return OrderedJson(static_cast<long long>(kvGib));
-    return OrderedJson(kvGib);
+    if (std::isfinite(gib) && gib == std::floor(gib) && std::abs(gib) < 1e15)
+        return OrderedJson(static_cast<long long>(gib));
+    return OrderedJson(gib);
 }
 
 // ---- the server's other options ----
@@ -185,7 +186,11 @@ void readList(const Json& object, const char* key, std::vector<std::string>* tar
 constexpr const char* kOptionKeys[] = { "alias",           "images",       "imageFetch",
                                         "imageMaxPixels",  "imageCacheMib", "thinkingLoop",
                                         "answerRoom",      "lateSystemAsUser", "allowedHosts",
-                                        "trustedOrigins",  "buildInfo",    "promptK8" };
+                                        "trustedOrigins",  "buildInfo",    "promptK8",
+                                        "promptChunk",     "kv8",          "promptR16",
+                                        "promptGdnc",      "promptK4x2",   "promptA16",
+                                        "promptK8Min",     "copyWide",     "snapStride",
+                                        "hostCacheGib",    "qsaKey16" };
 
 bool isOptionKey(const std::string& key)
 {
@@ -231,6 +236,28 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
         return OrderedJson(s.buildInfo);
     if (key == "promptK8" && (s.promptK8 == "on" || s.promptK8 == "off"))
         return OrderedJson(s.promptK8);
+    if (key == "promptChunk" && s.promptChunk == ServerLimits::kPromptChunkLarge)
+        return OrderedJson(s.promptChunk);
+    if (key == "kv8" && s.kv8)
+        return OrderedJson(true);
+    if (key == "promptR16" && s.promptR16)
+        return OrderedJson(true);
+    if (key == "promptGdnc" && s.promptGdnc)
+        return OrderedJson(true);
+    if (key == "promptK4x2" && !s.promptK4x2)
+        return OrderedJson(false);
+    if (key == "promptA16" && s.promptA16)
+        return OrderedJson(true);
+    if (key == "promptK8Min" && s.promptK8Min == 0)
+        return OrderedJson(0);
+    if (key == "copyWide" && s.copyWide)
+        return OrderedJson(ServerLimits::kCopyWideRows);
+    if (key == "snapStride" && s.snapStride)
+        return OrderedJson(ServerLimits::kSnapStride);
+    if (key == "hostCacheGib" && s.hostCacheGib > 0)
+        return gibValue(s.hostCacheGib);
+    if (key == "qsaKey16" && s.qsaKey16)
+        return OrderedJson(true);
     return std::nullopt;
 }
 
@@ -316,6 +343,76 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
         else if (file["promptK8"].is_string())
             problems.push_back("promptK8 is not \"on\" or \"off\"");
     }
+    if (!isUnset(file, "promptChunk")) {
+        // 16384 is the one larger chunk the settings know; 0 is the
+        // server's own, as left out. Anything else -- another number, text
+        // -- is read as off, and said.
+        const std::optional<double> chunk = numberOf(file["promptChunk"]);
+        if (chunk && *chunk == L::kPromptChunkLarge)
+            settings.promptChunk = L::kPromptChunkLarge;
+        else if (!chunk || *chunk != 0)
+            problems.push_back(format("promptChunk is not %d or 0", L::kPromptChunkLarge));
+    }
+    // true or false; left out or null is the default (off for all but
+    // promptK4x2, on since servers 0.4.2). Anything else -- the words, a
+    // number -- is read as the default, and said.
+    const auto readSwitch = [&](const char* key, bool* target) {
+        const auto it = file.find(key);
+        if (it == file.end() || it->is_null())
+            return;
+        if (it->is_boolean())
+            *target = it->get<bool>();
+        else
+            problems.push_back(format("%s is not true or false", key));
+    };
+    readSwitch("kv8", &settings.kv8);
+    readSwitch("promptR16", &settings.promptR16);
+    readSwitch("promptGdnc", &settings.promptGdnc);
+    readSwitch("promptK4x2", &settings.promptK4x2);
+    readSwitch("promptA16", &settings.promptA16);
+    if (!isUnset(file, "promptK8Min")) {
+        // 0, every prompt, is the one value the settings know; left out is
+        // the server's own 4096. Anything else -- another number, text --
+        // is read as left out, and said.
+        const std::optional<double> least = numberOf(file["promptK8Min"]);
+        if (least && *least == 0)
+            settings.promptK8Min = 0;
+        else
+            problems.push_back("promptK8Min is not 0");
+    }
+    if (!isUnset(file, "copyWide")) {
+        // A number of rows: any above 0 is on (the settings write 128), 0
+        // is off, as left out. Anything else -- true or false, other text,
+        // below 0 -- is read as off, and said.
+        const std::optional<double> rows = numberOf(file["copyWide"]);
+        if (rows && *rows > 0)
+            settings.copyWide = true;
+        else if (!rows || *rows < 0)
+            problems.push_back("copyWide is not a number of rows or 0");
+    }
+    if (!isUnset(file, "snapStride")) {
+        // A number of tokens, as copyWide's rows: any above 0 is on (the
+        // settings write 8192), 0 is off, as left out. Anything else --
+        // true or false, other text, below 0 -- is read as off, and said.
+        const std::optional<double> tokens = numberOf(file["snapStride"]);
+        if (tokens && *tokens > 0)
+            settings.snapStride = true;
+        else if (!tokens || *tokens < 0)
+            problems.push_back("snapStride is not a number of tokens or 0");
+    }
+    if (!isUnset(file, "hostCacheGib")) {
+        // GiB of Windows RAM, as the start script's [double] takes them; 0
+        // is off, as left out. Anything else -- true or false, other text,
+        // below 0 -- is read as off, and said. More than the settings
+        // offer is kept as it is: the server takes it, and the settings
+        // page says so where it is edited.
+        const std::optional<double> gib = numberOf(file["hostCacheGib"]);
+        if (gib && *gib >= 0)
+            settings.hostCacheGib = *gib;
+        else
+            problems.push_back("hostCacheGib is not a number of GiB or 0");
+    }
+    readSwitch("qsaKey16", &settings.qsaKey16);
 
     if (warning && !problems.empty()) {
         std::string joined;
@@ -354,7 +451,7 @@ bool writeSettings(const ServerLayout& layout, const ServerSettings& settings, s
                         out[item.key()] = std::move(*value);
                     continue;
                 }
-                out[item.key()] = item.key() == "kvGib"    ? kvGibValue(settings.kvGib)
+                out[item.key()] = item.key() == "kvGib"    ? gibValue(settings.kvGib)
                                   : item.key() == "w4File" ? OrderedJson(settings.w4File)
                                                            : item.value();
             }
@@ -373,7 +470,7 @@ bool writeSettings(const ServerLayout& layout, const ServerSettings& settings, s
         }
     }
     if (!out.contains("kvGib") && settings.kvGib != 0)
-        out["kvGib"] = kvGibValue(settings.kvGib);
+        out["kvGib"] = gibValue(settings.kvGib);
     if (!out.contains("w4File") && !settings.w4File.empty())
         out["w4File"] = settings.w4File;
     for (const char* key : kOptionKeys) {

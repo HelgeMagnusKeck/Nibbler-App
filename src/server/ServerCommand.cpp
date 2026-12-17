@@ -19,7 +19,9 @@ bool isSpace(char c)
 }
 
 // The option a line of --help names: its first word, where that starts
-// with "--" and has a letter after it; empty otherwise.
+// with "--" and has a letter after it, and is made of letters, digits and
+// dashes; empty otherwise. A line that goes on from the one before can
+// start with an option in passing ("--prompt-k8-min) run ...").
 std::string flagOf(std::string_view line)
 {
     size_t at = 0;
@@ -37,6 +39,9 @@ std::string flagOf(std::string_view line)
     const char first = flag[2];
     if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')))
         return {};
+    for (const char c : flag)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'))
+            return {};
     return std::string(flag);
 }
 
@@ -129,6 +134,32 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         add("--trusted-origin", origin);
     if (!s.buildInfo.empty())
         add("--build-info", s.buildInfo);
+    if (s.promptChunk > 0)
+        add("--prompt-chunk", std::to_string(s.promptChunk));
+    if (s.kv8)
+        flag("--kv8");
+    if (s.promptR16)
+        flag("--prompt-r16");
+    if (s.promptGdnc)
+        flag("--prompt-gdnc");
+    // On is the default from 0.4.2; said anyway, so that 0.4.1 runs it too.
+    // Off where the server cannot be told: one up to 0.4.1 is off already.
+    if (s.promptK4x2)
+        flag("--prompt-k4x2");
+    else
+        flag("--no-prompt-k4x2");
+    if (s.promptA16)
+        flag("--prompt-a16");
+    if (s.promptK8Min)
+        add("--prompt-k8-min", std::to_string(*s.promptK8Min));
+    if (s.copyWide)
+        add("--copy-wide", std::to_string(ServerLimits::kCopyWideRows));
+    if (s.snapStride)
+        add("--snap-stride", std::to_string(ServerLimits::kSnapStride));
+    if (s.hostCacheGib > 0)
+        add("--host-cache-gib", ServerCommand::numberText(s.hostCacheGib));
+    if (s.qsaKey16)
+        flag("--qsa-key16");
     return out;
 }
 
@@ -246,17 +277,23 @@ std::vector<std::string> leftOut(const ServerSettings& settings, const ServerOpt
     ServerOptions everything;
     everything.known = true;
     for (const char* flag :
-         { "--alias", "--allowed-host", "--answer-room", "--api-key", "--build-info", "--ctx",
-           "--host", "--image-cache-mib", "--image-max-pixels", "--kv-gib",
-           "--late-system-as-user", "--models", "--no-image-fetch", "--no-vision", "--port",
-           "--slots",
-           "--thinking-loop", "--trusted-origin", "--w4-file" })
+         { "--alias", "--allowed-host", "--answer-room", "--api-key", "--build-info", "--copy-wide",
+           "--ctx", "--host", "--host-cache-gib", "--image-cache-mib", "--image-max-pixels",
+           "--kv-gib", "--kv8", "--late-system-as-user", "--models", "--no-image-fetch",
+           "--no-prompt-k4x2", "--no-vision", "--port", "--prompt-a16", "--prompt-chunk",
+           "--prompt-gdnc", "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16", "--qsa-key16", "--slots",
+           "--snap-stride", "--thinking-loop", "--trusted-origin", "--w4-file" })
         everything.flags.push_back(flag);
     std::sort(everything.flags.begin(), everything.flags.end());
 
     std::vector<std::string> out;
     for (const Argument& argument : build(ServerLayout(), settings, everything, true)) {
-        if (argument.option == "--models" || options.supports(argument.option))
+        // The two-term experts are on by default, so not said either way: a
+        // server without --no-prompt-k4x2 (up to 0.4.1) runs off anyway, and
+        // one without --prompt-k4x2 (before 0.4.1) has no such setting to
+        // miss -- else every start of one with the defaults would warn.
+        if (argument.option == "--models" || argument.option == "--prompt-k4x2"
+            || argument.option == "--no-prompt-k4x2" || options.supports(argument.option))
             continue;
         if (std::find(out.begin(), out.end(), argument.option) == out.end())
             out.push_back(argument.option);

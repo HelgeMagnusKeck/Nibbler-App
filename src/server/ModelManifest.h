@@ -36,6 +36,39 @@ struct ModelFile {
     std::string url(const std::string& base = "https://huggingface.co") const;
 };
 
+// One of the quantized checkpoints models.json offers for its checkpoint
+// folder: the same model's tensors, rounded another way, in files of
+// their own.
+struct ModelCheckpoint {
+    // What the installers call it ("nvidia"), and what the setup shows.
+    std::string id;
+    std::string name;
+    // Where it comes from on Hugging Face, and one sentence about it; for
+    // the user's eyes only (each file names its own source).
+    std::string repo;
+    std::string detail;
+    // Every file of the checkpoint, each in the checkpoint folder.
+    std::vector<ModelFile> files;
+
+    int64_t totalBytes() const;
+};
+
+// models.json's "checkpoints": the choice of checkpoint for one folder.
+// "files" names one of them (for installers that know no choice); an
+// installer that does replaces every file of `dir` in "files" with the
+// chosen checkpoint's files.
+struct ModelCheckpoints {
+    // The folder under models the choice is about.
+    std::string dir;
+    // The id of the choice taken when none is in place.
+    std::string defaultId;
+    // At least one, ids unique.
+    std::vector<ModelCheckpoint> choices;
+
+    // The choice with that id, or null.
+    const ModelCheckpoint* find(const std::string& id) const;
+};
+
 // models.json: the model files a version of the server needs. It ships
 // with the server's package and is copied to <root>\models.json; the
 // server's own installer and ModelInstaller both read it.
@@ -43,13 +76,29 @@ struct ModelManifest {
     // The format models.json declares; this code reads format 1.
     int format = 0;
     std::vector<ModelFile> files;
+    // The choice of checkpoint, where the manifest offers one: older
+    // server packages do not, and then "files" is all there is.
+    std::optional<ModelCheckpoints> checkpoints;
 
+    // The files to install with the checkpoint `id`: every file of "files"
+    // outside the checkpoint folder, then that checkpoint's files, as the
+    // server's installer puts them together. "files" itself where the
+    // manifest offers no choice, or `id` is empty or not one of them.
+    std::vector<ModelFile> filesFor(const std::string& id) const;
+    // This manifest with filesFor(id) as its files and no choice left: the
+    // one list ModelInstaller installs, inspects and looks for.
+    ModelManifest withCheckpoint(const std::string& id) const;
+
+    // The bytes of "files"; of filesFor(id).
     int64_t totalBytes() const;
+    int64_t totalBytes(const std::string& id) const;
 
     // Reads models.json's text. Anything malformed -- a field missing or of
     // the wrong type, a hash that is not 64 hex digits, a name that is not
     // one plain file name, the same file twice, a format newer than this
-    // code reads -- is refused as a whole, with `error` (where given)
+    // code reads, a "checkpoints" that is not as the files are (see
+    // ModelCheckpoints; its files each in its folder, none twice in one
+    // choice, the default one of the ids) -- is refused as a whole, with `error` (where given)
     // saying what was wrong: a manifest that is half understood would
     // install half a server.
     static std::optional<ModelManifest> parse(const std::string& json, std::string* error);

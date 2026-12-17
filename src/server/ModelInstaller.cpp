@@ -1153,6 +1153,12 @@ ModelInstallResult ModelInstaller::run(
         return stopCancelled();
     }
 
+    if (!failures.empty())
+        return stop(failureMessage(failures, fileCount));
+
+    // Only once every file is in place: after a switch of checkpoint the
+    // other one's shards go here, and a run that failed part way keeps
+    // them -- and the cache's word on them -- for a switch back.
     removeStaleFiles(options);
     std::vector<std::string> known;
     for (const ModelFile& file : files)
@@ -1162,9 +1168,6 @@ ModelInstallResult ModelInstaller::run(
     if (!cache.save(options.layout.verifiedCacheFile(), &error))
         logWarning(lcServer) << "model files: the cache of checked files could not be saved:"
                              << error;
-
-    if (!failures.empty())
-        return stop(failureMessage(failures, fileCount));
 
     result.ok = true;
     logInfo(lcServer) << "model files: done;" << result.kept << "kept," << result.linked
@@ -1201,12 +1204,40 @@ ModelInstaller::Status ModelInstaller::inspect(const ServerLayout& layout,
     return status;
 }
 
+std::string ModelInstaller::checkpointInPlace(const ServerLayout& layout,
+                                              const ModelManifest& manifest)
+{
+    if (!manifest.checkpoints)
+        return {};
+    for (const ModelCheckpoint& choice : manifest.checkpoints->choices) {
+        const bool all = std::all_of(choice.files.begin(), choice.files.end(),
+                                     [&](const ModelFile& file) {
+                                         return fileSize(layout.modelsDir() + "/" + file.dir + "/"
+                                                         + file.name)
+                                             == file.size;
+                                     });
+        if (all)
+            return choice.id;
+    }
+    return {};
+}
+
+std::string ModelInstaller::preferredCheckpoint(const ServerLayout& layout,
+                                                const ModelManifest& manifest)
+{
+    if (!manifest.checkpoints)
+        return {};
+    const std::string there = checkpointInPlace(layout, manifest);
+    return there.empty() ? manifest.checkpoints->defaultId : there;
+}
+
 ModelInstaller::SourceScan ModelInstaller::scanSource(const std::string& folder,
                                                       const ModelManifest& manifest,
                                                       const ServerLayout& layout,
                                                       const std::function<bool()>& cancelled)
 {
     SourceScan scan;
+    scan.files = static_cast<int>(manifest.files.size());
     SourceIndex index;
     if (isDirectory(folder))
         index = indexFolder(folder, manifest, layout.modelsDir(), volumeOf(layout.modelsDir()),

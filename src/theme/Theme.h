@@ -118,6 +118,9 @@ struct Theme {
     Color controlAltFill;
     Color controlAltFillHover;
     Color controlAltFillPressed;
+    // An opaque control fill, for what lies over another part of a control
+    // -- a slider's thumb over its track (ControlSolidFillColorDefault).
+    Color controlSolidFill;
     // A subtle control -- a button with no fill at rest -- under the
     // pointer and pressed (SubtleFillColorSecondary, -Tertiary).
     Color subtleFillHover;

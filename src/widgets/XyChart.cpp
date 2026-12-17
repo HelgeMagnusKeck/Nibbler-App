@@ -133,7 +133,27 @@ void XyChart::clearPoints()
     for (Series& s : m_series)
         s.points.clear();
     m_markers.clear();
+    m_fitToPoints = false;
     update();
+}
+
+void XyChart::setFitToPoints(bool fit)
+{
+    m_fitToPoints = fit;
+    update();
+}
+
+double XyChart::xSpan() const
+{
+    double lastX = 0.0;
+    for (const Series& s : m_series)
+        for (const Point& p : s.points)
+            lastX = std::max(lastX, p.x);
+    // A finished run ends at the right edge; a short one still spans a
+    // second at the least, and a chart with no points keeps the least span.
+    if (m_fitToPoints && lastX > 0.0)
+        return std::max(1.0, lastX);
+    return std::max(m_minimumSpan, lastX);
 }
 
 void XyChart::setMinimumSpan(double seconds)
@@ -185,7 +205,6 @@ void XyChart::paintEvent(Painter& painter)
     // Each scale's top: a round figure over its lines' highest point.
     double highest[2] = { 0.0, 0.0 };
     bool used[2] = { false, false };
-    double lastX = 0.0;
     bool anyPoint = false;
     for (const Series& s : m_series) {
         const int side = s.scale == Scale::Left ? 0 : 1;
@@ -193,7 +212,6 @@ void XyChart::paintEvent(Painter& painter)
         for (const Point& p : s.points) {
             if (std::isfinite(p.y))
                 highest[side] = std::max(highest[side], p.y);
-            lastX = std::max(lastX, p.x);
             anyPoint = true;
         }
     }
@@ -215,7 +233,7 @@ void XyChart::paintEvent(Painter& painter)
     const float plotBottom = h - lineH - kTimeGap;
     const RectF plot(sideWidth[0], plotTop, std::max(1.0f, w - sideWidth[0] - sideWidth[1]),
                      std::max(1.0f, plotBottom - plotTop));
-    const double span = std::max(m_minimumSpan, lastX);
+    const double span = xSpan();
     auto xAt = [&](double x) { return plot.x + static_cast<float>(x / span) * plot.width; };
     auto yAt = [&](double y, int side) {
         return plot.y + plot.height - static_cast<float>(y / (kSteps * step[side])) * plot.height;

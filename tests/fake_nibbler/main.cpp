@@ -6,14 +6,16 @@
 // real one does, prints its usage and ends with 2 at one it does not know;
 // --help prints the same usage and ends with 0. It uses --port, --host,
 // --ctx, --slots, --api-key, --models and --w4-file and takes the rest
-// without acting on them. It prints the real one's first line, then its
-// arguments ("fake: arguments: ...") and NIBBLER_PROMPT_K8 where that is
-// set ("fake: NIBBLER_PROMPT_K8=1"), for the tests to read in its log; it
-// reads the model files as the real
-// loader does -- so that the process's read counter moves -- and then
-// answers /health, /slots and /metrics in the real server's JSON, with
-// counters that grow over time so that speeds come out, until it is
-// killed. Plain Win32 and Winsock: nothing of the application's.
+// without acting on them, but ends with 2, as the real one does, at a
+// --prompt-chunk other than 64, 256, 1024, 4096, 8192 or 16384. It
+// prints the real one's first line, then its arguments ("fake:
+// arguments: ...") and NIBBLER_PROMPT_K8 where that is set ("fake:
+// NIBBLER_PROMPT_K8=1"), for the tests to read in its log; it reads the
+// model files as the real loader does -- so that the process's read
+// counter moves -- and then answers /health, /slots and /metrics in the
+// real server's JSON, with counters that grow over time so that speeds
+// come out, until it is killed. Plain Win32 and Winsock: nothing of the
+// application's.
 //
 // The environment steers it:
 //
@@ -31,7 +33,20 @@
 //                                   --no-vision, --no-image-fetch or
 //                                   --image-* options
 //   FAKE_NIBBLER_HELP=0.2.1         is the 0.2.1 server: all of them but
-//                                   --no-image-fetch
+//                                   --no-image-fetch, --prompt-chunk,
+//                                   --kv8, --prompt-r16, --prompt-gdnc,
+//                                   --prompt-k4x2, --prompt-a16,
+//                                   --prompt-k8-min, --copy-wide,
+//                                   --snap-stride, --host-cache-gib and
+//                                   --qsa-key16
+//   FAKE_NIBBLER_HELP=0.3.0         is the 0.3.0 server: all of them but
+//                                   --prompt-chunk, --kv8, --prompt-r16,
+//                                   --prompt-gdnc, --prompt-k4x2,
+//                                   --prompt-a16, --prompt-k8-min,
+//                                   --copy-wide, --snap-stride,
+//                                   --host-cache-gib and --qsa-key16
+//   FAKE_NIBBLER_HELP=0.4.1         is a server up to 0.4.1: all of them
+//                                   but --no-prompt-k4x2
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -40,13 +55,16 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <iterator>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -81,9 +99,11 @@ int environmentNumber(const char* name, int fallback)
     return value && *value ? std::atoi(value) : fallback;
 }
 
-// Which server it is: the newest, 0.2.1 (without --no-image-fetch), or
-// one from before 0.2 (without any picture option).
-enum Since { kAlways, kVision, kImageFetch };
+// Which server it is: the newest, 0.3.0 (without --prompt-chunk, --kv8,
+// --prompt-r16, --prompt-gdnc, --prompt-k4x2, --prompt-a16, --prompt-k8-min, --copy-wide,
+// --snap-stride, --host-cache-gib and --qsa-key16), 0.2.1 (without --no-image-fetch either), or one from before 0.2
+// (without any picture option); 0.4.1 has all but --no-prompt-k4x2.
+enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041 };
 
 Since newest()
 {
@@ -92,7 +112,11 @@ Since newest()
         return kAlways;
     if (help && std::string(help) == "0.2.1")
         return kVision;
-    return kImageFetch;
+    if (help && std::string(help) == "0.3.0")
+        return kImageFetch;
+    if (help && std::string(help) == "0.4.1")
+        return kAfter030;
+    return kAfter041;
 }
 
 // The real server's options, as its --help lists them: those that take a
@@ -115,6 +139,12 @@ constexpr Known kKnown[] = {
     { L"--allowed-host", true, kAlways },   { L"--trusted-origin", true, kAlways },
     { L"--no-vision", false, kVision },     { L"--image-max-pixels", true, kVision },
     { L"--image-cache-mib", true, kVision }, { L"--no-image-fetch", false, kImageFetch },
+    { L"--prompt-chunk", true, kAfter030 },  { L"--kv8", false, kAfter030 },
+    { L"--prompt-r16", false, kAfter030 },   { L"--prompt-gdnc", false, kAfter030 },
+    { L"--prompt-k4x2", false, kAfter030 },  { L"--prompt-a16", false, kAfter030 },
+    { L"--prompt-k8-min", true, kAfter030 }, { L"--copy-wide", true, kAfter030 },
+    { L"--snap-stride", true, kAfter030 },   { L"--host-cache-gib", true, kAfter030 },
+    { L"--qsa-key16", false, kAfter030 },    { L"--no-prompt-k4x2", false, kAfter041 },
 };
 
 const Known* known(const std::wstring& name)
@@ -155,6 +185,41 @@ void usage()
                     "  --image-cache-mib N    the embedding cache of tower rows (512)\n");
     if (newest() >= kImageFetch)
         std::printf("  --no-image-fetch       do not fetch pictures from http(s) links\n");
+    if (newest() >= kAfter030)
+        std::printf("  --prompt-chunk N       largest prompt chunk in tokens: 64, 256, 1024, 4096, 8192\n"
+                    "                         or 16384 (8192)\n"
+                    "  --kv8                  the attention KV cache as 8-bit codes (16-bit without)\n"
+                    "  --prompt-r16           long prompts (4,096 tokens and more) keep the model's inner streams in 16-bit while\n"
+                    "                         they are read: reads them faster, changes the numbers slightly (default: 32-bit)\n"
+                    "  --prompt-gdnc          prompts read with the GDN scan in chunked form on tensor cores (16 tokens at a time,\n"
+                    "                         16-bit operands; maybe faster reading, changes the numbers slightly; under test,\n"
+                    "                         default: the exact token-by-token scan)\n"
+                    "  --prompt-k4x2          prompts read on the 8-bit path (4,096 tokens and more, see --prompt-k8-min) run\n"
+                    "                         the routed experts' inputs as two 4-bit terms each (both products on the 4-bit\n"
+                    "                         tensor rate, the weights as stored): reads them faster, closer to 16-bit than\n"
+                    "                         8-bit inputs (default: on)\n");
+    if (newest() >= kAfter041)
+        std::printf("  --no-prompt-k4x2       prompts read on the 8-bit path run the routed experts' inputs in 8-bit, as servers\n"
+                    "                         up to 0.4.1 did by default\n");
+    if (newest() >= kAfter030)
+        std::printf("  --prompt-a16           with --kv8: prompts read on the 8-bit path (4,096 tokens and more, see\n"
+                    "                         --prompt-k8-min) run their attention with 16-bit q and weights (one tensor-core\n"
+                    "                         product instead of two): changes the numbers slightly (default: off)\n"
+                    "  --prompt-k8-min N      prompts of N tokens and more are read on the 8-bit path (default 4096; 0: every\n"
+                    "                         prompt). 0 read the writing tests' ~1K-token prompts 13-21 %% faster with writing\n"
+                    "                         speed about the same (2026-12-16); --prompt-r16 and --prompt-gdnc follow it\n"
+                    "  --copy-wide N          after a confirmed copy from the prompt, a round of one request may verify up to\n"
+                    "                         N rows (0 off, 64, 128; default off): long verbatim rewrites 36-47 %% faster, the\n"
+                    "                         same tokens; edits that change every few lines about the same; +0.6 GB GPU memory\n"
+                    "  --qsa-key16            writing picks the attended groups from a 16-bit copy of the index keys (the same\n"
+                    "                         groups, the same tokens): +4 %% at 128K tokens, +16 %% at 512K, +30 %% at 1M; the copy\n"
+                    "                         takes 660 bytes per token inside --kv-gib (5 %% fewer tokens fit; default off)\n"
+                    "  --snap-stride N        long prompts also keep a snapshot every N tokens (whole prompt chunks) and where\n"
+                    "                         they leave the cached prefix: a new conversation about the same long document\n"
+                    "                         resumes near its end; 0 off (default); no extra GPU memory\n"
+                    "  --host-cache-gib N     keep conversations the GPU cache evicts in N GiB of Windows RAM (pinned, taken at\n"
+                    "                         start; 0 off, the default): a later turn copies them back instead of reading the\n"
+                    "                         whole prompt again; the same tokens. 1 GiB holds ~92K tokens with --kv8\n");
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 
@@ -427,6 +492,14 @@ int wmain(int argc, wchar_t** argv)
             options.models = value;
         else if (name == L"--w4-file")
             options.w4File = value;
+        else if (name == L"--prompt-chunk") {
+            // As the real one: any other value ends it.
+            const std::wstring_view allowed[] = { L"64", L"256", L"1024", L"4096", L"8192", L"16384" };
+            if (std::find(std::begin(allowed), std::end(allowed), value) == std::end(allowed)) {
+                std::fprintf(stderr, "nibbler: --prompt-chunk must be 64, 256, 1024, 4096, 8192 or 16384\n");
+                return 2;
+            }
+        }
     }
     options.slots = options.slots < 1 ? 1 : options.slots > 64 ? 64 : options.slots;
 

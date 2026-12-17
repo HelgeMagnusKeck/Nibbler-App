@@ -55,17 +55,28 @@ lost later, the window comes up the same way.
 form, `src/app/SettingsPage.*`) hold every setting the server takes, in
 Windows 11 Settings' cards: *Network* (port, the local network or this PC
 only, the API key with an eye that shows it, allowed host names, trusted
-web pages), *Model and memory* (context length, requests at once, the
-conversation cache, automatic or in GiB, the W4 file with Windows' file
-picker, the 8-bit prompt path: default, on or off), *Pictures* (on or off,
+web pages), *Model and memory* (under the heading Configuration: context
+length on a slider of steps, 4K, 8K, 16K, 32K, 64K, 128K, 192K, 256K, 512K
+and 1M tokens, the value beside it (a number in `settings.json` off the
+steps, such as 128000, shows as itself with the thumb on the nearest step,
+and stays as it is until the slider is moved), requests at once, the
+conversation cache, automatic or in GiB, the
+W4 file with Windows' file picker; under Performance: the 8-bit prompt
+path, on unless `settings.json` says `"off"` (on leaves the key out, the
+server's own default; a file's `"on"` shows on and stays until the switch
+is touched), larger prompt chunks, the 8-bit conversation
+cache, 16-bit streams while reading, chunked linear attention, 8-bit
+reading for short prompts), *Pictures* (on or off,
 pictures from web links, the largest picture, the picture cache), *Thinking* (the thinking loop,
 the answer room) and *Compatibility* (the model's name in the API, the
 build information, late system messages as the user's). Each field is
 checked as it is typed against the server's own ranges and says what is
 wrong under it; Save waits until nothing is, and writes `settings.json`.
-An arrow beside a field puts it back to its default, "Reset to defaults"
-all of them, "Discard changes" goes back to what is saved; leaving the
-page throws away what was not saved. A server that is up goes on with
+Every row's control sits at its right edge; "Reset to defaults" in the
+footer puts every field back to its default (there is no reset per row),
+"Discard changes" goes back to what is saved; what was typed and not
+saved stays when another page is shown and the settings page comes
+back. A server that is up goes on with
 the settings it was started with: the page says so and offers "Restart
 now". Settings the installed server does not take are switched off and
 say so (see "Where Nibbler keeps its data").
@@ -261,7 +272,7 @@ Everything else is vendored.
 | `src/server/` | The Nibbler server: its folder's layout and settings, its command line and the options it takes (`ServerCommand`), its release and package (`ServerRelease`, `ServerPackageInstaller`), the model's files (`ModelManifest`, `ModelInstaller`, `VerifiedCache`), the PC's check (`PcCheck`), the running server (`ServerProcess`, `ServerMonitor`, `SpeedMeter`), its expert routes (`ExpertRoutes`, `RoutesMonitor`) and the Model view's learned column order (`ExpertOrder`) |
 | `src/net/` | `HttpClient`: requests and resumable downloads through WinHTTP; `GitHubRelease`: GitHub's latest release, its files, SHA256SUMS and versions compared; `VerifiedDownload`: a download checked against its release's size and SHA-256 (the server's package and the application's installer) |
 | `src/ui/` | The widget toolkit on ImGui: `Application`, `Window` (the main window and popups), `Widget`, `Layout`, `Painter`, fonts |
-| `src/widgets/` | WinUI 3's controls: `Label`, `PushButton`, `CheckBox`, `RadioButton`, `ProgressBar`, `ProgressRing`, `InfoBar`, `Card`, `StatTile`, `Readout`, `Sparkline`, `StatusGlyph`, `StepIndicator`, `Separator`, `NavigationView`, `SpeedChart` (the flyout's two speeds) and `XyChart` (the benchmark's), `ConsoleView`, `ExpertGrid` (the Model view's grid and token line), `TextField` (ImGui's text input in a WinUI text box), `ToggleSwitch`, `ScrollArea`; `WindowTitleBar`, window backdrop, corners and resizing |
+| `src/widgets/` | WinUI 3's controls: `Label`, `PushButton`, `CheckBox`, `RadioButton`, `ProgressBar`, `ProgressRing`, `InfoBar`, `Card`, `StatTile`, `Readout`, `Sparkline`, `StatusGlyph`, `StepIndicator`, `Separator`, `NavigationView`, `SpeedChart` (the flyout's two speeds) and `XyChart` (the benchmark's), `ConsoleView`, `ExpertGrid` (the Model view's grid and token line), `TextField` (ImGui's text input in a WinUI text box), `ToggleSwitch`, `Slider` (of fixed steps), `ScrollArea`; `WindowTitleBar`, window backdrop, corners and resizing |
 | `src/platform/` | The Direct3D 11 renderer and the Windows window layer: frameless window, DWM, display scale, the executable's icon, the tray icon, the folder and file pickers, opening a page or a folder |
 | `src/theme/` | The Dark and Light themes (`Theme.cpp`), title bar metrics (`PlatformStyle`), typography, backdrop |
 | `src/icons/` | `IconEngine`: icons rasterised, cached and drawn tinted; the application icon |
@@ -320,14 +331,14 @@ one is what that installation's App card offers.
 
 ## Application icon
 
-`python tools\make-icons.py` draws the icon: a brain seen from the
-side, facing right, with the nibbler's mouth -- a wedge open to the
-right -- cut into it, one colour as the glyphs on Windows 11's dark
-taskbar are, at every size Windows 11 asks for (16 to 256 px). The
-outline is an ellipse with round bumps along its top and back and a
-round cerebellum under it; grooves are cut in as curves with round
-ends, fewer the smaller the icon: six from 48 px up, three from 24 to
-40 px, one at 20 px and below. It writes
+`python tools\make-icons.py` draws the icon: the nibble grid, four
+rounded squares in two rows of two (a nibble's four bits), three solid
+and the bottom-right one hollow, a ring; one colour as the glyphs on
+Windows 11's dark taskbar are, at every size Windows 11 asks for (16 to
+256 px). Each size is drawn on its own with the grid snapped to whole
+pixels, so the cells' sides and the gaps stay crisp and the ring's hole
+stays open at 16 px (cells 5 px, a 1 px ring round a 3 px hole); only
+the rounded corners are anti-aliased. It writes
 `packaging\windows\Nibbler.ico` and needs nothing beyond Python's
 standard library. Run it after changing the mark and commit what it
 writes; `tests/tst_appicon.cpp` checks every size and the mark's shape.
@@ -376,6 +387,20 @@ the hashes already checked), `models.json` (the files the version needs),
 `package.json` (its version), `settings.json` (below) and
 `logs\nibbler-<port>.log`.
 
+`models.json` may offer a choice of checkpoint (`"checkpoints"`, from the
+server's 0.3.1 package: NVIDIA's, the default, and RadixArk's, the same
+tensors in other files, both in `models\qwen4-nvfp4\`). The files of a
+choice are every entry of `"files"` outside the choice's folder, then the
+choice's own (`ModelManifest::filesFor()`); the one taken when nobody is
+asked is the first whose files are all there with their size, else the
+default (`ModelInstaller::preferredCheckpoint()`) -- the rules
+`install.ps1` follows too. Either checkpoint complete is an installed
+model. The setup's Model step offers the choice above the files' source;
+installing the other checkpoint removes the first one's shards once all
+of its own are in place, and a job that fails part way removes nothing.
+A manifest without `"checkpoints"` works as before, and older versions
+of the app ignore the key and install `"files"`.
+
 `settings.json` is the server's own: its installer writes the first five
 keys, and the app reads it as the server's start script does. A key left
 out is the server's default, and its option is not passed. The app
@@ -385,7 +410,7 @@ the file's order.
 | Key | Passed as | What |
 | --- | --- | --- |
 | `port` | `--port` | 1 to 65535; 8085 |
-| `ctx` | `--ctx` | tokens, 256 to 1048576; 196608 |
+| `ctx` | `--ctx` | tokens, 256 to 1048576; 196608. The settings page's slider writes one of its steps, 4096 to 1048576; a number off them stays until the slider is moved |
 | `slots` | `--slots` | requests at once, 1 to 32; 8 |
 | `listen` | `--host` | `127.0.0.1`; `0.0.0.0` for the local network |
 | `apiKey` | `--api-key` | empty: none |
@@ -402,7 +427,18 @@ the file's order.
 | `allowedHosts` | `--allowed-host`, once each | a list of host names; `"*"` any |
 | `trustedOrigins` | `--trusted-origin`, once each | a list of web page origins; `"*"` any |
 | `buildInfo` | `--build-info` | what `/props` says the server is |
-| `promptK8` | `NIBBLER_PROMPT_K8=1` or `0` in the server's environment | `"on"` or `"off"`; left out: the build's own choice |
+| `promptK8` | `NIBBLER_PROMPT_K8=1` or `0` in the server's environment | `"on"` or `"off"`; left out: the build's own choice, which is on. The settings page's switch writes `"off"` or leaves the key out |
+| `promptChunk` | `--prompt-chunk` | `16384`: long prompts read in chunks of 16384 tokens, about 1.2 GB more GPU memory while reading; left out or `0`: the server's 8192, and any other value reads as that (with a warning). Servers after 0.3.0 |
+| `kv8` | `--kv8` when `true` | the conversation cache of the attention layers as 8-bit codes rather than 16-bit: twice the context in the same memory, long prompts read faster, writing about as fast, answers no longer bit-for-bit the 16-bit cache's; `false` or left out: 16-bit, and anything else reads as that (with a warning). Servers after 0.3.0 |
+| `promptR16` | `--prompt-r16` when `true` | prompts of 4,096 tokens and more read with the model's inner streams in 16-bit rather than 32-bit: about 5 % faster, no extra memory, the numbers slightly different; `false` or left out: 32-bit, and anything else reads as that (with a warning). Servers after 0.3.0 |
+| `promptGdnc` | `--prompt-gdnc` when `true` | prompts of 4,096 tokens or more read with the linear-attention (GDN) scan in chunked form on the tensor cores, 16 tokens at a time: about 4-5 % faster, no extra memory, the numbers slightly different, and a conversation continued from the prompt cache no longer exactly one read fresh; `false` or left out: the exact token-by-token scan, and anything else reads as that (with a warning). Servers after 0.3.0 |
+| `promptK4x2` | `--no-prompt-k4x2` when `false` (servers 0.4.2 and later) | prompts read on the 8-bit path (4,096 tokens or more) run the routed experts' inputs as two 4-bit terms each rather than one 8-bit: 32K-token prompts about 4-5 % faster, no extra memory, the numbers slightly different, closer to the full-precision model than without it. On by default: left out, `null` or `true` (as older applications wrote on) is on, and anything else reads as that (with a warning); the application writes the key only as `false`. Starting the server itself, the application passes `--prompt-k4x2` when on (so that 0.4.1, off by default, runs it too) and `--no-prompt-k4x2` when off, where the server takes it; 0.4.1 and older are off already and get nothing. Servers 0.4.1 and later |
+| `promptA16` | `--prompt-a16` when `true` | with `kv8`: the attention of prompts read on the 8-bit path (4,096 tokens or more) in one 16-bit tensor-core pass rather than two: 32K-token prompts about 1-2 % faster, no extra memory, the numbers slightly different; `false` or left out: off, and anything else reads as that (with a warning). Servers 0.4.1 and later |
+| `promptK8Min` | `--prompt-k8-min` | `0`: every prompt read on the 8-bit path, not only those of 4,096 tokens or more: prompts of 1,000-3,000 tokens 10-20 % faster, writing about as fast (the writing tests, 2026-12-16); `promptR16`, `promptGdnc`, `promptK4x2` and `promptA16` then apply to every prompt too; no extra memory; for testing. Left out: the server's 4096, and any other value reads as that (with a warning). Servers after 0.3.0 |
+| `copyWide` | `--copy-wide 128` when on | after a confirmed copy from the prompt, a round of one request may verify up to 128 rows rather than 32: rewrites and edits 8-61 % faster, new code, tests and thinking unchanged, greedy output the same; about 0.6 GB more GPU memory. The settings page's switch writes `128` or leaves the key out; any other number above 0 (the server takes 64 too) reads as on and is passed as it is by the start script, as 128 by the app; `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers 0.4.1 from 2026-12-17 on |
+| `snapStride` | `--snap-stride 8192` when on | long prompts also keep a snapshot every 8,192 tokens and where they leave the cached prefix, so a new conversation about the same long document resumes near its end: on a 104K-token document a new question 0.9 s rather than 15 s, every further one 0.03 s; no measurable extra read time, no extra GPU memory, the same tokens. The settings page's switch writes `8192` or leaves the key out; any other number above 0 reads as on and is passed as it is by the start script (the server rounds it up to whole prompt chunks), as 8192 by the app; `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers from 2026-12-17 on |
+| `hostCacheGib` | `--host-cache-gib` | GiB of Windows RAM, pinned and taken as the server starts, for the conversations the GPU's cache evicts: a later turn copies them back rather than reading its prompt again (47K tokens: 72 ms to the first token rather than 6 s, 120K: 90 ms rather than 18 s), the same tokens; 1 GiB holds about 92K tokens with `kv8`. The settings page takes 0 to 32 (8 is a good start) and leaves the key out at 0 or empty; a larger number in the file is kept and passed, and the page asks for one it takes before it saves. `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers from 2026-12-17 on |
+| `qsaKey16` | `--qsa-key16` when `true` | writing picks the attended parts of a long conversation from a 16-bit copy of the attention index: about 4 % faster at 128K tokens, 16 % at 512K, 30 % at 1M, the same tokens; the copy takes about 5 % of the conversation cache (660 bytes a token), so slightly fewer tokens fit; `false` or left out: off, and anything else reads as that (with a warning). Servers from 2026-12-17 on |
 
 An option is passed only where the installed server takes it: a server
 ends at an option it does not know. The app asks it once per version and

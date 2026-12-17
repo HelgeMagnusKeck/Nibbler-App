@@ -43,7 +43,7 @@ class UiInterfaceSettings;
 //   +------------------------------------------------------------------+
 //   | Server  Running · Serving on 127.0.0.1:8085  [Unload the model] |
 //   +------------------------------------------------------------------+
-//   | Version   0.2.2                              [Check for updates] |
+//   | Version   0.3.0                              [Check for updates] |
 //   | Address   http://127.0.0.1:8085              [Open dashboard]    |
 //   | Location  ...                                [Open folder]       |
 //   +------------------------------------------------------------------+

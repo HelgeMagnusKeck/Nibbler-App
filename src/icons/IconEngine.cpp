@@ -180,8 +180,9 @@ const Texture& applicationIcon(int logicalSize, float devicePixelRatio)
     if (it != appIconCache().end())
         return it->second;
 
-    // The executable's icon at this size: the .ico's small images carry a
-    // simpler mark than the large one would scaled down.
+    // The executable's icon at this size: the .ico's small images are each
+    // drawn for their size, the grid on whole pixels, which the large one
+    // scaled down would blur.
     NibblerWin::IconPixels own = NibblerWin::applicationIcon(pixelSize);
     Pixels pixels;
     pixels.width = own.width;

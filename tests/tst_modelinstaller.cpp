@@ -981,3 +981,163 @@ NIBBLER_TEST_CASE(destroyingTheInstallerCancelsTheJob)
     NIBBLER_COMPARE(finishedCount, 0);
     NIBBLER_VERIFY(!Paths::isFile(s.dest(0)));
 }
+
+namespace {
+
+ModelFile servedFile(Setup& s, const std::string& repo, const std::string& name,
+                     const std::string& body)
+{
+    ModelFile file = makeFile("m", name, body);
+    file.repo = repo;
+    s.host.serve(file, body);
+    return file;
+}
+
+// The Setup's manifest with a choice of checkpoint for its folder m, as the
+// server's models.json has one: "rx" -- what "files" has for m, and a
+// second shard -- and "nv", the default and first, with a config.json of
+// another size and one shard of its own. Every file is served.
+ModelManifest withCheckpoints(Setup& s)
+{
+    ModelManifest manifest = s.manifest;
+    ModelCheckpoints choice;
+    choice.dir = "m";
+    choice.defaultId = "nv";
+    ModelCheckpoint nv;
+    nv.id = "nv";
+    nv.name = "NV";
+    nv.files.push_back(servedFile(s, "nv/m", "config.json", pattern(5 * 1024 + 1, 7)));
+    nv.files.push_back(
+        servedFile(s, "nv/m", "model-00001-of-00001.safetensors", pattern(900 * 1024 + 5, 8)));
+    ModelCheckpoint rx;
+    rx.id = "rx";
+    rx.name = "RX";
+    rx.files.push_back(s.file(1));
+    rx.files.push_back(s.file(0));
+    rx.files.push_back(
+        servedFile(s, "org/m", "model-00002-of-00002.safetensors", pattern(200 * 1024 + 9, 9)));
+    choice.choices = { nv, rx };
+    manifest.checkpoints = choice;
+    return manifest;
+}
+
+// Writes a file of `file`'s size (not its bytes) where it goes.
+bool writeOfSize(const Setup& s, const ModelFile& file)
+{
+    return writeFile(s.layout.modelsDir() + "/" + file.dir + "/" + file.name,
+                     std::string(static_cast<size_t>(file.size), 'x'));
+}
+
+} // namespace
+
+// The checkpoint to keep is the first whose files are all there with
+// their size, as install.ps1 picks it; with none, the default; with no
+// choice offered, none.
+NIBBLER_TEST_CASE(preselectsTheCheckpointInPlace)
+{
+    Setup s;
+    const ModelManifest manifest = withCheckpoints(s);
+    const ModelCheckpoint& nv = manifest.checkpoints->choices[0];
+    const ModelCheckpoint& rx = manifest.checkpoints->choices[1];
+
+    NIBBLER_COMPARE(ModelInstaller::checkpointInPlace(s.layout, manifest), std::string());
+    NIBBLER_COMPARE(ModelInstaller::preferredCheckpoint(s.layout, manifest), std::string("nv"));
+    NIBBLER_COMPARE(ModelInstaller::preferredCheckpoint(s.layout, s.manifest), std::string());
+
+    // Half of rx: still the default.
+    NIBBLER_VERIFY(writeOfSize(s, rx.files[0]));
+    NIBBLER_VERIFY(writeOfSize(s, rx.files[1]));
+    NIBBLER_COMPARE(ModelInstaller::checkpointInPlace(s.layout, manifest), std::string());
+    NIBBLER_COMPARE(ModelInstaller::preferredCheckpoint(s.layout, manifest), std::string("nv"));
+
+    // All of rx, though not checked: rx.
+    NIBBLER_VERIFY(writeOfSize(s, rx.files[2]));
+    NIBBLER_COMPARE(ModelInstaller::checkpointInPlace(s.layout, manifest), std::string("rx"));
+    NIBBLER_COMPARE(ModelInstaller::preferredCheckpoint(s.layout, manifest), std::string("rx"));
+    // A shard of the wrong size is not there.
+    NIBBLER_VERIFY(writeFile(s.dest(0), "short"));
+    NIBBLER_COMPARE(ModelInstaller::preferredCheckpoint(s.layout, manifest), std::string("nv"));
+
+    // All of nv, whose config.json is not rx's: nv, and rx no longer.
+    for (const ModelFile& file : nv.files)
+        NIBBLER_VERIFY(writeOfSize(s, file));
+    NIBBLER_VERIFY(writeOfSize(s, rx.files[1]));
+    NIBBLER_COMPARE(ModelInstaller::checkpointInPlace(s.layout, manifest), std::string("nv"));
+    NIBBLER_COMPARE(ModelInstaller::preferredCheckpoint(s.layout, manifest), std::string("nv"));
+}
+
+// Installing the other checkpoint gets its files and, once all of them
+// are in place, removes the first one's shards and the cache's word on
+// them; the files outside the checkpoint folder are kept. A switch that
+// fails part way removes nothing.
+NIBBLER_TEST_CASE(switchingCheckpointsRemovesTheOtherShards)
+{
+    Setup s;
+    const ModelManifest manifest = withCheckpoints(s);
+    const std::string m = s.layout.modelsDir() + "/m/";
+    ModelInstallOptions options = s.options();
+
+    options.manifest = manifest.withCheckpoint("rx");
+    const ModelInstallResult rx = runJob(options);
+    NIBBLER_VERIFY(rx.ok);
+    NIBBLER_COMPARE(rx.downloaded, 4);
+    NIBBLER_COMPARE(ModelInstaller::checkpointInPlace(s.layout, manifest), std::string("rx"));
+    NIBBLER_VERIFY(ModelInstaller::inspect(s.layout, manifest.withCheckpoint("rx")).complete());
+    NIBBLER_VERIFY(!ModelInstaller::inspect(s.layout, manifest.withCheckpoint("nv")).complete());
+
+    options.manifest = manifest.withCheckpoint("nv");
+    Recorder recorder;
+    const ModelInstallResult nv = runJob(options, &recorder);
+    NIBBLER_VERIFY(nv.ok);
+    // The drafter's file stays; config.json is nv's own.
+    NIBBLER_COMPARE(nv.kept, 1);
+    NIBBLER_COMPARE(nv.downloaded, 2);
+    NIBBLER_COMPARE(recorder.reports.back().fileCount, 3);
+    NIBBLER_VERIFY(Paths::isFile(m + "model-00001-of-00001.safetensors"));
+    NIBBLER_COMPARE(readFile(m + "config.json"), pattern(5 * 1024 + 1, 7));
+    NIBBLER_VERIFY(!Paths::isFile(m + "model-00001-of-00002.safetensors"));
+    NIBBLER_VERIFY(!Paths::isFile(m + "model-00002-of-00002.safetensors"));
+    NIBBLER_VERIFY(s.isInPlace(2));
+    NIBBLER_COMPARE(ModelInstaller::checkpointInPlace(s.layout, manifest), std::string("nv"));
+    NIBBLER_VERIFY(ModelInstaller::inspect(s.layout, manifest.withCheckpoint("nv")).complete());
+    VerifiedCache cache;
+    NIBBLER_VERIFY(cache.load(s.layout.verifiedCacheFile()));
+    NIBBLER_COMPARE(cache.size(), size_t(3));
+    NIBBLER_VERIFY(!cache.contains("m/model-00001-of-00002.safetensors"));
+
+    // Back to rx, its second shard served wrong: nv's shard stays, and the
+    // cache still vouches for it.
+    s.host.serve(manifest.checkpoints->choices[1].files[2],
+                 pattern(200 * 1024 + 9, 10));
+    options.manifest = manifest.withCheckpoint("rx");
+    const ModelInstallResult back = runJob(options);
+    NIBBLER_VERIFY(!back.ok);
+    NIBBLER_COMPARE(back.failed,
+                    std::vector<std::string> { "m/model-00002-of-00002.safetensors" });
+    NIBBLER_VERIFY(Paths::isFile(m + "model-00001-of-00001.safetensors"));
+    NIBBLER_VERIFY(Paths::isFile(m + "model-00001-of-00002.safetensors"));
+    VerifiedCache after;
+    NIBBLER_VERIFY(after.load(s.layout.verifiedCacheFile()));
+    NIBBLER_VERIFY(after.contains("m/model-00001-of-00001.safetensors"));
+}
+
+// The room a job needs is that of the checkpoint chosen: a checkpoint too
+// large for the disk is refused, the other one installs.
+NIBBLER_TEST_CASE(theSpaceCheckCountsTheChosenCheckpoint)
+{
+    Setup s;
+    ModelManifest manifest = withCheckpoints(s);
+    ModelFile huge = makeFile("m", "model-00002-of-00002.safetensors", "x");
+    huge.size = int64_t(1) << 50;
+    manifest.checkpoints->choices[0].files.push_back(huge);
+    ModelInstallOptions options = s.options();
+
+    options.manifest = manifest.withCheckpoint("nv");
+    const ModelInstallResult refused = runJob(options);
+    NIBBLER_VERIFY(!refused.ok);
+    NIBBLER_VERIFY(refused.error.find("not enough free space") != std::string::npos);
+    NIBBLER_COMPARE(s.host.requestCount(), 0);
+
+    options.manifest = manifest.withCheckpoint("rx");
+    NIBBLER_VERIFY(runJob(options).ok);
+}

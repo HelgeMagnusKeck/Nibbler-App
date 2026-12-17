@@ -119,8 +119,12 @@ A test executable that aborts leaves its `TempDir`s and
   `bin\nibbler.exe --help` (it prints them and ends at once: no GPU, no
   model), once per program, and passes no other. The fake answers
   `--help` as the real one does and ends with 2 at an option it does not
-  know. Unset, it is the newest server; `FAKE_NIBBLER_HELP=0.2.1` makes
-  it the one installed now, without `--no-image-fetch`, and
+  know, or at a `--prompt-chunk` value the real one refuses. Unset, it is
+  the newest server, with `--prompt-chunk`, `--kv8`, `--prompt-r16`,
+  `--prompt-gdnc` and `--prompt-k8-min`; `FAKE_NIBBLER_HELP=0.3.0` makes
+  it the 0.3.0 server, without any of these five;
+  `FAKE_NIBBLER_HELP=0.2.1` the 0.2.1 one, without `--no-image-fetch`
+  either; and
   `FAKE_NIBBLER_HELP=old` one from before 0.2, without any picture
   option (`--no-vision`, `--image-*`, `--no-image-fetch`).
   The fake prints `fake: arguments: ...` and the `NIBBLER_PROMPT_K8` it
@@ -256,12 +260,12 @@ Windows Graphics Tools optional feature).
 ## Icon
 
 `python tools\make-icons.py` regenerates `packaging\windows\Nibbler.ico`
-(standard library only): a white brain with a mouth open to the right,
-which the pages and the tray icon tint to the theme (the title bar shows
-none). `tst_appicon` checks its sizes and the mark's shape (white,
-nearly filling the canvas's width and centred top to bottom, the mouth
-open to the right edge, the grooves each size carries cut and the others
-not); rebuild after
+(standard library only): the nibble grid in white, four rounded squares
+with the bottom-right one hollow, which the pages and the tray icon tint
+to the theme (the title bar shows none). `tst_appicon` checks its sizes
+and the mark's shape (white, centred, two cells across and down with
+their sides on whole pixels, the bottom-right one a ring round an open
+hole at every size); rebuild after
 regenerating, since the icon is compiled into `Nibbler.exe` (and the
 installer and the shortcuts take it from there).
 

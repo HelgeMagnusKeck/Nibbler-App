@@ -12,15 +12,18 @@
 #include "app/HomePage.h"
 #include "app/PageKit.h"
 #include "app/ServerController.h"
+#include "app/SetupPage.h"
 #include "core/MainThread.h"
 #include "core/settings/SettingsManager.h"
 #include "core/utils/Paths.h"
+#include "core/utils/Sha256.h"
 #include "server/ServerProcess.h"
 #include "ui/Application.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
 #include "widgets/ProgressBar.h"
 #include "widgets/PushButton.h"
+#include "widgets/RadioButton.h"
 #include "widgets/ToggleSwitch.h"
 
 #include <algorithm>
@@ -447,4 +450,172 @@ NIBBLER_TEST_CASE(aLongStateDoesNotPushTheButtonOff)
         auto* title = dynamic_cast<Label*>(children[0]);
         NIBBLER_COMPARE(title->geometry().width, title->sizeHint().width);
     }
+}
+
+// ---------------------------------------------------------------------
+// The setup's Model step and the choice of checkpoint
+// ---------------------------------------------------------------------
+
+namespace {
+
+void writeText(const std::string& path, const std::string& text)
+{
+    Paths::makePath(Paths::parentDir(path));
+    Paths::writeFileAtomically(path, text);
+}
+
+std::string fileEntry(const std::string& dir, const std::string& name, const std::string& body)
+{
+    return R"({"dir": ")" + dir + R"(", "name": ")" + name + R"(", "size": )"
+         + std::to_string(body.size()) + R"(, "sha256": ")" + Sha256::hex(body.data(), body.size())
+         + R"(", "source": {"repo": "example/)" + dir + R"(", "commit": "0123456789abcdef", )"
+         + R"("path": ")" + name + R"("}})";
+}
+
+const std::string kNvidiaShard(3000, 'n');
+const std::string kRadixShard(2000, 'r');
+const std::string kDrafter(500, 'd');
+
+// models.json for an installation at `root`: with the choice of NVIDIA's
+// and RadixArk's checkpoints, or as packages before it had none.
+void writeManifest(const std::string& root, bool withChoice)
+{
+    std::string json = R"({"format": 1, "files": [)" + fileEntry("dflash2", "model.safetensors", kDrafter)
+                     + ", " + fileEntry("qwen4-nvfp4", "model-00001-of-00011.safetensors", kRadixShard)
+                     + "]";
+    if (withChoice)
+        json += R"(, "checkpoints": {"dir": "qwen4-nvfp4", "default": "nvidia", "choices": [)"
+                R"({"id": "nvidia", "name": "NVIDIA", "detail": "NVIDIA's own quantization.", "files": [)"
+              + fileEntry("qwen4-nvfp4", "model-00001-of-00004.safetensors", kNvidiaShard) + "]}, "
+              + R"({"id": "radixark", "name": "RadixArk", "detail": "The one used until now.", "files": [)"
+              + fileEntry("qwen4-nvfp4", "model-00001-of-00011.safetensors", kRadixShard) + "]}]}";
+    writeText(root + "/models.json", json + "}");
+}
+
+// Shown on the page: itself and every widget up to `root` not hidden.
+bool shown(const Widget* widget, const Widget* root)
+{
+    for (const Widget* w = widget; w; w = w->parentWidget()) {
+        if (w->isHidden())
+            return false;
+        if (w == root)
+            return true;
+    }
+    return false;
+}
+
+RadioButton* radio(Widget* root, const std::string& text)
+{
+    std::vector<RadioButton*> buttons;
+    collect(root, buttons);
+    for (RadioButton* b : buttons)
+        if (b->text() == text)
+            return b;
+    return nullptr;
+}
+
+bool anyLabelStartsWith(Widget* root, const std::string& start, bool mustBeShown)
+{
+    std::vector<Label*> labels;
+    collect(root, labels);
+    for (const Label* label : labels)
+        if (label->text().rfind(start, 0) == 0 && (!mustBeShown || shown(label, root)))
+            return true;
+    return false;
+}
+
+} // namespace
+
+// Without a choice in models.json the Model step is as it was; with one,
+// its options come first -- the default marked and taken, the size of
+// each -- and picking the one not installed while the other is says what
+// happens.
+NIBBLER_TEST_CASE(theSetupOffersTheCheckpointsTheManifestHas)
+{
+    TempDir dir("nibbler-setup");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    writeText(root + "/bin/nibbler.exe", "not a program");
+    writeText(root + "/package.json", R"({"version": "0.3.1", "commit": "abc1234"})");
+    writeManifest(root, false);
+
+    ServerController controller(settings.server());
+    SetupPage page(&controller, settings.server(), nullptr);
+    page.setGeometry(Rect(0, 0, 900, 680));
+    page.showStep(SetupPage::ModelStep);
+    page.activateLayout();
+    NIBBLER_VERIFY(!controller.installation().manifest->checkpoints);
+    NIBBLER_VERIFY(radio(&page, "NVIDIA") == nullptr);
+    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "Recommended", true));
+    NIBBLER_VERIFY(shown(radio(&page, "Download the model"), &page));
+    NIBBLER_VERIFY(shown(button(&page, "Download"), &page));
+
+    // The server's next package: the choice, NVIDIA taken, as nothing is
+    // in place.
+    writeManifest(root, true);
+    controller.reinspect();
+    page.activateLayout();
+    RadioButton* nvidia = radio(&page, "NVIDIA");
+    RadioButton* radix = radio(&page, "RadixArk");
+    NIBBLER_VERIFY(nvidia && radix);
+    NIBBLER_VERIFY(shown(nvidia, &page) && shown(radix, &page));
+    NIBBLER_VERIFY(nvidia->isChecked());
+    NIBBLER_VERIFY(!radix->isChecked());
+    // Above the source of the files.
+    std::vector<Widget*> all;
+    collect(static_cast<Widget*>(&page), all);
+    const auto at = [&all](const Widget* w) { return std::find(all.begin(), all.end(), w) - all.begin(); };
+    NIBBLER_VERIFY(at(radix) < at(radio(&page, "Download the model")));
+    std::vector<Label*> recommended;
+    for (Label* label : [&] { std::vector<Label*> l; collect(&page, l); return l; }())
+        if (label->text() == "Recommended" && shown(label, &page))
+            recommended.push_back(label);
+    NIBBLER_COMPARE(recommended.size(), size_t(1));
+    NIBBLER_VERIFY(at(recommended.front()) > at(nvidia) && at(recommended.front()) < at(radix));
+    NIBBLER_VERIFY(labelSaying(&page, "NVIDIA's own quantization.") != nullptr);
+    NIBBLER_VERIFY(shown(labelSaying(&page, DisplayText::bytes(3000)), &page));
+    NIBBLER_VERIFY(shown(labelSaying(&page, DisplayText::bytes(2000)), &page));
+    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "NVIDIA's files", true));
+    // The setup's window (NibblerApp, 820 high under a 32 px title bar)
+    // still has room for an info bar of two lines.
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
+    // The download is NVIDIA's.
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, DisplayText::bytes(3500) + " from Hugging Face", true));
+
+    // RadixArk in place, from a folder: it is the one taken, and marked.
+    const std::string source = dir.path() + "/Earlier";
+    writeText(source + "/model-00001-of-00011.safetensors", kRadixShard);
+    writeText(source + "/model.safetensors", kDrafter);
+    bool finished = false;
+    ScopedConnection connection =
+        controller.modelInstallFinished.connect([&](const ModelInstallResult&) { finished = true; });
+    NIBBLER_VERIFY(controller.installModels(source, "radixark"));
+    NIBBLER_VERIFY(waitFor([&finished] { return finished; }));
+    page.activateLayout();
+    NIBBLER_VERIFY(controller.installation().modelsComplete());
+    NIBBLER_VERIFY(radix->isChecked());
+    NIBBLER_VERIFY(shown(labelSaying(&page, "Installed \xc2\xb7 " + DisplayText::bytes(2000)), &page));
+    NIBBLER_VERIFY(shown(labelSaying(&page, "The model is in place"), &page));
+    NIBBLER_VERIFY(!shown(radio(&page, "Download the model"), &page));
+    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "NVIDIA's files", true));
+
+    // NVIDIA picked: a switch, said plainly, with its download.
+    nvidia->setChecked(true);
+    page.activateLayout();
+    NIBBLER_VERIFY(nvidia->isChecked());
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, "NVIDIA's files (" + DisplayText::bytes(3000)
+                                                 + ") are downloaded, and RadixArk's files are "
+                                                   "removed",
+                                      true));
+    NIBBLER_VERIFY(!shown(labelSaying(&page, "The model is in place"), &page));
+    NIBBLER_VERIFY(shown(radio(&page, "Download the model"), &page));
+    NIBBLER_VERIFY(shown(button(&page, "Download"), &page));
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
+
+    // And back: nothing to do.
+    radix->setChecked(true);
+    page.activateLayout();
+    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "NVIDIA's files", true));
+    NIBBLER_VERIFY(shown(labelSaying(&page, "The model is in place"), &page));
 }

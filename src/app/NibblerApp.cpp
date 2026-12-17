@@ -27,8 +27,9 @@ namespace nibbler {
 
 namespace {
 // The setup's window: a wizard's, of a fixed size with room for its
-// tallest step.
-constexpr Size kSetupWindowSize(900, 720);
+// tallest step -- the Model step with the choice of checkpoint, a scan's
+// result and an info bar (tst_homepage checks the step's height).
+constexpr Size kSetupWindowSize(900, 820);
 } // namespace
 
 NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* settings,

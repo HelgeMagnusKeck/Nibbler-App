@@ -7,6 +7,7 @@
 #include "server/ModelManifest.h"
 
 #include <string>
+#include <vector>
 
 using namespace nibbler;
 using nibbler::test::TempDir;
@@ -241,4 +242,187 @@ NIBBLER_TEST_CASE(loadReadsAFile)
     const auto missing = ModelManifest::load(path + ".missing", &error);
     NIBBLER_VERIFY(!missing);
     NIBBLER_VERIFY(!error.empty());
+}
+
+namespace {
+
+// One file entry for the checkpoint tests: `dir`/`name`, `size` bytes,
+// from `repo`.
+std::string checkpointFile(const std::string& dir, const std::string& name, int size,
+                           const std::string& repo = "org/model")
+{
+    return R"({"dir": ")" + dir + R"(", "name": ")" + name + R"(", "size": )"
+         + std::to_string(size) + R"(, "sha256": ")" + std::string(64, 'a')
+         + R"(", "source": {"repo": ")" + repo + R"(", "commit": "c0ffee", "path": ")" + name
+         + R"("}})";
+}
+
+// A manifest as the server's 0.3.1 package has it, in small: "files" with
+// the checkpoint folder q as the older checkpoint has it plus the
+// drafter's folder d, and "checkpoints" offering both for q. `checkpoints`
+// replaces the whole "checkpoints" value where given.
+std::string withCheckpoints(const std::string& checkpoints = {})
+{
+    const std::string files = "[" + checkpointFile("q", "config.json", 10, "old/q") + ", "
+                            + checkpointFile("q", "model-00001-of-00002.safetensors", 100, "old/q")
+                            + ", "
+                            + checkpointFile("q", "model-00002-of-00002.safetensors", 50, "old/q")
+                            + ", " + checkpointFile("d", "model.safetensors", 7, "org/d") + "]";
+    const std::string fallback =
+        R"({"about": "a choice", "dir": "q", "default": "new", "choices": [)"
+        R"({"id": "new", "name": "New", "repo": "new/q", "detail": "The new one.", "files": [)"
+        + checkpointFile("q", "config.json", 11, "new/q") + ", "
+        + checkpointFile("q", "model-00001-of-00001.safetensors", 140, "new/q") + "]}, "
+        R"({"id": "old", "name": "Old", "repo": "old/q", "detail": "The old one.", "files": [)"
+        + checkpointFile("q", "config.json", 10, "old/q") + ", "
+        + checkpointFile("q", "model-00001-of-00002.safetensors", 100, "old/q") + ", "
+        + checkpointFile("q", "model-00002-of-00002.safetensors", 50, "old/q") + "]}]}";
+    return R"({"format": 1, "files": )" + files + R"(, "checkpoints": )"
+         + (checkpoints.empty() ? fallback : checkpoints) + "}";
+}
+
+// "checkpoints" with one choice, its parts as given (raw JSON members).
+std::string oneChoice(const std::string& choiceMembers, const std::string& dir = R"("q")",
+                      const std::string& def = R"("x")")
+{
+    return R"({"dir": )" + dir + R"(, "default": )" + def + R"(, "choices": [{)" + choiceMembers
+         + "}]}";
+}
+
+std::vector<std::string> keysOf(const std::vector<ModelFile>& files)
+{
+    std::vector<std::string> keys;
+    for (const ModelFile& file : files)
+        keys.push_back(file.key());
+    return keys;
+}
+
+} // namespace
+
+// "checkpoints" reads into its choices, each with its files; the files to
+// install for a choice are "files" outside the checkpoint folder, then the
+// choice's own, as install.ps1 puts them together.
+NIBBLER_TEST_CASE(parsesTheChoiceOfCheckpoint)
+{
+    std::string error;
+    const auto manifest = ModelManifest::parse(withCheckpoints(), &error);
+    NIBBLER_COMPARE(error, std::string());
+    NIBBLER_VERIFY(manifest.has_value());
+    NIBBLER_COMPARE(manifest->files.size(), size_t(4));
+    NIBBLER_VERIFY(manifest->checkpoints.has_value());
+    const ModelCheckpoints& choices = *manifest->checkpoints;
+    NIBBLER_COMPARE(choices.dir, std::string("q"));
+    NIBBLER_COMPARE(choices.defaultId, std::string("new"));
+    NIBBLER_COMPARE(choices.choices.size(), size_t(2));
+    const ModelCheckpoint& fresh = choices.choices[0];
+    NIBBLER_COMPARE(fresh.id, std::string("new"));
+    NIBBLER_COMPARE(fresh.name, std::string("New"));
+    NIBBLER_COMPARE(fresh.repo, std::string("new/q"));
+    NIBBLER_COMPARE(fresh.detail, std::string("The new one."));
+    NIBBLER_COMPARE(fresh.files.size(), size_t(2));
+    NIBBLER_COMPARE(fresh.files[1].repo, std::string("new/q"));
+    NIBBLER_COMPARE(fresh.totalBytes(), int64_t(151));
+    NIBBLER_COMPARE(choices.choices[1].totalBytes(), int64_t(160));
+    NIBBLER_VERIFY(choices.find("old") == &choices.choices[1]);
+    NIBBLER_VERIFY(choices.find("nvidia") == nullptr);
+
+    NIBBLER_COMPARE(keysOf(manifest->filesFor("new")),
+                    (std::vector<std::string> { "d/model.safetensors", "q/config.json",
+                                                "q/model-00001-of-00001.safetensors" }));
+    NIBBLER_COMPARE(keysOf(manifest->filesFor("old")),
+                    (std::vector<std::string> { "d/model.safetensors", "q/config.json",
+                                                "q/model-00001-of-00002.safetensors",
+                                                "q/model-00002-of-00002.safetensors" }));
+    // The choice's file, not the one of the same name in "files".
+    const std::vector<ModelFile> fresher = manifest->filesFor("new");
+    NIBBLER_COMPARE(fresher[1].size, int64_t(11));
+    // No choice, or one not offered: "files" as it stands.
+    NIBBLER_COMPARE(keysOf(manifest->filesFor("")), keysOf(manifest->files));
+    NIBBLER_COMPARE(keysOf(manifest->filesFor("nvidia")), keysOf(manifest->files));
+
+    NIBBLER_COMPARE(manifest->totalBytes(), int64_t(10 + 100 + 50 + 7));
+    NIBBLER_COMPARE(manifest->totalBytes("new"), int64_t(7 + 11 + 140));
+    NIBBLER_COMPARE(manifest->totalBytes("old"), int64_t(7 + 160));
+
+    // The one list the installer works on: no choice left in it.
+    const ModelManifest one = manifest->withCheckpoint("new");
+    NIBBLER_COMPARE(one.format, 1);
+    NIBBLER_VERIFY(!one.checkpoints.has_value());
+    NIBBLER_COMPARE(keysOf(one.files), keysOf(manifest->filesFor("new")));
+    NIBBLER_COMPARE(one.totalBytes(), int64_t(158));
+}
+
+// A manifest without "checkpoints", as older server packages ship, is
+// read as before: no choice, "files" for every id.
+NIBBLER_TEST_CASE(aManifestWithoutChoiceIsAsBefore)
+{
+    std::string error;
+    const auto manifest = ModelManifest::parse(kSample, &error);
+    NIBBLER_VERIFY(manifest.has_value());
+    NIBBLER_VERIFY(!manifest->checkpoints.has_value());
+    NIBBLER_COMPARE(keysOf(manifest->filesFor("nvidia")), keysOf(manifest->files));
+    NIBBLER_COMPARE(manifest->totalBytes("nvidia"), manifest->totalBytes());
+    const ModelManifest one = manifest->withCheckpoint("");
+    NIBBLER_COMPARE(one.files.size(), size_t(4));
+}
+
+// A "checkpoints" that is not as it should be refuses the whole manifest,
+// as a bad entry of "files" does.
+NIBBLER_TEST_CASE(refusesAMalformedChoiceOfCheckpoint)
+{
+    // The template choice is good, so each row fails for its one change.
+    const std::string file = checkpointFile("q", "a.safetensors", 1);
+    const std::string good = R"("id": "x", "name": "X", "files": [)" + file + "]";
+    std::string error;
+    NIBBLER_VERIFY(ModelManifest::parse(withCheckpoints(oneChoice(good)), &error).has_value());
+    // Repo and detail may be left out.
+    const auto bare = ModelManifest::parse(withCheckpoints(oneChoice(good)), &error);
+    NIBBLER_COMPARE(bare->checkpoints->choices.front().repo, std::string());
+
+    refuses("checkpoints not an object", withCheckpoints("[]"));
+    refuses("no dir", withCheckpoints(R"({"default": "x", "choices": [{)" + good + "}]}"));
+    refuses("dir not a plain name", withCheckpoints(oneChoice(good, R"("q/..")")));
+    refuses("dir climbing out", withCheckpoints(oneChoice(good, R"("..")")));
+    refuses("no default", withCheckpoints(R"({"dir": "q", "choices": [{)" + good + "}]}"));
+    refuses("default empty", withCheckpoints(oneChoice(good, R"("q")", R"("")")));
+    refuses("default none of the ids", withCheckpoints(oneChoice(good, R"("q")", R"("y")")));
+    refuses("default another case", withCheckpoints(oneChoice(good, R"("q")", R"("X")")));
+    refuses("no choices", withCheckpoints(R"({"dir": "q", "default": "x"})"));
+    refuses("choices empty", withCheckpoints(R"({"dir": "q", "default": "x", "choices": []})"));
+    refuses("choices not a list", withCheckpoints(R"({"dir": "q", "default": "x", "choices": {}})"));
+    refuses("a choice not an object",
+            withCheckpoints(R"({"dir": "q", "default": "x", "choices": ["x"]})"));
+
+    refuses("no id", withCheckpoints(oneChoice(R"("name": "X", "files": [)" + file + "]")));
+    refuses("id empty",
+            withCheckpoints(oneChoice(R"("id": "", "name": "X", "files": [)" + file + "]")));
+    refuses("id a number",
+            withCheckpoints(oneChoice(R"("id": 1, "name": "X", "files": [)" + file + "]")));
+    refuses("no name", withCheckpoints(oneChoice(R"("id": "x", "files": [)" + file + "]")));
+    refuses("name empty",
+            withCheckpoints(oneChoice(R"("id": "x", "name": "", "files": [)" + file + "]")));
+    refuses("repo a number", withCheckpoints(oneChoice(good + R"(, "repo": 1)")));
+    refuses("detail a list", withCheckpoints(oneChoice(good + R"(, "detail": [])")));
+    refuses("no files", withCheckpoints(oneChoice(R"("id": "x", "name": "X")")));
+    refuses("files empty", withCheckpoints(oneChoice(R"("id": "x", "name": "X", "files": [])")));
+    refuses("files not a list",
+            withCheckpoints(oneChoice(R"("id": "x", "name": "X", "files": {})")));
+    refuses("a file malformed",
+            withCheckpoints(oneChoice(R"("id": "x", "name": "X", "files": [{"dir": "q"}])")));
+    refuses("a file without a hash",
+            withCheckpoints(oneChoice(R"("id": "x", "name": "X", "files": [{"dir": "q", )"
+                                      R"("name": "a", "size": 1, "source": "bundled"}])")));
+    refuses("a file in another folder",
+            withCheckpoints(oneChoice(R"("id": "x", "name": "X", "files": [)"
+                                      + checkpointFile("d", "a.safetensors", 1) + "]")));
+    refuses("a file twice, case aside",
+            withCheckpoints(oneChoice(R"("id": "x", "name": "X", "files": [)" + file + ", "
+                                      + checkpointFile("Q", "A.safetensors", 2) + "]")));
+
+    const std::string two = R"({"dir": "q", "default": "x", "choices": [{)" + good + "}, {"
+                          + good + "}]}";
+    refuses("the same id twice", withCheckpoints(two));
+    std::string twoCases = two;
+    twoCases.replace(twoCases.rfind(R"("id": "x")"), 9, R"("id": "X")");
+    refuses("the same id twice, case aside", withCheckpoints(twoCases));
 }

@@ -2,20 +2,23 @@
 
 #include "SettingsForm.h"
 #include "ui/Widget.h"
-#include "widgets/RadioButton.h"
 
 #include <map>
+#include <memory>
 #include <vector>
 #include <string>
+#include <utility>
 
 namespace nibbler {
 
-class Card;
+class CardBuilder;
+class CardPart;
 class InfoBar;
 class Label;
 class PushButton;
 class ScrollArea;
 class ServerController;
+class Slider;
 class TextField;
 class ToggleSwitch;
 class Window;
@@ -25,8 +28,7 @@ class Window;
 // Compatibility -- each the page of an item of the window's navigation
 // pane (setSection()): the section's name as the title, then its rows,
 // each row a card with the setting's name and a line on it at the left
-// and its control at the right, and the arrow that puts it back to its
-// default beside the control while it is not at it.
+// and its control at the right edge.
 //
 //   Network
 //   Saved in C:\...\Nibbler\settings.json, read as the server starts.
@@ -41,9 +43,10 @@ class Window;
 //
 // The sections are one form: what is typed in one stays as another is
 // shown, and Save, Discard changes and Reset to defaults are for all of
-// them. What is typed is checked as it is typed against what the server
-// takes (SettingsForm); a row says what is wrong under it, and Save waits
-// until nothing is. Save writes settings.json
+// them; Reset to defaults is the page's only way back to the defaults.
+// What is typed is checked as it is typed against what the server takes
+// (SettingsForm); a row says what is wrong under it, and Save waits until
+// nothing is. Save writes settings.json
 // (ServerController::saveSettings()); a server that is up goes on with
 // what it was started with until it is restarted, which the info bar
 // offers.
@@ -79,12 +82,17 @@ public:
 
     // ---- for the tests ----
     TextField* textField(SettingsField field) const;
+    // The row's switch: the on/off rows', and the 8-bit prompt path's.
     ToggleSwitch* toggleSwitch(SettingsField field) const;
-    RadioGroup& promptK8Choice() { return m_promptK8; }
-    // The row's card, its message under the control, and its reset arrow.
-    Card* row(SettingsField field) const;
+    // The context length's slider, and what its readout says.
+    Slider* slider(SettingsField field) const;
+    std::string sliderReadout(SettingsField field) const;
+    // The row's part of its card, and its message under the control.
+    CardPart* row(SettingsField field) const;
+    // The card under a header ("Configuration", "Performance"): the header
+    // its first part, the rows after it; nullptr for none.
+    Widget* card(const std::string& title) const;
     std::string rowMessage(SettingsField field) const;
-    PushButton* resetButton(SettingsField field) const;
     PushButton* saveButton() const { return m_save; }
     PushButton* discardButton() const { return m_discard; }
     PushButton* resetAllButton() const { return m_resetAll; }
@@ -96,11 +104,12 @@ protected:
 
 private:
     struct Row {
-        Card* card = nullptr;
+        CardPart* card = nullptr;
         Label* message = nullptr;
-        PushButton* reset = nullptr;
         TextField* text = nullptr;
         ToggleSwitch* toggle = nullptr;
+        Slider* slider = nullptr;
+        Label* readout = nullptr;
     };
 
     // A section: its rows' column, its name and its icon in the
@@ -112,12 +121,20 @@ private:
     };
 
     Widget* group(Widget* content, const char* title, const char* icon);
+    // A card in `section`, as the Home page's are (CardBuilder): `title`
+    // on a header part of its own where given, the rows added to it as its
+    // parts. Returns the card, which addRow() and the like take.
+    Widget* card(Widget* section, const char* title);
     Row& addRow(Widget* group, SettingsField field, const char* name, const char* note,
                 Widget* control);
     TextField* addTextRow(Widget* group, SettingsField field, const char* name, const char* note,
                           int width, const std::string& placeholder = {});
     ToggleSwitch* addSwitchRow(Widget* group, SettingsField field, const char* name,
                                const char* note);
+    // The context length: a slider of fixed steps, the value beside it.
+    void addContextRow(Widget* group);
+    // The context length in the form onto its slider and readout.
+    void showContext();
     // The row's text box, its edits going into the form.
     void connectText(Row& row, TextField* text, SettingsField field);
 
@@ -145,8 +162,11 @@ private:
 
     std::map<SettingsField, Row> m_rows;
     std::vector<Group> m_groups;
+    // Every card's builder, by its card; its title where it has one.
+    std::vector<std::unique_ptr<CardBuilder>> m_builders;
+    std::map<Widget*, CardBuilder*> m_builderOf;
+    std::vector<std::pair<std::string, Widget*>> m_titled;
     int m_section = -1;
-    RadioGroup m_promptK8;
     Widget* m_header = nullptr;
     Label* m_title = nullptr;
     Widget* m_footer = nullptr;

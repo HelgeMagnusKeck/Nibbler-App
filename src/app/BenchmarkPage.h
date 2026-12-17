@@ -9,10 +9,12 @@
 #include "ui/Widget.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <vector>
 
 namespace nibbler {
@@ -20,6 +22,7 @@ namespace nibbler {
 class CardPart;
 class CheckBox;
 class ConsoleView;
+class ExpanderHeader;
 class InfoBar;
 class Label;
 class PushButton;
@@ -78,10 +81,14 @@ private:
     // peak of its tests, its button -- its chart, and where in the run it
     // began (its chart's zero), -1 before.
     struct Group {
+        ExpanderHeader* head = nullptr;
         HeadFigure now;
         HeadFigure average;
         HeadFigure peak;
         PushButton* button = nullptr;
+        // At the header's left, with the group's name: checks or clears
+        // every test of the group; checked while all those offered are.
+        CheckBox* all = nullptr;
         XyChart* chart = nullptr;
         int series = 0;
         double start = -1.0;
@@ -94,6 +101,13 @@ private:
     void poll();
     void finish();
     void refresh();
+    // While the application has no server of its own running: whether
+    // another one answers on the port (benchmarkServerAnswers()), asked on
+    // a thread every few seconds.
+    void probe();
+    // A server to measure: the application's, loaded, or another one that
+    // answers on the port.
+    bool serverReady() const;
     void showResult(int index);
     // The test under way's row, as it runs.
     void showLive();
@@ -105,6 +119,9 @@ private:
     // A test of the run under way began: its group's chart starts, if it
     // did not, and marks it.
     void markStart(int index, double at);
+    // Whether the page offers test `index`: the tests at once up to the
+    // requests at once set, the reads that fit the context (benchmarkShown()).
+    bool offered(size_t index) const;
     // Whether the run under way has tests of `group`.
     bool inRun(int group) const;
     // The row of the test under way fills as a progress bar does; the
@@ -131,6 +148,9 @@ private:
     std::vector<int> m_tests;
     int m_done = 0;
     bool m_stopping = false;
+    // While the page itself sets check boxes: a group's box set to match its
+    // rows must not set the rows in turn.
+    bool m_syncing = false;
     // What each test gave in the last run that ran it, by its index.
     std::vector<std::optional<BenchmarkResult>> m_results;
     // Which tests have their marker on their chart.
@@ -152,6 +172,13 @@ private:
     // rates.
     std::deque<BenchmarkRun::Totals> m_history;
     double m_lastPoint = -1.0;
+    // The probe for another server on the port, and what it found; what the
+    // page last showed of it.
+    Timer m_probeTimer;
+    std::thread m_probe;
+    std::atomic<bool> m_probing { false };
+    std::atomic<bool> m_otherServer { false };
+    bool m_otherShown = false;
 };
 
 } // namespace nibbler

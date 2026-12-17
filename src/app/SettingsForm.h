@@ -20,6 +20,17 @@ enum class SettingsField {
     KvGib,
     W4File,
     PromptK8,
+    PromptChunk,
+    Kv8,
+    PromptR16,
+    PromptGdnc,
+    PromptK4x2,
+    PromptA16,
+    PromptK8Min,
+    CopyWide,
+    SnapStride,
+    HostCacheGib,
+    QsaKey16,
     Images,
     ImageFetch,
     ImageMaxPixels,
@@ -59,6 +70,33 @@ struct SettingsForm {
     std::string w4File;
     // "", "on" or "off".
     std::string promptK8;
+    // Long prompts read in the larger chunks (ServerLimits::kPromptChunkLarge).
+    bool largePromptChunks = false;
+    // The conversation cache as 8-bit codes.
+    bool kv8 = false;
+    // Long prompts read with the inner streams in 16-bit.
+    bool promptR16 = false;
+    // Prompts read with the linear attention in chunked form.
+    bool promptGdnc = false;
+    // Long prompts read with the routed experts' inputs as two 4-bit terms.
+    bool promptK4x2 = true;
+    // Long prompts' attention in one 16-bit pass (with the 8-bit cache).
+    bool promptA16 = false;
+    // Every prompt read on the 8-bit path, not only the long ones
+    // (promptK8Min 0).
+    bool shortPromptsK8 = false;
+    // Wide copy rounds: up to 128 rows verified after a copy from the
+    // prompt (copyWide).
+    bool copyWide = false;
+    // Snapshots along long reads, for new questions about the same long
+    // document (snapStride).
+    bool snapStride = false;
+    // GiB of Windows RAM for the conversations the GPU's cache evicts;
+    // empty or 0 is off (hostCacheGib).
+    std::string hostCacheGib;
+    // Writing's attention picked from a 16-bit copy of the index
+    // (qsaKey16).
+    bool qsaKey16 = false;
     // ---- pictures ----
     bool images = true;
     bool imageFetch = true;

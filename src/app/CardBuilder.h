@@ -59,7 +59,11 @@ public:
     bool isOpen() const { return m_open; }
     // Shows or hides the parts under the header.
     void setOpen(bool open);
-    void addBody(Widget* part);
+    void addBody(CardPart* part);
+    // Leaves a part of the body out, or takes it in again: one left out
+    // stays hidden while the card is open, and the last one shown rounds
+    // the card's bottom corners.
+    void setPartShown(CardPart* part, bool shown);
     void addControl(Widget* control);
 
     // A click opened (true) or closed it.
@@ -74,8 +78,11 @@ protected:
 
 private:
     bool overControl(const Point& pos) const;
+    // The body's visibility and every part's corners, after a change.
+    void arrange();
 
-    std::vector<Widget*> m_body;
+    std::vector<CardPart*> m_body;
+    std::vector<CardPart*> m_left;
     std::vector<Widget*> m_controls;
     int m_edge;
     bool m_open = true;

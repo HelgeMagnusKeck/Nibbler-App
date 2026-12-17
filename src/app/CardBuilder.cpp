@@ -81,16 +81,41 @@ void ExpanderHeader::setOpen(bool open)
     if (m_open == open)
         return;
     m_open = open;
-    for (Widget* part : m_body)
-        part->setVisible(open);
-    setCorners(open && !m_body.empty() ? RoundTop : RoundAll);
-    update();
+    arrange();
 }
 
-void ExpanderHeader::addBody(Widget* part)
+void ExpanderHeader::addBody(CardPart* part)
 {
     m_body.push_back(part);
     part->setVisible(m_open);
+}
+
+void ExpanderHeader::setPartShown(CardPart* part, bool shown)
+{
+    const auto at = std::find(m_left.begin(), m_left.end(), part);
+    if ((at == m_left.end()) == shown)
+        return;
+    if (shown)
+        m_left.erase(at);
+    else
+        m_left.push_back(part);
+    arrange();
+}
+
+void ExpanderHeader::arrange()
+{
+    CardPart* last = nullptr;
+    for (CardPart* part : m_body) {
+        const bool shown = m_open && std::find(m_left.begin(), m_left.end(), part) == m_left.end();
+        part->setVisible(shown);
+        part->setCorners(0);
+        if (shown)
+            last = part;
+    }
+    if (last)
+        last->setCorners(RoundBottom);
+    setCorners(last ? RoundTop : RoundAll);
+    update();
 }
 
 void ExpanderHeader::addControl(Widget* control)

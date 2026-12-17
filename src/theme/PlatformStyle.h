@@ -119,6 +119,17 @@ struct ControlStyle {
     int toggleKnobPressedWidth = 17;
     int toggleSwitchTextGap = 12;
 
+    // A slider (Slider): its track, a line 4 high rounded at its ends
+    // (SliderTrackThemeHeight); its thumb, a disc 20 across
+    // (SliderHorizontalThumbWidth); the accent dot in the thumb at rest,
+    // under the pointer and pressed (SliderInnerThumbWidth and the scales
+    // of its states).
+    int sliderTrackHeight = 4;
+    int sliderThumbSize = 20;
+    int sliderDotSize = 12;
+    int sliderDotHoverSize = 14;
+    int sliderDotPressedSize = 10;
+
     // A scroll bar along the right edge of what it scrolls: the room it
     // answers the pointer in, and its thumb, a thin line until the pointer
     // is over the bar, `scrollBarInset` in from the edge.

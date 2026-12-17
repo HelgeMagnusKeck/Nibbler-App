@@ -6,6 +6,7 @@ set(NIBBLER_TESTS
     tst_appupdater
     tst_backdrop
     tst_backgroundtask
+    tst_benchmark
     tst_consoleprogram
     tst_displaytext
     tst_flyoutplacement

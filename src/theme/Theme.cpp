@@ -84,6 +84,7 @@ const ColorRow kTable[] = {
     { &Theme::controlAltFill,               { "#19000000", "#06000000" } },
     { &Theme::controlAltFillHover,          { "#0bffffff", "#0f000000" } },
     { &Theme::controlAltFillPressed,        { "#12ffffff", "#18000000" } },
+    { &Theme::controlSolidFill,             { "#454545",   "#ffffff" } },
     { &Theme::subtleFillHover,              { "#0fffffff", "#09000000" } },
     { &Theme::subtleFillPressed,            { "#0affffff", "#06000000" } },
     { &Theme::controlFillInputActive,       { "#b31e1e1e", "#ffffff" } },

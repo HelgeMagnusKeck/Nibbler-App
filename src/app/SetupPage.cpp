@@ -72,6 +72,7 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
     , m_controller(controller)
     , m_settings(settings)
     , m_owner(owner)
+    , m_checkpoint(std::make_unique<RadioGroup>())
     , m_source(std::make_unique<RadioGroup>())
 {
     auto* layout = new VBoxLayout(this);
@@ -145,8 +146,7 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
         this, [this](const std::string& folder, const ModelInstaller::SourceScan& scan) {
             if (folder != m_sourceFolder)
                 return;
-            const ServerController::Installation& installed = m_controller->installation();
-            const int files = installed.manifest ? static_cast<int>(installed.manifest->files.size()) : 0;
+            const int files = scan.files;
             if (scan.found == 0) {
                 m_scanResult->setText("No model files were found in this folder.");
                 m_scanResult->setTextRole(TextRole::Critical);
@@ -177,6 +177,9 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
     m_controller->modelInstallFinished.connect(this, [this](const ModelInstallResult& result) {
         m_modelCancelled = result.cancelled;
         m_modelError = result.ok || result.cancelled ? std::string() : result.error;
+        // In place now: the choice follows the installation again.
+        if (result.ok)
+            m_checkpointId.clear();
         refresh();
     });
 
@@ -305,6 +308,31 @@ void SetupPage::buildServerStep(Widget* page)
 
 void SetupPage::buildModelStep(Widget* page)
 {
+    const ControlStyle style = controlStyle();
+    const int indent = style.radioButtonSize + style.toggleTextGap;
+
+    // Which checkpoint, where the server's models.json offers a choice: its
+    // options come with the manifest (refreshCheckpoints()). Kept short, so
+    // the step still fits the setup's window.
+    m_checkpointCard = new Card(page);
+    m_checkpointList = PageKit::column(m_checkpointCard, 8);
+    m_checkpointCard->contentLayout()->addWidget(m_checkpointList);
+    m_switchNote = PageKit::label(m_checkpointCard, "", TextStyle::Caption, TextRole::Primary, true);
+    m_checkpointCard->contentLayout()->addWidget(m_switchNote);
+    page->layout()->addWidget(m_checkpointCard);
+    m_checkpoint->selectionChanged.connect(this, [this](int index) {
+        if (m_syncingCheckpoint || index < 0 || index >= static_cast<int>(m_checkpointRows.size()))
+            return;
+        m_checkpointId = m_checkpointRows[static_cast<size_t>(index)].id;
+        // What the folder holds of this checkpoint's files.
+        if (!m_sourceFolder.empty()) {
+            m_scanResult->setText("Looking through the folder");
+            m_scanResult->setTextRole(TextRole::Secondary);
+            m_controller->scanModelSource(m_sourceFolder, selectedCheckpoint());
+        }
+        refresh();
+    });
+
     // Already in place.
     m_modelDoneCard = new Card(page);
     Widget* doneRow = PageKit::row(m_modelDoneCard, 12);
@@ -322,8 +350,6 @@ void SetupPage::buildModelStep(Widget* page)
     // Where the files come from. What each choice says stands under its
     // text, past the circle, as WinUI lines up a radio button's content.
     m_modelChoice = new Card(page);
-    const ControlStyle style = controlStyle();
-    const int indent = style.radioButtonSize + style.toggleTextGap;
     m_download = new RadioButton("Download the model", m_modelChoice);
     m_modelChoice->contentLayout()->addWidget(m_download);
     Widget* downloadBody = PageKit::column(m_modelChoice, 8);
@@ -427,6 +453,7 @@ void SetupPage::restart()
 {
     m_serverError.clear();
     m_modelError.clear();
+    m_checkpointId.clear();
     m_controller->reinspect();
     if (m_settings)
         m_loadOnStart->setChecked(m_settings->startOnLaunch());
@@ -608,26 +635,59 @@ void SetupPage::refreshModel()
     const ServerController::Installation& installed = m_controller->installation();
     const bool running = m_controller->modelInstallRunning();
     const bool complete = installed.modelsComplete();
-    const int64_t total = installed.manifest ? installed.manifest->totalBytes() : 0;
-    const int files = installed.manifest ? static_cast<int>(installed.manifest->files.size()) : 0;
+    const ModelCheckpoints* choices =
+        installed.manifest && installed.manifest->checkpoints ? &*installed.manifest->checkpoints
+                                                              : nullptr;
+    const std::string selected = selectedCheckpoint();
+    // The files of the checkpoint picked, as against those of the one in
+    // place: picking the other one is a switch, with its own download.
+    const ModelInstaller::Status& chosen = installed.modelsFor(selected);
+    const bool switching = complete && selected != installed.checkpoint;
+    const int64_t total = chosen.bytesTotal;
 
-    m_modelDoneCard->setVisible(complete && !running);
-    m_modelDoneDetail->setText(DisplayText::bytes(total) + " in " + std::to_string(files)
-                               + " files, checked.");
-    m_modelChoice->setVisible(!complete && !running);
+    refreshCheckpoints();
+    m_checkpointCard->setVisible(choices && !running);
+
+    // The installation's own checkpoint, all its files there (checked or
+    // not): what a switch removes once the other one is in place.
+    const ModelCheckpoint* inPlace = nullptr;
+    if (choices && installed.models.files > 0 && installed.models.present == installed.models.files)
+        inPlace = choices->find(installed.checkpoint);
+    const ModelCheckpoint* picked = choices ? choices->find(selected) : nullptr;
+    const bool useFolder = m_source->selectedIndex() == 1;
+    // What is there is checked, not fetched again; a stopped file goes on.
+    const int64_t have = chosen.bytesPresent + chosen.bytesPartial;
+    const int64_t missing = std::max<int64_t>(0, total - have);
+    const bool otherInPlace = inPlace && picked && inPlace != picked;
+    if (otherInPlace) {
+        m_switchNote->setText(picked->name + "'s files (" + DisplayText::bytes(missing) + ") are "
+                              + (useFolder ? "taken from the folder you choose or downloaded"
+                                           : "downloaded")
+                              + ", and " + inPlace->name
+                              + "'s files are removed once they are all in place.");
+        m_switchNote->show();
+    } else {
+        m_switchNote->hide();
+    }
+
+    m_modelDoneCard->setVisible(complete && !switching && !running);
+    const ModelCheckpoint* installedChoice = choices ? choices->find(installed.checkpoint) : nullptr;
+    m_modelDoneDetail->setText((installedChoice ? "The " + installedChoice->name + " checkpoint: "
+                                                : std::string())
+                               + DisplayText::bytes(installed.models.bytesTotal) + " in "
+                               + std::to_string(installed.models.files) + " files, checked.");
+    m_modelChoice->setVisible((!complete || switching) && !running);
     m_modelProgressCard->setVisible(running);
 
-    // What is there is checked, not fetched again; a stopped file goes on.
-    const int64_t have = installed.models.bytesPresent + installed.models.bytesPartial;
-    const int64_t missing = std::max<int64_t>(0, total - have);
     m_downloadDetail->setText(
         have > 0
             ? DisplayText::bytes(missing) + " still to get from Hugging Face, of "
                 + DisplayText::bytes(total) + ". What is there already is kept."
             : DisplayText::bytes(total) + " from Hugging Face. A download that stops resumes "
                                          "where it left off.");
+    // The switch's note says what the download is.
+    m_downloadDetail->setVisible(!otherInPlace);
 
-    const bool useFolder = m_source->selectedIndex() == 1;
     m_folderRow->setEnabled(useFolder);
     m_scanResult->setVisible(useFolder && !m_sourceFolder.empty()
                              && !m_scanResult->text().empty());
@@ -643,10 +703,13 @@ void SetupPage::refreshModel()
         m_modelAction->setIcon(std::string());
         m_modelAction->show();
         m_modelAction->setEnabled(true);
-    } else if (complete) {
+    } else if (complete && !switching) {
         m_modelAction->hide();
     } else {
-        m_modelAction->setText(useFolder ? "Use these files" : have > 0 ? "Resume" : "Download");
+        // The files a switch keeps (the drafter's, say) are no download
+        // stopped part way.
+        const bool resumes = chosen.bytesPartial > 0 || (have > 0 && !otherInPlace);
+        m_modelAction->setText(useFolder ? "Use these files" : resumes ? "Resume" : "Download");
         m_modelAction->setKind(PushButton::Kind::Accent);
         m_modelAction->setIcon(useFolder ? std::string() : std::string(":/nibbler/icons/download.svg"));
         m_modelAction->show();
@@ -676,6 +739,89 @@ void SetupPage::refreshModel()
     } else {
         m_modelInfo->hide();
     }
+}
+
+std::string SetupPage::selectedCheckpoint() const
+{
+    const ServerController::Installation& installed = m_controller->installation();
+    if (!installed.manifest || !installed.manifest->checkpoints)
+        return {};
+    if (!m_checkpointId.empty() && installed.manifest->checkpoints->find(m_checkpointId))
+        return m_checkpointId;
+    return installed.checkpoint;
+}
+
+void SetupPage::refreshCheckpoints()
+{
+    const ServerController::Installation& installed = m_controller->installation();
+    const ModelCheckpoints* choices =
+        installed.manifest && installed.manifest->checkpoints ? &*installed.manifest->checkpoints
+                                                              : nullptr;
+
+    // Built anew only when the server's package offers other choices.
+    std::vector<std::string> ids;
+    if (choices)
+        for (const ModelCheckpoint& choice : choices->choices)
+            ids.push_back(choice.id);
+    bool same = ids.size() == m_checkpointRows.size();
+    for (size_t i = 0; same && i < ids.size(); ++i)
+        same = ids[i] == m_checkpointRows[i].id;
+    if (!same) {
+        m_syncingCheckpoint = true;
+        for (CheckpointRow& row : m_checkpointRows)
+            delete row.box;
+        m_checkpointRows.clear();
+        const ControlStyle style = controlStyle();
+        const int indent = style.radioButtonSize + style.toggleTextGap;
+        for (const std::string& id : ids) {
+            // As the source choice below: the name by the circle, what it
+            // is under the name, past the circle.
+            CheckpointRow row;
+            row.id = id;
+            row.box = PageKit::column(m_checkpointList, 0);
+            Widget* head = PageKit::row(row.box, 8);
+            row.button = new RadioButton("", head);
+            head->layout()->addWidget(row.button, 0, AlignVCenter);
+            row.badge = PageKit::label(head, "Recommended", TextStyle::Caption, TextRole::Accent);
+            head->layout()->addWidget(row.badge, 0, AlignVCenter);
+            head->layout()->addWidget(PageKit::stretch(head), 1);
+            row.size = PageKit::label(head, "", TextStyle::Caption, TextRole::Secondary);
+            head->layout()->addWidget(row.size, 0, AlignVCenter);
+            row.box->layout()->addWidget(head);
+            Widget* body = PageKit::column(row.box, 0);
+            body->layout()->setContentsMargins(indent, 0, 0, 0);
+            row.detail = PageKit::label(body, "", TextStyle::Caption, TextRole::Secondary, true);
+            body->layout()->addWidget(row.detail);
+            row.box->layout()->addWidget(body);
+            m_checkpointList->layout()->addWidget(row.box);
+            m_checkpoint->addButton(row.button);
+            m_checkpointRows.push_back(row);
+        }
+        m_syncingCheckpoint = false;
+    }
+    if (!choices)
+        return;
+
+    const std::string selected = selectedCheckpoint();
+    const bool complete = installed.modelsComplete();
+    int selectedIndex = -1;
+    for (size_t i = 0; i < m_checkpointRows.size(); ++i) {
+        CheckpointRow& row = m_checkpointRows[i];
+        const ModelCheckpoint& choice = choices->choices[i];
+        row.button->setText(choice.name);
+        row.badge->setVisible(choice.id == choices->defaultId);
+        row.detail->setText(choice.detail);
+        row.detail->setVisible(!choice.detail.empty());
+        const std::string size = DisplayText::bytes(choice.totalBytes());
+        row.size->setText(complete && choice.id == installed.checkpoint ? "Installed \xc2\xb7 " + size
+                                                                        : size);
+        row.button->setEnabled(!m_controller->installing());
+        if (choice.id == selected)
+            selectedIndex = static_cast<int>(i);
+    }
+    m_syncingCheckpoint = true;
+    m_checkpoint->setSelectedIndex(selectedIndex);
+    m_syncingCheckpoint = false;
 }
 
 void SetupPage::refreshFooter()
@@ -737,7 +883,7 @@ void SetupPage::chooseModelFolder()
     m_scanResult->setText("Looking through the folder");
     m_scanResult->setTextRole(TextRole::Secondary);
     m_source->setSelectedIndex(1);
-    m_controller->scanModelSource(m_sourceFolder);
+    m_controller->scanModelSource(m_sourceFolder, selectedCheckpoint());
     refresh();
 }
 
@@ -752,7 +898,7 @@ void SetupPage::startModelJob()
     m_modelProgress->setIndeterminate(true);
     m_modelDetail->setText({});
     m_modelFile->setText({});
-    m_controller->installModels(useFolder ? m_sourceFolder : std::string());
+    m_controller->installModels(useFolder ? m_sourceFolder : std::string(), selectedCheckpoint());
     refresh();
 }
 

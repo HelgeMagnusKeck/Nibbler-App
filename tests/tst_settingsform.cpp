@@ -35,6 +35,7 @@ std::string& textOf(SettingsForm& form, SettingsField field)
     case SettingsField::Ctx: return form.ctx;
     case SettingsField::Slots: return form.slots;
     case SettingsField::KvGib: return form.kvGib;
+    case SettingsField::HostCacheGib: return form.hostCacheGib;
     case SettingsField::W4File: return form.w4File;
     case SettingsField::ImageMaxPixels: return form.imageMaxPixels;
     case SettingsField::ImageCacheMib: return form.imageCacheMib;
@@ -81,6 +82,18 @@ ServerSettings everythingSet()
     s.trustedOrigins = { "https://example.com" };
     s.buildInfo = "Nibbler 0.2.1 (test)";
     s.promptK8 = "off";
+    s.promptChunk = 16384;
+    s.kv8 = true;
+    s.promptR16 = true;
+    s.promptGdnc = true;
+    // On by default: away from it is off.
+    s.promptK4x2 = false;
+    s.promptA16 = true;
+    s.promptK8Min = 0;
+    s.copyWide = true;
+    s.snapStride = true;
+    s.hostCacheGib = 8;
+    s.qsaKey16 = true;
     return s;
 }
 
@@ -100,10 +113,29 @@ NIBBLER_TEST_CASE(theDefaultsAreTheServers)
     // Pictures from links: on.
     NIBBLER_VERIFY(form.imageFetch);
     NIBBLER_VERIFY(!form.lateSystemAsUser);
+    // The server's own prompt chunk, 8192.
+    NIBBLER_VERIFY(!form.largePromptChunks);
+    // The 16-bit conversation cache.
+    NIBBLER_VERIFY(!form.kv8);
+    // 32-bit streams and the token-by-token scan while reading.
+    NIBBLER_VERIFY(!form.promptR16);
+    NIBBLER_VERIFY(!form.promptGdnc);
+    // The experts' inputs as two 4-bit terms (on, as servers from 0.4.2
+    // run them), the attention in two passes.
+    NIBBLER_VERIFY(form.promptK4x2);
+    NIBBLER_VERIFY(!form.promptA16);
+    // Short prompts on the 4-bit path, the server's 4096.
+    NIBBLER_VERIFY(!form.shortPromptsK8);
+    // Narrow copy rounds, the server's own.
+    NIBBLER_VERIFY(!form.copyWide);
+    // No snapshots along reads, no RAM cache, no index copy: the server's
+    // own.
+    NIBBLER_VERIFY(!form.snapStride);
+    NIBBLER_VERIFY(!form.qsaKey16);
     for (const std::string* text :
          { &form.apiKey, &form.allowedHosts, &form.trustedOrigins, &form.w4File, &form.promptK8,
            &form.imageMaxPixels, &form.imageCacheMib, &form.thinkingLoop, &form.answerRoom,
-           &form.alias, &form.buildInfo })
+           &form.alias, &form.buildInfo, &form.hostCacheGib })
         NIBBLER_COMPARE(*text, std::string());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -169,6 +201,56 @@ NIBBLER_TEST_CASE(theCacheTakesGibWithAPointOrAComma)
     form.kvGib = "12,5";
     NIBBLER_COMPARE(form.toSettings().kvGib, 12.5);
     NIBBLER_VERIFY(!form.isDefault(SettingsField::KvGib));
+}
+
+// The RAM cache: GiB from 0 to 32, with a point or a comma; empty or 0 is
+// off, and leaves the key out.
+NIBBLER_TEST_CASE(theRamCacheTakesGibFrom0To32)
+{
+    const char* const gib = "Enter a number of GiB from 0 to 32, or leave it empty.";
+    checkCases({
+        { SettingsField::HostCacheGib, "", "" },
+        { SettingsField::HostCacheGib, "  ", "" },
+        { SettingsField::HostCacheGib, "0", "" },
+        { SettingsField::HostCacheGib, "8", "" },
+        { SettingsField::HostCacheGib, "0,5", "" },
+        { SettingsField::HostCacheGib, " 2.5 ", "" },
+        { SettingsField::HostCacheGib, "32", "" },
+        { SettingsField::HostCacheGib, "32.5", gib },
+        { SettingsField::HostCacheGib, "-1", gib },
+        { SettingsField::HostCacheGib, "lots", gib },
+        { SettingsField::HostCacheGib, "8 GiB", gib },
+    });
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.isDefault(SettingsField::HostCacheGib));
+    NIBBLER_COMPARE(form.toSettings().hostCacheGib, 0.0);
+    // 0 typed is off, as nothing typed.
+    form.hostCacheGib = "0";
+    NIBBLER_VERIFY(form.isDefault(SettingsField::HostCacheGib));
+    NIBBLER_VERIFY(form.toSettings() == ServerSettings());
+    // A comma is read as the point; nothing else moves.
+    form.hostCacheGib = "8,5";
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::HostCacheGib));
+    ServerSettings on = form.toSettings();
+    NIBBLER_COMPARE(on.hostCacheGib, 8.5);
+    on.hostCacheGib = 0;
+    NIBBLER_VERIFY(on == ServerSettings());
+    // Shown as the server reads it.
+    ServerSettings eight;
+    eight.hostCacheGib = 8;
+    NIBBLER_COMPARE(SettingsForm::fromSettings(eight).hostCacheGib, std::string("8"));
+    // More than the page offers, from the file: shown, and asked to be
+    // changed before it is saved; what was saved stays meanwhile.
+    ServerSettings more;
+    more.hostCacheGib = 48;
+    SettingsForm fromFile = SettingsForm::fromSettings(more);
+    NIBBLER_COMPARE(fromFile.hostCacheGib, std::string("48"));
+    NIBBLER_COMPARE(fromFile.problem(SettingsField::HostCacheGib), std::string(gib));
+    NIBBLER_COMPARE(fromFile.toSettings(more).hostCacheGib, 48.0);
+    // Back to the default: empty, off.
+    form.resetField(SettingsField::HostCacheGib);
+    NIBBLER_COMPARE(form.hostCacheGib, std::string());
+    NIBBLER_COMPARE(form.toSettings(eight).hostCacheGib, 0.0);
 }
 
 NIBBLER_TEST_CASE(optionalNumbersMayBeLeftEmpty)
@@ -390,6 +472,17 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_VERIFY(!form.images);
     NIBBLER_VERIFY(!form.imageFetch);
     NIBBLER_VERIFY(form.lateSystemAsUser);
+    NIBBLER_VERIFY(form.largePromptChunks);
+    NIBBLER_VERIFY(form.kv8);
+    NIBBLER_VERIFY(form.promptR16);
+    NIBBLER_VERIFY(form.promptGdnc);
+    NIBBLER_VERIFY(!form.promptK4x2);
+    NIBBLER_VERIFY(form.promptA16);
+    NIBBLER_VERIFY(form.shortPromptsK8);
+    NIBBLER_VERIFY(form.copyWide);
+    NIBBLER_VERIFY(form.snapStride);
+    NIBBLER_COMPARE(form.hostCacheGib, std::string("8"));
+    NIBBLER_VERIFY(form.qsaKey16);
     NIBBLER_VERIFY(form.valid());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -433,6 +526,175 @@ NIBBLER_TEST_CASE(aFieldWithAProblemKeepsWhatWasSaved)
     NIBBLER_COMPARE(form.toSettings(saved).promptK8, std::string("on"));
 }
 
+NIBBLER_TEST_CASE(largerPromptChunksAreASwitchFor16384)
+{
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.isDefault(SettingsField::PromptChunk));
+    NIBBLER_COMPARE(form.problem(SettingsField::PromptChunk), std::string());
+    NIBBLER_COMPARE(form.toSettings().promptChunk, 0);
+
+    form.largePromptChunks = true;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::PromptChunk));
+    NIBBLER_VERIFY(form.valid());
+    const ServerSettings on = form.toSettings();
+    NIBBLER_COMPARE(on.promptChunk, ServerLimits::kPromptChunkLarge);
+    NIBBLER_COMPARE(on.promptChunk, 16384);
+    // Nothing else changes with it.
+    ServerSettings rest = on;
+    rest.promptChunk = 0;
+    NIBBLER_VERIFY(rest == ServerSettings());
+    NIBBLER_VERIFY(SettingsForm::fromSettings(on).largePromptChunks);
+
+    // Off again: 0, the server's own, whatever was saved.
+    form.largePromptChunks = false;
+    NIBBLER_COMPARE(form.toSettings(on).promptChunk, 0);
+    form.largePromptChunks = true;
+    form.resetField(SettingsField::PromptChunk);
+    NIBBLER_VERIFY(!form.largePromptChunks);
+    NIBBLER_COMPARE(form.toSettings(on).promptChunk, 0);
+
+    // Only 16384 is the switch on: another chunk (none is read from the
+    // file) shows as off.
+    ServerSettings other;
+    other.promptChunk = 8192;
+    NIBBLER_VERIFY(!SettingsForm::fromSettings(other).largePromptChunks);
+}
+
+NIBBLER_TEST_CASE(shortPromptsOnTheEightBitPathAreASwitchFor0)
+{
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.isDefault(SettingsField::PromptK8Min));
+    NIBBLER_COMPARE(form.problem(SettingsField::PromptK8Min), std::string());
+    NIBBLER_VERIFY(!form.toSettings().promptK8Min);
+
+    form.shortPromptsK8 = true;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::PromptK8Min));
+    NIBBLER_VERIFY(form.valid());
+    const ServerSettings on = form.toSettings();
+    NIBBLER_VERIFY(on.promptK8Min.has_value());
+    NIBBLER_COMPARE(on.promptK8Min.value_or(-1), 0);
+    // Nothing else changes with it.
+    ServerSettings rest = on;
+    rest.promptK8Min.reset();
+    NIBBLER_VERIFY(rest == ServerSettings());
+    NIBBLER_VERIFY(SettingsForm::fromSettings(on).shortPromptsK8);
+
+    // Off again: left out, the server's own 4096, whatever was saved.
+    form.shortPromptsK8 = false;
+    NIBBLER_VERIFY(!form.toSettings(on).promptK8Min);
+    form.shortPromptsK8 = true;
+    form.resetField(SettingsField::PromptK8Min);
+    NIBBLER_VERIFY(!form.shortPromptsK8);
+    NIBBLER_VERIFY(!form.toSettings(on).promptK8Min);
+
+    // Only 0 is the switch on: another value (none is read from the file)
+    // shows as off.
+    ServerSettings other;
+    other.promptK8Min = ServerLimits::kPromptK8MinDefault;
+    NIBBLER_VERIFY(!SettingsForm::fromSettings(other).shortPromptsK8);
+    other.promptK8Min = 1024;
+    NIBBLER_VERIFY(!SettingsForm::fromSettings(other).shortPromptsK8);
+}
+
+NIBBLER_TEST_CASE(theEightBitCacheIsASwitch)
+{
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.isDefault(SettingsField::Kv8));
+    NIBBLER_COMPARE(form.problem(SettingsField::Kv8), std::string());
+    NIBBLER_VERIFY(!form.toSettings().kv8);
+
+    form.kv8 = true;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::Kv8));
+    NIBBLER_VERIFY(form.valid());
+    const ServerSettings on = form.toSettings();
+    NIBBLER_VERIFY(on.kv8);
+    ServerSettings rest = on;
+    rest.kv8 = false;
+    NIBBLER_VERIFY(rest == ServerSettings());
+    NIBBLER_VERIFY(SettingsForm::fromSettings(on).kv8);
+
+    form.kv8 = false;
+    NIBBLER_VERIFY(!form.toSettings(on).kv8);
+    form.kv8 = true;
+    form.resetField(SettingsField::Kv8);
+    NIBBLER_VERIFY(!form.kv8);
+    NIBBLER_VERIFY(!form.toSettings(on).kv8);
+}
+
+// The 16-bit streams, the chunked scan, the 16-bit attention, the wide
+// copy rounds, the snapshots along long reads and the index copy: switches
+// as the 8-bit cache is (the two-term 4-bit experts, on by default, below).
+NIBBLER_TEST_CASE(theReadingSwitchesAreSwitches)
+{
+    struct Row {
+        SettingsField field;
+        bool SettingsForm::* formFlag;
+        bool ServerSettings::* settingsFlag;
+    };
+    const Row rows[] = {
+        { SettingsField::PromptR16, &SettingsForm::promptR16, &ServerSettings::promptR16 },
+        { SettingsField::PromptGdnc, &SettingsForm::promptGdnc, &ServerSettings::promptGdnc },
+        { SettingsField::PromptA16, &SettingsForm::promptA16, &ServerSettings::promptA16 },
+        { SettingsField::CopyWide, &SettingsForm::copyWide, &ServerSettings::copyWide },
+        { SettingsField::SnapStride, &SettingsForm::snapStride, &ServerSettings::snapStride },
+        { SettingsField::QsaKey16, &SettingsForm::qsaKey16, &ServerSettings::qsaKey16 },
+    };
+    for (const Row& row : rows) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(row.field)));
+        SettingsForm form = SettingsForm::defaults();
+        NIBBLER_VERIFY(form.isDefault(row.field));
+        NIBBLER_COMPARE(form.problem(row.field), std::string());
+        NIBBLER_VERIFY(!(form.toSettings().*row.settingsFlag));
+
+        form.*row.formFlag = true;
+        NIBBLER_VERIFY(!form.isDefault(row.field));
+        NIBBLER_VERIFY(form.valid());
+        const ServerSettings on = form.toSettings();
+        NIBBLER_VERIFY(on.*row.settingsFlag);
+        // Nothing else moved.
+        ServerSettings rest = on;
+        rest.*row.settingsFlag = false;
+        NIBBLER_VERIFY(rest == ServerSettings());
+        NIBBLER_VERIFY(SettingsForm::fromSettings(on).*row.formFlag);
+
+        form.*row.formFlag = false;
+        NIBBLER_VERIFY(!(form.toSettings(on).*row.settingsFlag));
+        form.*row.formFlag = true;
+        form.resetField(row.field);
+        NIBBLER_VERIFY(!(form.*row.formFlag));
+        NIBBLER_VERIFY(!(form.toSettings(on).*row.settingsFlag));
+    }
+}
+
+// The two-term 4-bit experts: a switch that is on by default; Reset to
+// defaults turns it back on.
+NIBBLER_TEST_CASE(theTwoTermExpertsAreASwitchThatIsOnByDefault)
+{
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.promptK4x2);
+    NIBBLER_VERIFY(form.isDefault(SettingsField::PromptK4x2));
+    NIBBLER_COMPARE(form.problem(SettingsField::PromptK4x2), std::string());
+    NIBBLER_VERIFY(form.toSettings().promptK4x2);
+
+    form.promptK4x2 = false;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::PromptK4x2));
+    NIBBLER_VERIFY(form.valid());
+    const ServerSettings off = form.toSettings();
+    NIBBLER_VERIFY(!off.promptK4x2);
+    // Nothing else moved.
+    ServerSettings rest = off;
+    rest.promptK4x2 = true;
+    NIBBLER_VERIFY(rest == ServerSettings());
+    NIBBLER_VERIFY(!SettingsForm::fromSettings(off).promptK4x2);
+
+    form.promptK4x2 = true;
+    NIBBLER_VERIFY(form.toSettings(off).promptK4x2);
+    form.promptK4x2 = false;
+    form.resetField(SettingsField::PromptK4x2);
+    NIBBLER_VERIFY(form.promptK4x2);
+    NIBBLER_VERIFY(form.toSettings(off).promptK4x2);
+}
+
 NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
 {
     struct Row {
@@ -451,6 +713,18 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         { SettingsField::W4File, "" },
         // An environment variable, not an option.
         { SettingsField::PromptK8, "" },
+        // At the end of Model and memory.
+        { SettingsField::PromptChunk, "--prompt-chunk" },
+        { SettingsField::Kv8, "--kv8" },
+        { SettingsField::PromptR16, "--prompt-r16" },
+        { SettingsField::PromptGdnc, "--prompt-gdnc" },
+        { SettingsField::PromptK4x2, "--prompt-k4x2" },
+        { SettingsField::PromptA16, "--prompt-a16" },
+        { SettingsField::PromptK8Min, "--prompt-k8-min" },
+        { SettingsField::CopyWide, "--copy-wide" },
+        { SettingsField::SnapStride, "--snap-stride" },
+        { SettingsField::HostCacheGib, "--host-cache-gib" },
+        { SettingsField::QsaKey16, "--qsa-key16" },
         { SettingsField::Images, "--no-vision" },
         { SettingsField::ImageFetch, "--no-image-fetch" },
         { SettingsField::ImageMaxPixels, "--image-max-pixels" },

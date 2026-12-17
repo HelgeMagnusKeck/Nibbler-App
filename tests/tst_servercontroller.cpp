@@ -194,3 +194,122 @@ NIBBLER_TEST_CASE(modelFilesFromAFolderMakeItReady)
     NIBBLER_VERIFY(controller.installation().ready());
     NIBBLER_VERIFY(controller.canStart());
 }
+
+namespace {
+
+std::string entryFor(const std::string& dir, const std::string& name, const std::string& body)
+{
+    return R"({"dir": ")" + dir + R"(", "name": ")" + name + R"(", "size": )"
+         + std::to_string(body.size()) + R"(, "sha256": ")" + Sha256::hex(body.data(), body.size())
+         + R"(", "source": {"repo": "example/)" + dir + R"(", "commit": "0123456789abcdef", )"
+         + R"("path": ")" + name + R"("}})";
+}
+
+const std::string kOldShard = kWeights + "old";
+const std::string kNewShard = kWeights + "the new one";
+const std::string kDraft = "a drafter's weights";
+
+// An installation's program whose models.json offers a choice of
+// checkpoint for the folder q: "new", the default, and "old", which
+// "files" lists for applications that know no choice; d's file is
+// common to both.
+void writeProgramWithCheckpoints(const std::string& root)
+{
+    writeFile(root + "/bin/nibbler.exe", "not a program");
+    writeFile(root + "/package.json", R"({"version": "0.3.1", "commit": "abc1234"})");
+    writeFile(root + "/models.json",
+              R"({"format": 1, "files": [)" + entryFor("d", "draft.safetensors", kDraft) + ", "
+                  + entryFor("q", "model-00001-of-00002.safetensors", kOldShard)
+                  + R"(], "checkpoints": {"dir": "q", "default": "new", "choices": [)"
+                  + R"({"id": "new", "name": "New", "files": [)"
+                  + entryFor("q", "model-00001-of-00001.safetensors", kNewShard) + "]}, "
+                  + R"({"id": "old", "name": "Old", "files": [)"
+                  + entryFor("q", "model-00001-of-00002.safetensors", kOldShard) + "]}]}}");
+}
+
+// Runs a model job and waits for its end.
+ModelInstallResult installAndWait(ServerController& controller, const std::string& source,
+                                  const std::string& checkpoint)
+{
+    bool finished = false;
+    ModelInstallResult result;
+    ScopedConnection connection = controller.modelInstallFinished.connect(
+        [&](const ModelInstallResult& r) {
+            result = r;
+            finished = true;
+        });
+    if (!controller.installModels(source, checkpoint))
+        return result;
+    waitFor([&finished] { return finished; });
+    return result;
+}
+
+} // namespace
+
+// With a choice of checkpoint: nothing there goes by the default; either
+// checkpoint in place makes the installation ready; installing the other
+// one switches to it and takes the first one's shard away.
+NIBBLER_TEST_CASE(eitherCheckpointInPlaceIsAnInstalledModel)
+{
+    TempDir dir("nibbler-controller");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    writeProgramWithCheckpoints(root);
+    const std::string source = dir.path() + "/Downloads";
+    writeFile(source + "/model-00001-of-00002.safetensors", kOldShard);
+    writeFile(source + "/model-00001-of-00001.safetensors", kNewShard);
+    writeFile(source + "/draft.safetensors", kDraft);
+
+    ServerController controller(settings.server());
+    const ServerController::Installation& installed = controller.installation();
+    NIBBLER_VERIFY(installed.manifest.has_value());
+    NIBBLER_VERIFY(installed.manifest->checkpoints.has_value());
+    NIBBLER_COMPARE(installed.checkpoint, std::string("new"));
+    NIBBLER_COMPARE(installed.checkpointModels.size(), size_t(2));
+    NIBBLER_COMPARE(installed.models.files, 2);
+    NIBBLER_COMPARE(installed.models.bytesTotal,
+                    static_cast<int64_t>(kDraft.size() + kNewShard.size()));
+    NIBBLER_COMPARE(installed.modelsFor("old").bytesTotal,
+                    static_cast<int64_t>(kDraft.size() + kOldShard.size()));
+    NIBBLER_VERIFY(!installed.modelsComplete());
+
+    // What the folder holds of the checkpoint asked for.
+    bool scanned = false;
+    ModelInstaller::SourceScan scan;
+    ScopedConnection scanConnection = controller.modelSourceScanned.connect(
+        [&](const std::string&, const ModelInstaller::SourceScan& found) {
+            scan = found;
+            scanned = true;
+        });
+    controller.scanModelSource(source, "old");
+    NIBBLER_VERIFY(waitFor([&scanned] { return scanned; }));
+    NIBBLER_COMPARE(scan.files, 2);
+    NIBBLER_COMPARE(scan.found, 2);
+
+    // A checkpoint the manifest does not offer: no job.
+    NIBBLER_VERIFY(!controller.installModels(source, "nvidia"));
+    NIBBLER_VERIFY(!controller.installing());
+
+    const ModelInstallResult old = installAndWait(controller, source, "old");
+    NIBBLER_VERIFY(old.ok);
+    NIBBLER_COMPARE(installed.checkpoint, std::string("old"));
+    NIBBLER_VERIFY(installed.modelsComplete());
+    NIBBLER_VERIFY(installed.ready());
+    NIBBLER_VERIFY(controller.canStart());
+    NIBBLER_VERIFY(!installed.modelsFor("new").complete());
+
+    const ModelInstallResult fresh = installAndWait(controller, source, "new");
+    NIBBLER_VERIFY(fresh.ok);
+    NIBBLER_COMPARE(fresh.kept, 1);
+    NIBBLER_COMPARE(installed.checkpoint, std::string("new"));
+    NIBBLER_VERIFY(installed.ready());
+    NIBBLER_VERIFY(Paths::isFile(root + "/models/q/model-00001-of-00001.safetensors"));
+    NIBBLER_VERIFY(!Paths::isFile(root + "/models/q/model-00001-of-00002.safetensors"));
+    NIBBLER_VERIFY(!installed.modelsFor("old").complete());
+
+    // Without a checkpoint named, the job is the installation's own.
+    const ModelInstallResult again = installAndWait(controller, std::string(), std::string());
+    NIBBLER_VERIFY(again.ok);
+    NIBBLER_COMPARE(again.kept, 2);
+}

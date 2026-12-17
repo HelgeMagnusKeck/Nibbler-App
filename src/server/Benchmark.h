@@ -24,7 +24,9 @@ namespace nibbler {
 // - Reading: prompts of about 4K, 32K and 128K tokens of source code, each
 //   started with a new mark so no cache answers it. Judged by the speed the
 //   prompt is read at (timings.prompt_per_second).
-// - At once: the C# new code request 1, 2, 4 and 8 times at the same moment.
+// - At once: the C# new code request n times at the same moment, for every
+//   n up to 32; the page shows 1, 2, 4, 8, 16 and 32 up to the requests at
+//   once set (and 8 at the least), and the count set itself.
 //   Judged by all the tokens written over the test's time.
 //
 // Every request streams, with the running timings in each event, at seed 42
@@ -46,6 +48,26 @@ struct BenchmarkTest {
 };
 
 const std::vector<BenchmarkTest>& benchmarkTests();
+
+// About how many tokens `test`'s prompt takes, a little on the high side:
+// the samples run about 3.8 characters a token (the 128K read is 133,135
+// tokens on Nibbler), and the chat template and the run's mark a few more.
+int benchmarkPromptTokens(const BenchmarkTest& test);
+
+// Whether the page offers `test` to a server set to take `slots` requests
+// at once with a context of `ctx` tokens: the tests at once of 1, 2, 4, 8,
+// 16 and 32 requests up to `slots` and the server's default 8 -- more only
+// has the others wait for a slot -- and the one of `slots` requests
+// itself; a read only where its prompt fits the context (the server
+// refuses one that leaves no room to answer). `ctx` 0: not known, every
+// read is offered.
+bool benchmarkShown(const BenchmarkTest& test, int slots, int ctx = 0);
+
+// Whether a server answers an OpenAI API on 127.0.0.1:`port` (GET
+// /v1/models), Nibbler or another engine: the benchmark can measure one the
+// application did not start and does not know. Blocks for up to
+// `timeoutMs`; call it off the main thread.
+bool benchmarkServerAnswers(int port, const std::string& apiKey, int timeoutMs = 1500);
 
 // The sample files the coding tests are about (BenchmarkSamples.cpp).
 namespace BenchmarkSamples {
@@ -136,6 +158,9 @@ public:
         double peak = -1.0;
         // How much of the prompt is read, 0 to 1: the first request's.
         double readFraction = -1.0;
+        // A server that sends nothing while it reads (another engine): no
+        // reading figures until its answer begins.
+        bool silentRead = false;
     };
     struct Update {
         std::vector<Output> output;
@@ -171,6 +196,11 @@ private:
     std::atomic<bool> m_abort { false };
     std::atomic<int64_t> m_written { 0 };
     std::atomic<int64_t> m_read { 0 };
+    // A server without timings: the characters a token of its text has, for
+    // the live count; learned from each request's usage (under the lock).
+    double m_charsPerToken = 3.6;
+    // The server is not Nibbler (under the lock).
+    bool m_other = false;
 
     std::mutex m_mutex;
     // Guarded by m_mutex.

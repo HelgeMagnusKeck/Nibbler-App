@@ -16,8 +16,9 @@ how fast the server works.
   window, at a fixed size while it shows (`MainWindow::setFixedWindowSize`:
   no resizing, maximising or Snap), comes up on the first start: This PC (the server's requirements,
   `src/server/PcCheck.*`), Server (its latest release from GitHub,
-  `ServerPackageInstaller`), Model (its files from Hugging Face, or from a
-  folder the user already has, `ModelInstaller`), Done.
+  `ServerPackageInstaller`), Model (the checkpoint, where `models.json`
+  offers a choice -- docs/DEVELOPMENT.md -- and its files from Hugging
+  Face, or from a folder the user already has, `ModelInstaller`), Done.
 - **The navigation** follows it, laid out as Windows 11's Settings app
   (`src/widgets/NavigationView.*`, `NavigationStyle`): a pane at the left
   with the items, its hamburger in the title bar as WinUI puts it there

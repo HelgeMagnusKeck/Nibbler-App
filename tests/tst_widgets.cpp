@@ -19,8 +19,10 @@
 #include "widgets/PushButton.h"
 #include "widgets/RadioButton.h"
 #include "widgets/Readout.h"
+#include "widgets/XyChart.h"
 #include "widgets/ScrollArea.h"
 #include "widgets/Separator.h"
+#include "widgets/Slider.h"
 #include "widgets/Sparkline.h"
 #include "widgets/StatTile.h"
 #include "widgets/StatusGlyph.h"
@@ -213,6 +215,13 @@ NIBBLER_TEST_CASE(controlMetrics_asWindowsSetsThem)
     NIBBLER_COMPARE(style.toggleKnobHoverSize, 14);
     NIBBLER_COMPARE(style.toggleKnobPressedWidth, 17);
     NIBBLER_COMPARE(style.toggleSwitchTextGap, 12);
+    // A slider: a 4 px track, a 20 px thumb, its dot 12, 14 under the
+    // pointer and 10 pressed.
+    NIBBLER_COMPARE(style.sliderTrackHeight, 4);
+    NIBBLER_COMPARE(style.sliderThumbSize, 20);
+    NIBBLER_COMPARE(style.sliderDotSize, 12);
+    NIBBLER_COMPARE(style.sliderDotHoverSize, 14);
+    NIBBLER_COMPARE(style.sliderDotPressedSize, 10);
     // A scroll bar: a 2 px line, a 6 px thumb under the pointer, in 12 px
     // of room; a notch of the wheel is three lines of 16.
     NIBBLER_COMPARE(style.scrollBarWidth, 12);
@@ -297,6 +306,37 @@ NIBBLER_TEST_CASE(wrapText_inTheInterfaceFont)
         const std::string next = lines[i + 1].substr(0, lines[i + 1].find(' '));
         NIBBLER_VERIFY(metrics.horizontalAdvanceF(lines[i] + " " + next) > width);
     }
+}
+
+// While a run goes on the x axis keeps its least span; once its points
+// are complete it ends at the last one, so the line reaches the right edge
+// (a 26 s reading run on a 30 s axis looked unfinished); new points start
+// over with the least span.
+NIBBLER_TEST_CASE(xyChart_aFinishedRunReachesTheRightEdge)
+{
+    XyChart chart;
+    const int line = chart.addSeries("Reading, tok/s", XyChart::Scale::Left);
+    chart.setMinimumSpan(30.0);
+    NIBBLER_COMPARE(chart.xSpan(), 30.0);
+    chart.addPoint(line, 1.0, 7300.0);
+    chart.addPoint(line, 26.3, 6400.0);
+    NIBBLER_COMPARE(chart.xSpan(), 30.0);
+    chart.setFitToPoints(true);
+    NIBBLER_COMPARE(chart.xSpan(), 26.3);
+    // A run longer than the least span is unchanged either way.
+    chart.addPoint(line, 41.0, 6300.0);
+    NIBBLER_COMPARE(chart.xSpan(), 41.0);
+    // A very short run still spans a second.
+    chart.clearPoints();
+    chart.addPoint(line, 0.4, 7000.0);
+    NIBBLER_COMPARE(chart.xSpan(), 30.0);
+    chart.setFitToPoints(true);
+    NIBBLER_COMPARE(chart.xSpan(), 1.0);
+    // Cleared for the next run: the least span again, also with no points.
+    chart.clearPoints();
+    NIBBLER_COMPARE(chart.xSpan(), 30.0);
+    chart.setFitToPoints(true);
+    NIBBLER_COMPARE(chart.xSpan(), 30.0);
 }
 
 NIBBLER_TEST_CASE(label_elidesWhenItDoesNotWrap)
@@ -745,6 +785,122 @@ NIBBLER_TEST_CASE(toggleSwitch_flipsOnAClick)
     // Without text, the pill alone.
     toggle.setStateTexts("", "");
     NIBBLER_COMPARE(toggle.sizeHint(), Size(40, 32));
+}
+
+NIBBLER_TEST_CASE(slider_snapsToItsSteps)
+{
+    Slider slider;
+    NIBBLER_COMPARE(slider.stepCount(), 2);
+    NIBBLER_COMPARE(slider.value(), 0);
+    slider.setStepCount(5);
+    NIBBLER_COMPARE(slider.stepCount(), 5);
+    // On a 32 px row, as tall as a text box; as wide as its page makes it.
+    NIBBLER_COMPARE(slider.sizeHint().height, 32);
+    NIBBLER_COMPARE(slider.verticalPolicy(), SizePolicy::Fixed);
+    slider.resize(220, 32);
+
+    // The steps evenly along the track, the thumb's 20 px inside its ends:
+    // 10, 60, 110, 160, 210.
+    for (int i = 0; i < 5; ++i) {
+        NIBBLER_DATA_ROW(std::to_string(i));
+        NIBBLER_COMPARE(slider.stepPosition(i), 10.0f + 50.0f * static_cast<float>(i));
+    }
+    // An x goes to the nearest step, the steps at the ends past the track.
+    NIBBLER_COMPARE(slider.stepAt(34), 0);
+    NIBBLER_COMPARE(slider.stepAt(36), 1);
+    NIBBLER_COMPARE(slider.stepAt(219), 4);
+    NIBBLER_COMPARE(slider.stepAt(-50), 0);
+    NIBBLER_COMPARE(slider.stepAt(500), 4);
+
+    const auto move = [&slider](const Point& at) {
+        MouseEvent e;
+        e.pos = at;
+        e.buttons = static_cast<int>(MouseButton::Left);
+        slider.dispatchMouseMove(e);
+    };
+    std::vector<int> seen;
+    std::vector<int> let;
+    slider.valueChanged.connect([&seen](int index) { seen.push_back(index); });
+    slider.released.connect([&let](int index) { let.push_back(index); });
+
+    // A click on the track: the thumb to the nearest step.
+    click(&slider, Point(115, 16));
+    NIBBLER_COMPARE(slider.value(), 2);
+    NIBBLER_COMPARE(seen, (std::vector<int> { 2 }));
+    // On the step it is at: no change, but let go there.
+    click(&slider, Point(108, 16));
+    NIBBLER_COMPARE(seen, (std::vector<int> { 2 }));
+    NIBBLER_COMPARE(let, (std::vector<int> { 2, 2 }));
+
+    // A drag from step to step, on past the slider's ends, each step said
+    // once as it is reached.
+    press(&slider, Point(110, 16));
+    NIBBLER_VERIFY(slider.isPressed());
+    move(Point(130, 16));
+    NIBBLER_COMPARE(slider.value(), 2);
+    move(Point(140, 16));
+    NIBBLER_COMPARE(slider.value(), 3);
+    move(Point(150, 20));
+    move(Point(400, 16));
+    NIBBLER_COMPARE(slider.value(), 4);
+    move(Point(-30, 60));
+    NIBBLER_COMPARE(slider.value(), 0);
+    release(&slider, Point(-30, 60));
+    NIBBLER_VERIFY(!slider.isPressed());
+    NIBBLER_COMPARE(slider.value(), 0);
+    NIBBLER_COMPARE(seen, (std::vector<int> { 2, 3, 4, 0 }));
+    NIBBLER_COMPARE(let, (std::vector<int> { 2, 2, 0 }));
+    // Let go elsewhere than the last move: where it was let go.
+    press(&slider, Point(10, 16));
+    release(&slider, Point(160, 16));
+    NIBBLER_COMPARE(slider.value(), 3);
+    NIBBLER_COMPARE(let, (std::vector<int> { 2, 2, 0, 3 }));
+
+    // A move with no press, and the right button, do nothing.
+    move(Point(210, 16));
+    click(&slider, Point(210, 16), MouseButton::Right);
+    NIBBLER_COMPARE(slider.value(), 3);
+    NIBBLER_COMPARE(seen, (std::vector<int> { 2, 3, 4, 0, 3 }));
+
+    // By a call: clamped to the steps, said where it changed.
+    slider.setValue(1);
+    slider.setValue(1);
+    slider.setValue(99);
+    NIBBLER_COMPARE(slider.value(), 4);
+    slider.setValue(-1);
+    NIBBLER_COMPARE(slider.value(), 0);
+    NIBBLER_COMPARE(seen, (std::vector<int> { 2, 3, 4, 0, 3, 1, 4, 0 }));
+    // Fewer steps take a value past them back to the last; two at least.
+    slider.setValue(4);
+    slider.setStepCount(3);
+    NIBBLER_COMPARE(slider.value(), 2);
+    slider.setStepCount(1);
+    NIBBLER_COMPARE(slider.stepCount(), 2);
+    NIBBLER_COMPARE(slider.value(), 1);
+    slider.setStepCount(5);
+
+    // Under the pointer the dot grows; disabled, it does not, and the
+    // slider takes no press or drag.
+    slider.dispatchEnter(Point(10, 16));
+    NIBBLER_VERIFY(slider.isHovered());
+    const std::vector<int> before = seen;
+    const std::vector<int> letBefore = let;
+    slider.setEnabled(false);
+    NIBBLER_VERIFY(!slider.isHovered());
+    click(&slider, Point(210, 16));
+    press(&slider, Point(10, 16));
+    NIBBLER_VERIFY(!slider.isPressed());
+    move(Point(210, 16));
+    release(&slider, Point(210, 16));
+    NIBBLER_COMPARE(slider.value(), 1);
+    NIBBLER_COMPARE(seen, before);
+    NIBBLER_COMPARE(let, letBefore);
+    // Disabled mid-drag, the drag ends.
+    slider.setEnabled(true);
+    press(&slider, Point(110, 16));
+    NIBBLER_VERIFY(slider.isPressed());
+    slider.setEnabled(false);
+    NIBBLER_VERIFY(!slider.isPressed());
 }
 
 NIBBLER_TEST_CASE(radioButton_withoutAGroupStaysChecked)
@@ -1430,6 +1586,16 @@ NIBBLER_TEST_CASE(everyWidgetPaints_inBothSchemes)
     on->setOn(true);
     switchRow->addWidget(on);
     switchRow->addWidget(new ToggleSwitch);
+    // Sliders: one part way along, one disabled at its end.
+    auto* slider = new Slider;
+    slider->setStepCount(10);
+    slider->setValue(6);
+    switchRow->addWidget(slider);
+    auto* stuck = new Slider;
+    stuck->setStepCount(10);
+    stuck->setValue(9);
+    stuck->setEnabled(false);
+    switchRow->addWidget(stuck);
     auto* scroll = new ScrollArea;
     auto* scrolled = new Widget;
     scrolled->setFixedHeight(400);
