@@ -151,7 +151,8 @@ details are on the [server's page](https://github.com/HelgeMagnusKeck/Nibbler#re
 ## Against other engines
 
 The same coding tests, the same 4-bit model and the same laptop (the Surface Laptop Ultra), in tokens per second.
-All three were measured on 2026-12-17, Nibbler as server 0.4.2 with its speed options.
+All three were measured on 2026-12-17, Nibbler as server 0.4.2 with its speed options. The prose row is a second
+test by script: a short story, an essay, an explanation and a letter, and a passage translated into German.
 
 | Test (C++ / C# / JS) | Nibbler | Basalt 0.8.0 | llama.cpp b13358 |
 | --- | ---: | ---: | ---: |
@@ -160,11 +161,12 @@ All three were measured on 2026-12-17, Nibbler as server 0.4.2 with its speed op
 | Edit a file as an agent does | 543-575 | 284-314 | 77-81 |
 | Write tests | 235-289 | 161-206 | 51-66 |
 | Think, then code | 174-182 | 99-119 | 46-51 |
+| Write prose: story, essay, letter, translation | 128-160 | 77-91 | 40-48 |
 | Prefill: read a 32K-token prompt | 7,867 | 7,198 | 2,547 |
 | Prefill: read a 1M-token prompt | 5,093 | 4,051 | out of GPU memory |
 | 8 requests at once, all together | 572 | 481 | 134 |
 
-Nibbler writes faster than both in every test. In prefill (reading the prompt) Nibbler and Basalt are close, with
+Nibbler writes faster than both in every test, prose too. In prefill (reading the prompt) Nibbler and Basalt are close, with
 Nibbler ahead at most lengths and a quarter faster at 1M tokens. Every number, the longer reads up to 1M tokens and charts for every test
 are on the server's [Benchmarks](https://github.com/HelgeMagnusKeck/Nibbler/blob/HEAD/BENCHMARKS.md) page.
 
