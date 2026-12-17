@@ -165,7 +165,7 @@ All three were measured on 2026-12-17, Nibbler as server 0.4.2 with its speed op
 | 8 requests at once, all together | 572 | 481 | 134 |
 
 Nibbler writes faster than both in every test. In prefill (reading the prompt) Nibbler and Basalt are close, with
-Nibbler ahead at most lengths and a quarter faster at 1M tokens. Every number, the longer reads up to 1M tokens and a screenshot of this app's benchmark
+Nibbler ahead at most lengths and a quarter faster at 1M tokens. Every number, the longer reads up to 1M tokens and charts for every test
 are on the server's [Benchmarks](https://github.com/HelgeMagnusKeck/Nibbler/blob/HEAD/BENCHMARKS.md) page.
 
 ## Fast without shrinking the model
