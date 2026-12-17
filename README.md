@@ -27,7 +27,8 @@ opening a config file.
   server writes new code at about 250 tokens a second (a token is a piece of a word), rewrites a
   file at up to 1,250, and reads a prompt at 7,000-8,000 (about 5,000 even at a million tokens). It keeps the model's
   experts exactly as NVIDIA shipped them, and every other saving has to pass a strict quality
-  test first ([Fast without shrinking the model](#fast-without-shrinking-the-model)).
+  test first. Measured against Qwen's original BF16 model on a third-party engine, it is closer to it than
+  llama.cpp is with the same NVIDIA weights ([Fast without shrinking the model](#fast-without-shrinking-the-model)).
 - **For coding agents, with pictures and videos.** The server speaks the OpenAI and Anthropic
   APIs, with tool calls and thinking, conversations of up to 1M tokens, and pictures and videos
   (videos with FFmpeg installed).
@@ -183,20 +184,33 @@ that costs in answer quality.
 
 - **The experts stay as shipped.** The routed experts, the bulk of the model, are read in the checkpoint's own
   4-bit NVFP4, byte for byte. Nothing is re-quantized below what NVIDIA shipped.
-- **Every lossy step must pass a quality gate** against the full-precision model, on 34,860 positions of chat, code,
-  copy and agent traffic (95 % bounds): KL divergence at most 0.005 per change (0.02 for all together), the same top
-  choice on at least 99.9 % of the positions where the full model is sure, and at most +0.003 nats of next-token loss
-  per change. As shipped, all changes together measure a mean KL divergence of 0.017 and agree with the full model's
-  top choice on 99.88 % of those positions. The gate turned down 4-bit hyper-connection weights, 4-bit expert
+- **Every lossy step must pass a quality gate** against the same model run without shortcuts (NVIDIA's checkpoint as
+  shipped: the experts in NVFP4, everything else in BF16), on 34,860 positions of chat, code, copy and agent traffic
+  (95 % bounds): KL divergence at most 0.005 per change (0.02 for all together), the same top choice on at least
+  99.9 % of the positions where that model is sure, and at most +0.003 nats of next-token loss per change. As shipped,
+  all changes together measure a mean KL divergence of 0.017 and agree with its top choice on 99.88 % of those
+  positions. The gate turned down 4-bit hyper-connection weights, 4-bit expert
   activations, dynamic expert skipping and 8-bit attention value and output weights in the middle layers; a
   selection shared by many rows was not built either, because it misses 6-32 % of the attention weight.
+- **Measured against the original model.** Against Qwen's original BF16 model, run by llama.cpp (2026-12-17, 16,376
+  positions each of wikitext-2 and of code; lower KL divergence is closer):
+
+  | Engine | Mean KL divergence, prose / code | Same most likely token, prose / code |
+  | --- | ---: | ---: |
+  | Nibbler 0.4.2, as the server runs it | 0.064 / 0.027 | 89.8 % / 95.7 % |
+  | Nibbler without its own shortcuts | 0.050 / 0.020 | 91.0 % / 96.4 % |
+  | llama.cpp, the same NVIDIA NVFP4 weights | 0.076 / 0.030 | 88.8 % / 95.7 % |
+
+  Nibbler runs NVIDIA's 4-bit model closer to the original than llama.cpp does; most of the distance is NVIDIA's
+  4-bit format itself. Every number, how it was measured and what it does not cover:
+  [Accuracy against the original BF16 model](https://github.com/HelgeMagnusKeck/Nibbler#accuracy-against-the-original-bf16-model).
 - **Drafting does not change the answer.** The full model checks every drafted token: greedy answers are the same
   tokens as without drafts, sampled answers follow the same distribution (speculative sampling).
 - **Speed-ups that should change nothing are tested to change nothing.** Kernel rewrites, wide copy rounds, the
   16-bit index copy and the conversation cache are checked bit for bit against the plain path.
 - **What does cost precision is opt-in and documented.** A few options for faster prompt reading trade a little
   precision; they are off by default, and their measured cost is written next to them. One is on by default because
-  it moves long prompts *closer* to the full-precision model: the two-term 4-bit expert inputs for prompts of 4,096
+  it moves long prompts *closer* to the model without shortcuts: the two-term 4-bit expert inputs for prompts of 4,096
   tokens and more (KL divergence 0.0115 against 0.0185 without it, and reading about 4-5 % faster).
 
 The speed comes from engineering for one chip instead: kernels that stream the 4-bit weights at the GPU's read
