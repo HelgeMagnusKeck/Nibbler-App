@@ -76,6 +76,9 @@ private:
     // benchmark, the Model view.
     void showPage(int index);
     void toggleFlyout();
+    // The tray icon's orange dot: an update of the app or the server out,
+    // where the user leaves the check at start on.
+    void refreshAttention();
 
     MainWindow* m_window;
     TrayIcon* m_tray;

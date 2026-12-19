@@ -102,19 +102,48 @@ void ExpanderHeader::setPartShown(CardPart* part, bool shown)
     arrange();
 }
 
+bool ExpanderHeader::isShownOpen() const
+{
+    return m_open && (!owner() || owner()->isShownOpen());
+}
+
+bool ExpanderHeader::leavesOut(const CardPart* part) const
+{
+    return std::find(m_left.begin(), m_left.end(), part) != m_left.end();
+}
+
 void ExpanderHeader::arrange()
 {
-    CardPart* last = nullptr;
-    for (CardPart* part : m_body) {
-        const bool shown = m_open && std::find(m_left.begin(), m_left.end(), part) == m_left.end();
-        part->setVisible(shown);
+    // The whole card: a part shows where every header it is under is open
+    // and its own does not leave it out; the first and the last shown get
+    // the card's corners.
+    const std::vector<CardPart*> own(m_body.begin(), m_body.end());
+    const std::vector<CardPart*>& parts = m_cardParts ? *m_cardParts : own;
+    std::vector<CardPart*> shown;
+    for (CardPart* part : parts) {
+        ExpanderHeader* head = part->owner();
+        const bool visible = !head || (head->isShownOpen() && !head->leavesOut(part));
+        part->setVisible(visible);
         part->setCorners(0);
-        if (shown)
-            last = part;
+        if (visible)
+            shown.push_back(part);
     }
-    if (last)
-        last->setCorners(RoundBottom);
-    setCorners(last ? RoundTop : RoundAll);
+    if (!m_cardParts) {
+        // Not told its card: the old way, itself on top.
+        setCorners(shown.empty() ? RoundAll : RoundTop);
+        if (!shown.empty())
+            shown.back()->setCorners(RoundBottom);
+    } else if (!shown.empty()) {
+        int first = RoundTop, last = RoundBottom;
+        if (shown.size() == 1)
+            shown.front()->setCorners(first | last);
+        else {
+            shown.front()->setCorners(first);
+            shown.back()->setCorners(last);
+        }
+    }
+    for (CardPart* part : parts)
+        part->update();
     update();
 }
 
@@ -209,9 +238,12 @@ CardPart* CardBuilder::place(CardPart* part, bool row, const Margins& margins, i
     layout->setSpacing(12);
     part->setMinimumSize(0, minHeight);
     m_card->layout()->addWidget(part);
-    if (m_expander)
+    if (m_expander) {
         m_expander->addBody(part);
+        part->setOwner(m_expander);
+    }
     m_parts.push_back(part);
+    m_shared->push_back(part);
     return part;
 }
 
@@ -223,14 +255,23 @@ CardPart* CardBuilder::add(bool row, const Margins& margins, int minHeight)
 ExpanderHeader* CardBuilder::expander(const Margins& margins)
 {
     auto* header = new ExpanderHeader(margins.right, m_card);
+    // In the header before it, where there is one: closed with it.
     place(header, true,
           Margins { margins.left, margins.top, margins.right + ExpanderHeader::kChevronRoom, margins.bottom }, 0);
+    header->setCardParts(m_shared);
     m_expander = header;
+    if (!m_firstExpander)
+        m_firstExpander = header;
     return header;
 }
 
 void CardBuilder::header(const char* title)
 {
+    if (m_collapsible) {
+        ExpanderHeader* part = expander(Margins { kSide, kHeaderPad, kSide - 8, kHeaderPad });
+        part->layout()->addWidget(PageKit::label(part, title, TextStyle::Subtitle), 1, AlignVCenter);
+        return;
+    }
     CardPart* part = add(false, Margins { kSide, kHeaderPad, kSide, kHeaderPad }, 0);
     part->layout()->addWidget(PageKit::label(part, title, TextStyle::Subtitle));
 }
@@ -247,7 +288,14 @@ CardBuilder::Header CardBuilder::header(const char* title, const std::vector<Wid
         tallest = std::max(tallest, widget->sizeHint().height);
     const int pad = std::max(0, kHeaderPad - (tallest - line + 1) / 2);
     Header out;
-    out.part = add(true, Margins { kSide, pad, kSide, pad }, line + 2 * kHeaderPad);
+    ExpanderHeader* head = nullptr;
+    if (m_collapsible) {
+        head = expander(Margins { kSide, pad, kSide - 8, pad });
+        head->setMinimumSize(0, line + 2 * kHeaderPad);
+        out.part = head;
+    } else {
+        out.part = add(true, Margins { kSide, pad, kSide, pad }, line + 2 * kHeaderPad);
+    }
     Layout* layout = out.part->layout();
     out.title = PageKit::label(out.part, title, TextStyle::Subtitle);
     // The title whole, whatever the width: the state gives way first.
@@ -269,6 +317,8 @@ CardBuilder::Header CardBuilder::header(const char* title, const std::vector<Wid
     for (Widget* widget : trailing) {
         widget->setParent(out.part);
         layout->addWidget(widget, 0, AlignVCenter);
+        if (head)
+            head->addControl(widget);
     }
     return out;
 }
@@ -310,6 +360,9 @@ Widget* CardBuilder::finish()
             corners |= RoundBottom;
         m_parts[i]->setCorners(corners);
     }
+    // With headers that open and close: as their states say.
+    if (m_firstExpander)
+        m_firstExpander->arrangeCard();
     return m_card;
 }
 

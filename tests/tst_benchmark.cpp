@@ -378,12 +378,16 @@ NIBBLER_TEST_CASE(aGroupsHeaderBoxPicksAllItsTests)
     checkBoxes(&page, boxes);
     CheckBox* writing = nullptr;
     CheckBox* reading = nullptr;
-    std::vector<CheckBox*> writingRows, readingRows;
+    CheckBox* prose = nullptr;
+    std::vector<CheckBox*> writingRows, proseRows, readingRows;
     std::vector<CheckBox*>* rows = nullptr;
     for (CheckBox* box : boxes) {
         if (box->text() == "Writing code") {
             writing = box;
             rows = &writingRows;
+        } else if (box->text() == "Writing prose") {
+            prose = box;
+            rows = &proseRows;
         } else if (box->text() == "Prefill: reading a long prompt") {
             reading = box;
             rows = &readingRows;
@@ -393,8 +397,9 @@ NIBBLER_TEST_CASE(aGroupsHeaderBoxPicksAllItsTests)
             rows->push_back(box);
         }
     }
-    NIBBLER_VERIFY(writing && reading);
+    NIBBLER_VERIFY(writing && reading && prose);
     NIBBLER_VERIFY(writingRows.size() > 1 && !readingRows.empty());
+    NIBBLER_COMPARE(proseRows.size(), static_cast<size_t>(6));
     NIBBLER_VERIFY(writing->isChecked());
 
     writing->setChecked(false);
@@ -403,6 +408,9 @@ NIBBLER_TEST_CASE(aGroupsHeaderBoxPicksAllItsTests)
     NIBBLER_VERIFY(reading->isChecked());
     for (CheckBox* row : readingRows)
         NIBBLER_VERIFY(row->isChecked());
+    for (CheckBox* row : proseRows)
+        NIBBLER_VERIFY(row->isChecked());
+    NIBBLER_VERIFY(prose->isChecked());
 
     // One test picked again: the group's box stays clear until all are.
     writingRows[0]->setChecked(true);
@@ -457,4 +465,105 @@ NIBBLER_TEST_CASE(theReadsShownAreThoseThatFitTheContext)
             NIBBLER_COMPARE(t.description, std::string("About 124,000 tokens of source code read, then a "
                                                        "one-word answer: fits a context of 128K."));
         }
+}
+
+// The prose tests are the six of tools/prosebench.py: one request each, no
+// thinking, the limits it has, the paragraph inside the two that work on it;
+// and they are their own group, which the writing group's average leaves out.
+NIBBLER_TEST_CASE(theProseTestsAreTheScriptsSix)
+{
+    struct Expected {
+        const char* name;
+        int maxTokens;
+    };
+    const Expected expected[] = { { "Short story", 1200 }, { "Essay", 1200 },       { "Explain", 1000 },
+                                  { "Letter", 800 },       { "Rewrite prose", 1200 }, { "Translate", 1200 } };
+    std::vector<const BenchmarkTest*> prose;
+    for (const BenchmarkTest& t : benchmarkTests())
+        if (t.group == BenchmarkGroup::Prose)
+            prose.push_back(&t);
+    NIBBLER_COMPARE(prose.size(), static_cast<size_t>(6));
+    const std::string source = BenchmarkSamples::proseSource();
+    NIBBLER_VERIFY(source.find("The harbour town woke slowly") == 0);
+    NIBBLER_VERIFY(source.find('\r') == std::string::npos);
+    for (size_t i = 0; i < prose.size(); ++i) {
+        const BenchmarkTest& t = *prose[i];
+        NIBBLER_COMPARE(t.name, std::string(expected[i].name));
+        NIBBLER_COMPARE(t.maxTokens, expected[i].maxTokens);
+        NIBBLER_COMPARE(t.requests, 1);
+        NIBBLER_VERIFY(!t.think);
+        NIBBLER_VERIFY(!t.description.empty());
+        NIBBLER_VERIFY(t.expectedTokens > 0 && t.expectedTokens <= t.maxTokens);
+        // Shown at any context and slot count: a prose request is short.
+        NIBBLER_VERIFY(benchmarkShown(t, 1, 4096));
+        const bool works = t.name == "Rewrite prose" || t.name == "Translate";
+        NIBBLER_COMPARE(t.prompt.find(source) != std::string::npos, works);
+    }
+    // After the coding tests and before the reads, so the page lists them so.
+    int lastWriting = -1, firstProse = -1, firstReading = -1;
+    for (size_t i = 0; i < benchmarkTests().size(); ++i) {
+        const BenchmarkGroup g = benchmarkTests()[i].group;
+        if (g == BenchmarkGroup::Writing)
+            lastWriting = static_cast<int>(i);
+        else if (g == BenchmarkGroup::Prose && firstProse < 0)
+            firstProse = static_cast<int>(i);
+        else if (g == BenchmarkGroup::Reading && firstReading < 0)
+            firstReading = static_cast<int>(i);
+    }
+    NIBBLER_VERIFY(lastWriting < firstProse && firstProse < firstReading);
+}
+
+// The prose tests against another engine (a stream with no timings): each
+// is judged by its writing speed from the usage's tokens, as the writing
+// tests are.
+NIBBLER_TEST_CASE(theProseTestsRunAgainstAnotherServer)
+{
+    std::string stream;
+    const auto chunk = [&stream](const std::string& json) { stream += "data: " + json + "\n\n"; };
+    chunk(R"({"choices":[{"index":0,"delta":{"role":"assistant"}}]})");
+    for (int i = 0; i < 5; ++i)
+        chunk(R"({"choices":[{"index":0,"delta":{"content":"Once upon a time"}}]})");
+    chunk(R"({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})");
+    chunk(R"({"choices":[],"usage":{"prompt_tokens":60,"completion_tokens":25}})");
+    stream += "data: [DONE]\n\n";
+    LoopbackHttpServer server([&stream](const LoopbackHttpServer::Request& request) {
+        LoopbackHttpServer::Reply reply;
+        if (request.path == "/v1/models") {
+            reply.contentType = "application/json";
+            reply.body = R"({"object":"list","data":[{"id":"other-engine","object":"model"}]})";
+        } else if (request.path == "/v1/chat/completions") {
+            reply.contentType = "text/event-stream";
+            reply.body = stream;
+            reply.chunkSize = 80;
+            reply.delayMs = 5;
+        } else {
+            reply.status = 404;
+        }
+        return reply;
+    });
+    std::vector<int> prose;
+    for (size_t i = 0; i < benchmarkTests().size(); ++i)
+        if (benchmarkTests()[i].group == BenchmarkGroup::Prose)
+            prose.push_back(static_cast<int>(i));
+    NIBBLER_COMPARE(prose.size(), static_cast<size_t>(6));
+
+    BenchmarkRun run(server.port(), "", prose);
+    std::vector<std::pair<int, BenchmarkResult>> results;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+    while (std::chrono::steady_clock::now() < until) {
+        BenchmarkRun::Update u = run.take();
+        for (auto& r : u.results)
+            results.push_back(r);
+        if (u.finished)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    NIBBLER_COMPARE(results.size(), static_cast<size_t>(6));
+    for (const auto& [index, r] : results) {
+        NIBBLER_COMPARE(static_cast<int>(r.status), static_cast<int>(BenchmarkResult::Status::Ok));
+        NIBBLER_COMPARE(r.outputTokens, static_cast<int64_t>(25));
+        NIBBLER_VERIFY(r.writePerSecond > 0);
+        NIBBLER_VERIFY(std::abs(benchmarkMetric(benchmarkTests()[static_cast<size_t>(index)], r)
+                                - r.writePerSecond) < 1e-9);
+    }
 }

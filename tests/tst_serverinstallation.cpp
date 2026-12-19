@@ -312,6 +312,63 @@ NIBBLER_TEST_CASE(w4FileIsReadAndWritten)
     NIBBLER_VERIFY(warning.find("w4File") != std::string::npos);
 }
 
+// modelDir: the folder the checkpoint is read from, a path read as it is;
+// written back in its place, or after the others when the file had none;
+// an empty one takes the key away (the models folder's own again), the
+// file's other keys kept; not text is the default (none).
+NIBBLER_TEST_CASE(modelDirIsReadAndWritten)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+    NIBBLER_VERIFY(writeText(
+        layout.settingsFile(),
+        R"({"port": 8085, "modelDir": " D:\\Models\\nvidia-Qwen4-35B-NVFP4 ", "mine": [1, 2], "kvGib": 3})"));
+
+    std::string warning;
+    ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+    NIBBLER_COMPARE(warning, std::string());
+    NIBBLER_COMPARE(settings.modelDir, std::string("D:\\Models\\nvidia-Qwen4-35B-NVFP4"));
+    NIBBLER_COMPARE(ServerSettings().modelDir, std::string());
+
+    settings.modelDir = "E:\\other folder";
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
+    std::string text = fileText(layout.settingsFile());
+    NIBBLER_VERIFY(text.find(R"("modelDir": "E:\\other folder")") != std::string::npos);
+    NIBBLER_COMPARE(keysOf(text), (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey",
+                                                              "modelDir", "mine", "kvGib" }));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == settings);
+
+    // None: the key goes, the others stay.
+    settings.modelDir.clear();
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
+    text = fileText(layout.settingsFile());
+    NIBBLER_VERIFY(text.find("modelDir") == std::string::npos);
+    NIBBLER_COMPARE(keysOf(text), (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey",
+                                                              "mine", "kvGib" }));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == settings);
+
+    // A file without it: written after the others, and only when set.
+    TempDir fresh("nibbler-installation");
+    NIBBLER_VERIFY(fresh.isValid());
+    const ServerLayout newLayout(rootIn(fresh));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(newLayout, ServerSettings()));
+    NIBBLER_VERIFY(fileText(newLayout.settingsFile()).find("modelDir") == std::string::npos);
+    ServerSettings withFolder;
+    withFolder.modelDir = "D:\\Models\\x";
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(newLayout, withFolder));
+    const std::vector<std::string> keys = keysOf(fileText(newLayout.settingsFile()));
+    NIBBLER_VERIFY(!keys.empty());
+    NIBBLER_COMPARE(keys.back(), std::string("modelDir"));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(newLayout) == withFolder);
+
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"modelDir": 5})"));
+    warning.clear();
+    settings = ServerInstallation::readSettings(layout, &warning);
+    NIBBLER_COMPARE(settings.modelDir, std::string());
+    NIBBLER_VERIFY(warning.find("modelDir") != std::string::npos);
+}
+
 // A key this application does not know is kept, with its value and in its
 // place after the known ones; the known ones take the new values.
 NIBBLER_TEST_CASE(writeKeepsUnknownKeys)
@@ -390,6 +447,7 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     settings.promptChunk = 16384;
     settings.kv8 = true;
     settings.promptR16 = true;
+    settings.promptHc2 = true;
     settings.promptGdnc = true;
     settings.promptK4x2 = false;
     settings.promptA16 = true;
@@ -421,7 +479,7 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     NIBBLER_COMPARE(json["promptChunk"].get<int>(), 16384);
     NIBBLER_VERIFY(json["kv8"].is_boolean());
     NIBBLER_COMPARE(json["kv8"].get<bool>(), true);
-    for (const char* key : { "promptR16", "promptGdnc", "promptA16" }) {
+    for (const char* key : { "promptR16", "promptHc2", "promptGdnc", "promptA16" }) {
         NIBBLER_DATA_ROW(key);
         NIBBLER_VERIFY(json[key].is_boolean());
         NIBBLER_COMPARE(json[key].get<bool>(), true);
@@ -645,9 +703,10 @@ NIBBLER_TEST_CASE(theEightBitCacheIsOnOnlyAtTrue)
     NIBBLER_VERIFY(fileText(layout.settingsFile()).find("kv8") == std::string::npos);
 }
 
-// promptR16, promptGdnc, promptA16 and qsaKey16, as kv8: true is on; left out, null
-// or false is off, quietly; anything else is off, and said. Off, the key goes.
-// (promptK4x2, on by default, below.)
+// promptR16, promptHc2, promptGdnc, promptA16 and qsaKey16, as kv8: true is on;
+// left out, null or false is off, quietly; anything else is off, and said. Off,
+// the key goes. (promptK4x2, on by default, below.) promptHc2 is read and kept
+// whatever promptR16 says: the start leaves it out without the 16-bit streams.
 NIBBLER_TEST_CASE(theReadingSwitchesAreOnOnlyAtTrue)
 {
     TempDir dir("nibbler-installation");
@@ -660,6 +719,7 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreOnOnlyAtTrue)
     };
     const Key keys[] = {
         { "promptR16", &ServerSettings::promptR16 },
+        { "promptHc2", &ServerSettings::promptHc2 },
         { "promptGdnc", &ServerSettings::promptGdnc },
         { "promptA16", &ServerSettings::promptA16 },
         { "qsaKey16", &ServerSettings::qsaKey16 },
@@ -722,6 +782,7 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreOnOnlyAtTrue)
     ServerSettings all;
     all.kv8 = true;
     all.promptR16 = true;
+    all.promptHc2 = true;
     all.promptGdnc = true;
     all.promptK4x2 = true;
     all.promptA16 = true;
@@ -734,7 +795,7 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreOnOnlyAtTrue)
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, all));
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "kv8",
-                                               "promptR16", "promptGdnc",
+                                               "promptR16", "promptHc2", "promptGdnc",
                                                "promptA16", "promptK8Min", "copyWide",
                                                "snapStride", "hostCacheGib", "qsaKey16" }));
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == all);
@@ -744,7 +805,7 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreOnOnlyAtTrue)
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, all));
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "kv8",
-                                               "promptR16", "promptGdnc", "promptK4x2",
+                                               "promptR16", "promptHc2", "promptGdnc", "promptK4x2",
                                                "promptA16", "promptK8Min", "copyWide",
                                                "snapStride", "hostCacheGib", "qsaKey16" }));
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == all);

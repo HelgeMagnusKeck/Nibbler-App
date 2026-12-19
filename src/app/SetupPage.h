@@ -1,8 +1,10 @@
 #pragma once
 
+#include "server/ModelInstaller.h"
 #include "ui/Widget.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,15 +30,30 @@ class Window;
 //
 //   1. This PC  -- what the server needs, checked (PcCheck): Windows on
 //                  Arm, the NVIDIA GPU and its driver, the memory, the
-//                  disk. Next once nothing fails.
+//                  GPU's share of it and what that leaves Windows, the
+//                  disk. Next once nothing fails; a warning -- a setting
+//                  to change before the model loads -- lets the user on.
 //   2. Server   -- where it goes, and the server's program from its latest
 //                  release on GitHub, downloaded and installed with a bar.
 //   3. Model    -- the model's files, downloaded from Hugging Face with a
-//                  bar, or taken from a folder of files the user already
-//                  has, checked file by file and the rest downloaded.
+//                  bar -- to Nibbler's own folder, or to one the user
+//                  picks -- or a folder of files the user already has:
+//                  used where they are (the model folder; the server is
+//                  started to read them there), checked file by file and
+//                  the rest downloaded into it, or, where the user asks
+//                  for it, copied into Nibbler's folder. The step says
+//                  where the model's files are, and "Change" opens the
+//                  choice again for a model in place.
 //                  Where the server's models.json offers a choice of
-//                  checkpoint, that choice comes first.
-//   4. Done     -- where Nibbler lives now, and whether to load the model.
+//                  checkpoint, that choice comes first; picking the one
+//                  not installed is a switch, and Next waits for it (or
+//                  for the installed one to be picked again). A model
+//                  that is loaded is unloaded for the job: Windows does
+//                  not let a running server's files be replaced.
+//   4. Done     -- where Nibbler lives now, whether the model fits this
+//                  PC's memory as it is (the server's dry run, where it
+//                  has one; the PC check's word otherwise), and whether to
+//                  load it.
 //
 // The jobs run in ServerController; this page shows them and follows
 // them. A step that is done already -- the server installed, the model in
@@ -56,6 +73,14 @@ public:
     // Shows `step` as Next and Back do, whatever the steps before it say:
     // for the tests.
     void showStep(Step step);
+    // Takes `folder` as the folder of model files the user picked in the
+    // Model step ("Choose folder"), and looks through it.
+    void useModelFolder(const std::string& folder);
+    // Takes `folder` as the folder the user picked for the model's
+    // download ("Change" beside where it goes): the files go to the model
+    // folder in it (ServerController::modelFolderFor). "": Nibbler's own
+    // folder again.
+    void useDownloadFolder(const std::string& folder);
 
     // Finish: the setup is through. `loadNow`: the model is to be loaded.
     Signal<bool> finished;
@@ -84,6 +109,7 @@ private:
     void refreshPc();
     void refreshServer();
     void refreshModel();
+    void refreshDone();
     // Builds the checkpoint choice's options anew where the manifest's
     // choices have changed, and brings their text and choice up to date.
     void refreshCheckpoints();
@@ -94,8 +120,26 @@ private:
 
     void changeInstallFolder();
     void chooseModelFolder();
+    void chooseDownloadFolder();
     void startModelJob();
     CheckRow& checkRow(size_t index);
+
+    // Where the download on offer puts the checkpoint's files: the folder
+    // the user picked for it; unpicked, the model folder a download was
+    // begun in, so that it goes on there; else Nibbler's own folder ("").
+    std::string downloadFolder() const;
+    // What a place holds of a checkpoint's files, looked up once and kept
+    // until the installation changes: the step is brought up to date far
+    // more often than the disk changes.
+    struct Destination {
+        bool known = false;
+        std::string checkpoint;
+        std::string folder;
+        ModelInstaller::Status status;
+        // A *.safetensors there that rules the folder out.
+        std::string foreign;
+    };
+    const Destination& destinationFor(const std::string& checkpoint, const std::string& folder);
 
     ServerController* m_controller;
     ServerAppSettings* m_settings;
@@ -152,29 +196,74 @@ private:
     // Model: the files.
     Card* m_modelDoneCard;
     Label* m_modelDoneDetail;
+    // Opens the choice of where the files are again, for a model in place.
+    PushButton* m_modelDoneChange;
     Card* m_modelChoice;
     std::unique_ptr<RadioGroup> m_source;
     RadioButton* m_download;
     RadioButton* m_useFolder;
+    // What each choice says is on show for the one taken only: the step
+    // has no room for both.
+    Widget* m_downloadBody;
+    Widget* m_folderBody;
     Label* m_downloadDetail;
+    // Where the download goes, and the buttons to pick a folder for it
+    // and to go back to Nibbler's own.
+    Widget* m_downloadToRow;
+    Label* m_downloadTo;
+    PushButton* m_downloadChange;
+    PushButton* m_downloadOwn;
+    // What the folder choice is for, until a folder is chosen: the line
+    // about what it holds then says it, in less room.
+    Label* m_folderHint;
     Widget* m_folderRow;
     PushButton* m_chooseFolder;
     Label* m_modelFolder;
+    Widget* m_scanRow;
     Label* m_scanResult;
+    // Unticked, the folder's files are used where they are; ticked, they
+    // are copied into Nibbler's folder (linked, on the same drive).
+    CheckBox* m_copyInto;
     Card* m_modelProgressCard;
     Label* m_modelPhase;
     ProgressBar* m_modelProgress;
     Label* m_modelDetail;
     Label* m_modelFile;
     PushButton* m_modelAction;
+    // Closes the choice "Change" opened, nothing changed.
+    PushButton* m_modelKeep;
+    // Beside the button: what its click does first where the model is
+    // loaded. A line there rather than an info bar, which the step at its
+    // fullest has no room for in the setup's window.
+    Label* m_modelActionNote;
     InfoBar* m_modelInfo;
     std::string m_sourceFolder;
+    // What the folder chosen holds, once it has been looked through.
+    std::optional<ModelInstaller::SourceScan> m_scan;
+    // The choice of where the files are is open for the model in place
+    // ("Change"): until it is carried out or closed, Next waits.
+    bool m_changing = false;
+    // The folder picked for the download, as picked; "" for Nibbler's own
+    // folder picked again; nothing while the user has picked none.
+    std::optional<std::string> m_downloadPicked;
+    Destination m_destination;
     std::string m_modelError;
     bool m_modelCancelled = false;
+    // The model is being unloaded for the job the user asked for, which
+    // starts once the server has stopped.
+    bool m_modelJobAfterUnload = false;
 
     // Done.
+    Card* m_memoryCard;
+    StatusGlyph* m_memoryGlyph;
+    Label* m_memoryTitle;
+    Label* m_memoryDetail;
+    PushButton* m_memoryAgain;
     CheckBox* m_loadNow;
     CheckBox* m_loadOnStart;
+    // The plan's verdict last shown, so a plan that says no unticks "Load
+    // the model now" once, not at every refresh.
+    int m_memoryVerdict = 0;
 };
 
 } // namespace nibbler

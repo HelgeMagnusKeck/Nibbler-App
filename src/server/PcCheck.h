@@ -15,16 +15,19 @@ class Object;
 struct PcCheckItem {
     // Unknown: what the check needs could not be read. It does not block
     // the installation, as the server's installer lets a free space it
-    // cannot read pass.
-    enum class Status { Ok, Failed, Unknown };
-    // "arm64", "gpu", "driver", "memory", "gpuShare", "vcRuntime", "disk".
+    // cannot read pass. Warning: it passes, but the model will not load
+    // until what the fix says is done -- a setting, not the hardware, so
+    // the installation goes on.
+    enum class Status { Ok, Failed, Unknown, Warning };
+    // "arm64", "gpu", "driver", "memory", "gpuShare", "windowsMemory",
+    // "vcRuntime", "disk".
     std::string id;
     // "Windows on Arm", "NVIDIA GPU", ...
     std::string name;
     Status status = Status::Unknown;
     // What was found, in words.
     std::string value;
-    // What to do about it, in words; empty unless it failed.
+    // What to do about it, in words; empty unless it failed or warns.
     std::string fix;
 };
 
@@ -53,6 +56,13 @@ struct PcFacts {
     // empty when neither said.
     double gpuShareBytes = 0;
     std::string gpuShareSource;
+    // What Windows has of the memory (GlobalMemoryStatusEx) and of it free
+    // now, and how much of it the GPU can map (DXGI's shared system memory
+    // of the NVIDIA adapter): the server keeps its tables in pinned memory
+    // that has to fit both. 0 where unknown.
+    double windowsMemoryBytes = 0;
+    double windowsFreeBytes = 0;
+    double sharedGpuMemoryBytes = 0;
     // Free space for this user on the installation's volume, -1 where it
     // could not be read; the volume as Windows names it ("C:\").
     double freeDiskBytes = -1;
@@ -80,7 +90,9 @@ struct PcCheckLimits {
 // before it installs anything, with its limits and in its order: Windows
 // on Arm, the NVIDIA N1X GPU, its driver, the memory, the GPU's share of
 // it, the Visual C++ runtime where the server needs one, and the free
-// disk space. GB here is 2^30 bytes, as PowerShell's 1GB is.
+// disk space; and after the share, the memory it leaves Windows for the
+// server's pinned tables (ServerMemory::check()). GB here is 2^30 bytes,
+// as PowerShell's 1GB is.
 namespace PcCheck {
 
 // Reads the facts from the system. Blocking -- nvidia-smi takes a moment
@@ -103,7 +115,7 @@ std::vector<GpuRow> parseNvidiaSmi(const std::string& csv);
 // "14.44.35211"). False when `have` is not such a version.
 bool versionAtLeast(const std::string& have, const std::string& need);
 
-// No check failed. Unknown passes.
+// No check failed. Unknown and Warning pass.
 bool allPassed(const std::vector<PcCheckItem>& items);
 
 // gather() and evaluate() on a worker thread, the items handed to `done`

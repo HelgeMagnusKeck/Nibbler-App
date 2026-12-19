@@ -103,11 +103,18 @@ const std::string kHelpBeforeK4x2On = kHelpCopyWide
       "                         start; 0 off, the default): a later turn copies them back instead of reading the\n"
       "                         whole prompt again; the same tokens. 1 GiB holds ~92K tokens with --kv8\n";
 
-// The newest server (0.4.2): the same, the two-term experts on by default
-// and an option to turn them off.
-const std::string kHelpNewest = kHelpBeforeK4x2On
+// The 0.4.2 server: the same, the two-term experts on by default and an
+// option to turn them off.
+const std::string kHelp042 = kHelpBeforeK4x2On
     + "  --no-prompt-k4x2       prompts read on the 8-bit path run the routed experts' inputs in 8-bit, as servers\n"
       "                         up to 0.4.1 did by default\n";
+
+// The newest server, after 0.4.2: the same, and the faster hyper-connection
+// kernels for the 16-bit streams.
+const std::string kHelpNewest = kHelp042
+    + "  --prompt-hc2           with --prompt-r16: those prompts' hyper-connection reads run the faster kernels\n"
+      "                         (the fold once, cheaper gates): reads them a few % faster, changes the numbers in\n"
+      "                         the last bits (default: off)\n";
 
 // A server from before pictures: none of their options.
 const char* const kHelpOld =
@@ -149,10 +156,16 @@ ServerOptions installedCopyWide()
     return ServerOptions::parseHelp(kHelpCopyWide);
 }
 
-// The last 0.4.1 server: all but --no-prompt-k4x2.
+// The last 0.4.1 server: all but --no-prompt-k4x2 and --prompt-hc2.
 ServerOptions installedBeforeK4x2On()
 {
     return ServerOptions::parseHelp(kHelpBeforeK4x2On);
+}
+
+// The 0.4.2 server: all but --prompt-hc2.
+ServerOptions installed042()
+{
+    return ServerOptions::parseHelp(kHelp042);
 }
 
 // The server installed now.
@@ -249,7 +262,15 @@ NIBBLER_TEST_CASE(theNewestServerTakesThePromptChunkAndKv8)
     NIBBLER_VERIFY(options.supports("--host-cache-gib"));
     NIBBLER_VERIFY(options.supports("--qsa-key16"));
     NIBBLER_VERIFY(options.supports("--no-prompt-k4x2"));
-    NIBBLER_COMPARE(options.flags.size(), size_t(35));
+    NIBBLER_VERIFY(options.supports("--prompt-hc2"));
+    NIBBLER_COMPARE(options.flags.size(), size_t(36));
+    // 0.4.2: all of them but the faster hyper-connection kernels; their
+    // second line starts with "(the fold": no option.
+    NIBBLER_VERIFY(!installed042().supports("--prompt-hc2"));
+    NIBBLER_VERIFY(installed042().supports("--no-prompt-k4x2"));
+    NIBBLER_VERIFY(installed042().supports("--prompt-r16"));
+    NIBBLER_COMPARE(installed042().flags.size(), size_t(35));
+    NIBBLER_VERIFY(!installedBeforeK4x2On().supports("--prompt-hc2"));
     NIBBLER_VERIFY(!installedBeforeK4x2On().supports("--no-prompt-k4x2"));
     NIBBLER_VERIFY(installedBeforeK4x2On().supports("--prompt-k4x2"));
     NIBBLER_COMPARE(installedBeforeK4x2On().flags.size(), size_t(34));
@@ -262,13 +283,14 @@ NIBBLER_TEST_CASE(theNewestServerTakesThePromptChunkAndKv8)
     // With --copy-wide, before the three after it.
     NIBBLER_COMPARE(installedCopyWide().flags.size(), size_t(31));
     NIBBLER_VERIFY(installedCopyWide().supports("--copy-wide"));
-    for (const char* flag : { "--snap-stride", "--host-cache-gib", "--qsa-key16", "--no-prompt-k4x2" }) {
+    for (const char* flag : { "--snap-stride", "--host-cache-gib", "--qsa-key16", "--no-prompt-k4x2",
+                              "--prompt-hc2" }) {
         NIBBLER_DATA_ROW(flag);
         NIBBLER_VERIFY(!installedCopyWide().supports(flag));
         NIBBLER_VERIFY(!installed041().supports(flag));
     }
-    for (const char* flag : { "--prompt-chunk", "--kv8", "--prompt-r16", "--prompt-gdnc",
-                              "--prompt-k4x2", "--prompt-a16", "--prompt-k8-min",
+    for (const char* flag : { "--prompt-chunk", "--kv8", "--prompt-r16", "--prompt-hc2",
+                              "--prompt-gdnc", "--prompt-k4x2", "--prompt-a16", "--prompt-k8-min",
                               "--copy-wide", "--snap-stride", "--host-cache-gib",
                               "--qsa-key16" }) {
         NIBBLER_DATA_ROW(flag);
@@ -369,6 +391,7 @@ NIBBLER_TEST_CASE(everyOptionIsPassedWhereItIsSet)
     s.promptChunk = 16384;
     s.kv8 = true;
     s.promptR16 = true;
+    s.promptHc2 = true;
     s.promptGdnc = true;
     s.promptK4x2 = true;
     s.promptA16 = true;
@@ -404,6 +427,7 @@ NIBBLER_TEST_CASE(everyOptionIsPassedWhereItIsSet)
     NIBBLER_COMPARE(valueOf(args, "--prompt-chunk"), std::string("16384"));
     NIBBLER_COMPARE(countOf(args, "--kv8"), 1);
     NIBBLER_COMPARE(countOf(args, "--prompt-r16"), 1);
+    NIBBLER_COMPARE(countOf(args, "--prompt-hc2"), 1);
     NIBBLER_COMPARE(countOf(args, "--prompt-gdnc"), 1);
     NIBBLER_COMPARE(countOf(args, "--prompt-k4x2"), 1);
     NIBBLER_COMPARE(countOf(args, "--prompt-a16"), 1);
@@ -438,6 +462,7 @@ NIBBLER_TEST_CASE(everyOptionIsPassedWhereItIsSet)
     NIBBLER_VERIFY(line.find(" --prompt-chunk 16384") != std::string::npos);
     NIBBLER_VERIFY(line.find(" --kv8") != std::string::npos);
     NIBBLER_VERIFY(line.find(" --prompt-r16") != std::string::npos);
+    NIBBLER_VERIFY(line.find(" --prompt-hc2") != std::string::npos);
     NIBBLER_VERIFY(line.find(" --prompt-gdnc") != std::string::npos);
     NIBBLER_VERIFY(line.find(" --prompt-k4x2") != std::string::npos);
     NIBBLER_VERIFY(line.find(" --prompt-a16") != std::string::npos);
@@ -517,13 +542,14 @@ NIBBLER_TEST_CASE(theReadingSwitchesArePassedOnlyWhenOnAndTaken)
         NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), row.flag));
     }
 
-    // All eleven newer settings on, against 0.3.0: each said, in the order
+    // All twelve newer settings on, against 0.3.0: each said, in the order
     // they would be passed, but the two-term experts (on by default, see
     // below).
     ServerSettings all;
     all.promptChunk = 16384;
     all.kv8 = true;
     all.promptR16 = true;
+    all.promptHc2 = true;
     all.promptGdnc = true;
     all.promptK4x2 = true;
     all.promptA16 = true;
@@ -534,9 +560,61 @@ NIBBLER_TEST_CASE(theReadingSwitchesArePassedOnlyWhenOnAndTaken)
     all.qsaKey16 = true;
     NIBBLER_COMPARE(ServerCommand::leftOut(all, installed030()),
                     (std::vector<std::string> { "--prompt-chunk", "--kv8", "--prompt-r16",
-                                                "--prompt-gdnc", "--prompt-a16",
+                                                "--prompt-hc2", "--prompt-gdnc", "--prompt-a16",
                                                 "--prompt-k8-min", "--copy-wide", "--snap-stride",
                                                 "--host-cache-gib", "--qsa-key16" }));
+}
+
+// The faster hyper-connection kernels read the 16-bit streams: passed only
+// with them, and only to a server after 0.4.2, which is the first to take
+// the option.
+NIBBLER_TEST_CASE(theFasterHyperConnectionsArePassedOnlyWithThe16BitStreamsAndWhereTaken)
+{
+    const ServerLayout layout("C:/N");
+    ServerSettings s;
+    // Off, the default: nothing passed.
+    NIBBLER_VERIFY(!s.promptHc2);
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, everything()), "--prompt-hc2"));
+
+    // On without the 16-bit streams: the server would do nothing with it.
+    // Not passed, and nothing to say of it to any server.
+    s.promptHc2 = true;
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, everything()), "--prompt-hc2"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything()).find("--prompt-hc2")
+                   == std::string::npos);
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, installed042()).empty());
+
+    // With them: once, a flag with no value after it, right after theirs.
+    s.promptR16 = true;
+    const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+    NIBBLER_COMPARE(countOf(args, "--prompt-hc2"), 1);
+    const auto at = std::find(args.begin(), args.end(), "--prompt-hc2");
+    NIBBLER_VERIFY(at != args.begin() && *(at - 1) == "--prompt-r16");
+    NIBBLER_VERIFY(at + 1 == args.end() || (at + 1)->rfind("--", 0) == 0);
+    const std::string line = ServerCommand::commandLine(layout, s, everything());
+    NIBBLER_VERIFY(line.find(" --prompt-r16 --prompt-hc2") != std::string::npos);
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+
+    // The 0.4.2 server and those before it do not take it, and would end
+    // at it: left out, and said; the 16-bit streams stay where taken.
+    for (const ServerOptions& older :
+         { installed042(), installedBeforeK4x2On(), installedCopyWide(), installed041() }) {
+        const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, s, older);
+        NIBBLER_VERIFY(!has(olderArgs, "--prompt-hc2"));
+        NIBBLER_COMPARE(countOf(olderArgs, "--prompt-r16"), 1);
+        NIBBLER_VERIFY(has(olderArgs, "--port"));
+        NIBBLER_COMPARE(ServerCommand::leftOut(s, older),
+                        (std::vector<std::string> { "--prompt-hc2" }));
+    }
+    NIBBLER_COMPARE(ServerCommand::leftOut(s, installed030()),
+                    (std::vector<std::string> { "--prompt-r16", "--prompt-hc2" }));
+    // Nor before the server has said what it takes.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), "--prompt-hc2"));
+
+    // The streams off again: gone with them.
+    s.promptR16 = false;
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, everything()), "--prompt-hc2"));
 }
 
 // The two-term 4-bit experts are on by default since server 0.4.2, which
@@ -816,6 +894,48 @@ NIBBLER_TEST_CASE(aMissingW4FileIsNotPassed)
     NIBBLER_VERIFY(!has(args, "--w4-file"));
 }
 
+// The model folder: --model-dir beside --models, as a native path, where
+// the settings name one, the folder is there and the server takes the
+// option; a server without it is told nothing, and that is said.
+NIBBLER_TEST_CASE(theModelFolderIsPassedWhereItIsThereAndTaken)
+{
+    TempDir dir("nibbler-command");
+    const ServerLayout layout("C:/Nibbler Server");
+    const std::string folder = dir.path() + "/My Models/nvidia-Qwen4-35B-NVFP4";
+    std::filesystem::create_directories(Paths::toFsPath(folder));
+
+    ServerSettings s;
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, everything()), "--model-dir"));
+
+    // As settings.json has it, and with the other slashes: one argument.
+    for (const std::string& written : { Paths::toNative(folder), folder }) {
+        s.modelDir = written;
+        const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+        NIBBLER_COMPARE(countOf(args, "--model-dir"), 1);
+        NIBBLER_COMPARE(valueOf(args, "--model-dir"), Paths::toNative(folder));
+        // The drafter and the side file are still the models folder's.
+        NIBBLER_COMPARE(valueOf(args, "--models"), std::string("C:\\Nibbler Server\\models"));
+    }
+    const std::string line = ServerCommand::commandLine(layout, s, everything());
+    NIBBLER_VERIFY(line.find(" --model-dir \"" + Paths::toNative(folder) + "\"") != std::string::npos);
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+
+    // Every server since 0.2.1 takes it.
+    NIBBLER_VERIFY(has(ServerCommand::arguments(layout, s, installed021()), "--model-dir"));
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, installed021()).empty());
+    // One before does not: not passed, and named as left out.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, old()), "--model-dir"));
+    NIBBLER_COMPARE(ServerCommand::leftOut(s, old()), (std::vector<std::string> { "--model-dir" }));
+    // Nor is it one of the options every server has taken.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), "--model-dir"));
+
+    // A folder that is not there is not passed: the server would stop at
+    // it, and the models folder's own may still do.
+    s.modelDir = dir.path() + "/gone";
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, everything()), "--model-dir"));
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, old()).empty());
+}
+
 NIBBLER_TEST_CASE(numbersAreWrittenAsTheServerReadsThem)
 {
     NIBBLER_COMPARE(ServerCommand::numberText(2.5), std::string("2.5"));
@@ -853,7 +973,20 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(now.supports("--host-cache-gib"));
     NIBBLER_VERIFY(now.supports("--qsa-key16"));
     NIBBLER_VERIFY(now.supports("--no-prompt-k4x2"));
+    NIBBLER_VERIFY(now.supports("--prompt-hc2"));
+    NIBBLER_VERIFY(now.supports("--plan"));
     NIBBLER_VERIFY(now.supports("--alias"));
+
+    // 0.4.2: all but the faster hyper-connection kernels and the dry run.
+    setVariable("FAKE_NIBBLER_HELP", "0.4.2");
+    const ServerOptions v042 = ServerOptions::probe(exe, &why);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(v042.known);
+    NIBBLER_VERIFY(v042.supports("--no-prompt-k4x2"));
+    NIBBLER_VERIFY(v042.supports("--prompt-r16"));
+    NIBBLER_VERIFY(!v042.supports("--prompt-hc2"));
+    NIBBLER_VERIFY(!v042.supports("--plan"));
+    NIBBLER_COMPARE(v042.flags.size() + 2, now.flags.size());
 
     setVariable("FAKE_NIBBLER_HELP", "0.4.1");
     const ServerOptions v041 = ServerOptions::probe(exe, &why);
@@ -862,7 +995,9 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(v041.supports("--prompt-k4x2"));
     NIBBLER_VERIFY(v041.supports("--qsa-key16"));
     NIBBLER_VERIFY(!v041.supports("--no-prompt-k4x2"));
-    NIBBLER_COMPARE(v041.flags.size() + 1, now.flags.size());
+    NIBBLER_VERIFY(!v041.supports("--prompt-hc2"));
+    NIBBLER_VERIFY(!v041.supports("--plan"));
+    NIBBLER_COMPARE(v041.flags.size() + 3, now.flags.size());
 
     setVariable("FAKE_NIBBLER_HELP", "0.3.0");
     const ServerOptions v030 = ServerOptions::probe(exe, &why);
@@ -872,6 +1007,7 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(!v030.supports("--prompt-chunk"));
     NIBBLER_VERIFY(!v030.supports("--kv8"));
     NIBBLER_VERIFY(!v030.supports("--prompt-r16"));
+    NIBBLER_VERIFY(!v030.supports("--prompt-hc2"));
     NIBBLER_VERIFY(!v030.supports("--prompt-gdnc"));
     NIBBLER_VERIFY(!v030.supports("--prompt-k4x2"));
     NIBBLER_VERIFY(!v030.supports("--prompt-a16"));

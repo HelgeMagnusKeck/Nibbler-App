@@ -14,13 +14,19 @@
 #include <functional>
 #include <thread>
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
 using namespace nibbler;
 using nibbler::test::TempDir;
 
 // The application's hold on the server: what an installation folder
 // holds, the folder chosen, and a model job that makes an installation
 // ready. The server's program here is a placeholder that is never
-// started; starting and stopping are ServerProcess's tests.
+// started, or the stand-in server, asked for its options and its dry run;
+// starting and stopping are ServerProcess's tests.
 
 NIBBLER_INIT_TEST_CASE()
 {
@@ -312,4 +318,53 @@ NIBBLER_TEST_CASE(eitherCheckpointInPlaceIsAnInstalledModel)
     const ModelInstallResult again = installAndWait(controller, std::string(), std::string());
     NIBBLER_VERIFY(again.ok);
     NIBBLER_COMPARE(again.kept, 2);
+}
+
+// The memory the model takes: asked of a server with the dry run once it
+// is installed and its model in place, the answer kept -- a plan that
+// fits, and one that says why not.
+NIBBLER_TEST_CASE(theMemoryPlanIsAskedOfTheServer)
+{
+    TempDir dir("nibbler-controller");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    writeProgram(root);
+    // The stand-in server in the placeholder's place.
+    std::error_code copied;
+    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(root + "/bin/nibbler.exe"),
+                               std::filesystem::copy_options::overwrite_existing, copied);
+    NIBBLER_VERIFY(!copied);
+    const std::string source = dir.path() + "/Old install";
+    writeFile(source + "/models/test/weights.bin", kWeights);
+
+    ServerController controller(settings.server());
+    // Not ready yet: nothing asked.
+    controller.checkMemory();
+    NIBBLER_VERIFY(!controller.memoryCheckRunning());
+    NIBBLER_VERIFY(installAndWait(controller, source, std::string()).ok);
+    NIBBLER_VERIFY(controller.installation().ready());
+    // Its options come from a thread.
+    NIBBLER_VERIFY(waitFor([&] { return controller.serverOptions().known; }));
+    NIBBLER_VERIFY(controller.serverOptions().supports("--plan"));
+
+    int checks = 0;
+    ScopedConnection connection = controller.memoryChecked.connect([&checks] { ++checks; });
+    controller.checkMemory();
+    NIBBLER_VERIFY(controller.memoryCheckRunning());
+    NIBBLER_VERIFY(waitFor([&] { return !controller.memoryCheckRunning(); }));
+    NIBBLER_COMPARE(checks, 2);
+    NIBBLER_VERIFY(controller.memoryPlan().has_value());
+    NIBBLER_VERIFY(controller.memoryPlan()->ok);
+    // With the saved settings: 8 slots, 1 GiB of cache each in the stand-in.
+    NIBBLER_COMPARE(controller.memoryPlan()->kvGib, 8.0);
+
+    SetEnvironmentVariableW(L"FAKE_NIBBLER_PLAN",
+                            L"{\"format\":1,\"ok\":false,\"error\":\"not enough free memory (RAM) for the model\"}");
+    controller.checkMemory();
+    NIBBLER_VERIFY(waitFor([&] { return !controller.memoryCheckRunning(); }));
+    SetEnvironmentVariableW(L"FAKE_NIBBLER_PLAN", nullptr);
+    NIBBLER_VERIFY(controller.memoryPlan().has_value());
+    NIBBLER_VERIFY(!controller.memoryPlan()->ok);
+    NIBBLER_COMPARE(controller.memoryPlan()->error, std::string("Not enough free memory (RAM) for the model."));
 }

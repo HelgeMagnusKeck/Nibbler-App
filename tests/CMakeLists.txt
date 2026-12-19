@@ -27,6 +27,7 @@ set(NIBBLER_TESTS
     tst_servermonitor
     tst_servercommand
     tst_servercontroller
+    tst_servermemory
     tst_serverprocess
     tst_serverrelease
     tst_settingsform
@@ -74,8 +75,10 @@ target_compile_definitions(fake_nibbler PRIVATE _CRT_SECURE_NO_WARNINGS)
 set_property(TARGET fake_nibbler PROPERTY
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # tst_servercommand and tst_settingspage ask it what it takes (--help), as
-# the application asks the installed server.
-foreach(test IN ITEMS tst_serverprocess tst_servercommand tst_settingspage)
+# the application asks the installed server; tst_servermemory,
+# tst_servercontroller and tst_homepage ask it for its dry run (--plan).
+foreach(test IN ITEMS tst_serverprocess tst_servercommand tst_settingspage tst_servermemory
+                     tst_servercontroller tst_homepage)
     add_dependencies(${test} fake_nibbler)
     target_compile_definitions(${test} PRIVATE FAKE_NIBBLER_EXE="$<TARGET_FILE:fake_nibbler>")
 endforeach()

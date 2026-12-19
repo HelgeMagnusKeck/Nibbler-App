@@ -14,7 +14,14 @@ size: it cannot be resized or maximised until the setup is done.
 
 1. *This PC*: what the server needs, checked: Windows on Arm, the NVIDIA
    GPU (compute capability 12.1) and its driver (616.41 or later), 120 GB
-   of memory, 32 GB of it for the GPU, and room on the disk.
+   of memory, 32 GB of it for the GPU, and room on the disk. After the
+   share, a row *Memory for Windows* (`src/server/ServerMemory.*`): the
+   server keeps about 23 GB of tables in pinned Windows memory, which has
+   to fit what the share leaves Windows and the part of it the GPU can map
+   (DXGI's shared system memory). A share too large for that, or too
+   little memory free now, warns with what to do (the share to set in the
+   NVIDIA app, or to close programs) and does not block: it is a setting,
+   so *Next* stays on.
 2. *Server*: where it goes (`%LOCALAPPDATA%\Nibbler` unless another
    folder is chosen), and the server's latest release, downloaded from
    GitHub, checked against its SHA-256 and installed, with a progress bar.
@@ -24,7 +31,29 @@ size: it cannot be resized or maximised until the setup is done.
    file on the same drive is hard linked rather than copied, and whatever
    is missing is downloaded. A download that stops resumes where it left
    off.
-4. *Done*: whether to load the model now, and whenever Nibbler starts.
+4. *Done*: whether the model fits this PC's memory as it is, and whether
+   to load it now, and whenever Nibbler starts. The card asks the
+   installed server's dry run (`nibbler.exe --plan` with the saved
+   settings: one line of JSON, no GPU, no model; servers after 0.4.2,
+   `ServerController::checkMemory()`) and shows its answer: what the
+   model takes of the GPU's share and of Windows' memory and the
+   conversation cache it gets, or the server's own sentence on why it
+   would not start and what to change. A server without the dry run
+   (0.4.2 and before) leaves the card to the PC check's *Memory for
+   Windows* row: shown where that warns, hidden otherwise. An answer
+   against loading unticks *Load the model now*, once.
+
+**A start that fails.** Home's info bar begins with the server's own
+reason, taken from the end of its log (`serverStartReason()` in
+`src/server/ServerProcess.*`: its last `nibbler: ... did not start:
+<why>` line), then what was seen and the log's last lines; an
+out-of-memory start also says where the conversation cache is made
+smaller. A server without the dry run that sizes its own cache would,
+on a large share, take 64 conversation snapshots without asking whether
+the GPU can map them, and fail: the application starts it with a cache
+of a set size there (`--kv-gib`, `ServerMemory::legacyCacheGib()`), which
+keeps them to 32, says so in its log, and leaves `settings.json` as it
+is.
 
 **The tray.** Nibbler lives in the notification area. A click on its icon
 shows a flyout over the taskbar, framed as Windows' Quick Settings: how
@@ -65,7 +94,9 @@ W4 file with Windows' file picker; under Performance: the 8-bit prompt
 path, on unless `settings.json` says `"off"` (on leaves the key out, the
 server's own default; a file's `"on"` shows on and stays until the switch
 is touched), larger prompt chunks, the 8-bit conversation
-cache, 16-bit streams while reading, chunked linear attention, 8-bit
+cache, 16-bit streams while reading, faster hyper-connections while
+reading (a row that is off until the 16-bit streams are on, as the
+pictures' rows are without pictures), chunked linear attention, 8-bit
 reading for short prompts), *Pictures* (on or off,
 pictures from web links, the largest picture, the picture cache), *Thinking* (the thinking loop,
 the answer room) and *Compatibility* (the model's name in the API, the
@@ -269,7 +300,7 @@ Everything else is vendored.
 | --- | --- |
 | `src/main.cpp` | Entry point: single instance, services, application, window |
 | `src/app/` | `NibblerApp` (the pieces put together), `ServerController` (the server, its installation and the setup's jobs), `AppUpdater` (the application's own update) and `BuildInfo` (its version, commit and build day), the pages (`SetupPage`, `HomePage`, `SettingsPage` and its `SettingsForm`, `BenchmarkPage`, `ModelViewPage`, built with `CardBuilder` and `PageKit`), `RoutesFeed` (the expert routes' poller and learned order, shared by the Model view and the flyout), the tray flyout (`TrayFlyout`, `FlyoutView`, `FlyoutPlacement`), `DisplayText`, `MainWindow`, `Services`, `WindowGeometry` |
-| `src/server/` | The Nibbler server: its folder's layout and settings, its command line and the options it takes (`ServerCommand`), its release and package (`ServerRelease`, `ServerPackageInstaller`), the model's files (`ModelManifest`, `ModelInstaller`, `VerifiedCache`), the PC's check (`PcCheck`), the running server (`ServerProcess`, `ServerMonitor`, `SpeedMeter`), its expert routes (`ExpertRoutes`, `RoutesMonitor`) and the Model view's learned column order (`ExpertOrder`) |
+| `src/server/` | The Nibbler server: its folder's layout and settings, its command line and the options it takes (`ServerCommand`), its release and package (`ServerRelease`, `ServerPackageInstaller`), the model's files (`ModelManifest`, `ModelInstaller`, `VerifiedCache`), the PC's check (`PcCheck`) and its memory as the server's start meets it (`ServerMemory`: the share rule, the server's dry run), the running server (`ServerProcess`, `ServerMonitor`, `SpeedMeter`), its expert routes (`ExpertRoutes`, `RoutesMonitor`) and the Model view's learned column order (`ExpertOrder`) |
 | `src/net/` | `HttpClient`: requests and resumable downloads through WinHTTP; `GitHubRelease`: GitHub's latest release, its files, SHA256SUMS and versions compared; `VerifiedDownload`: a download checked against its release's size and SHA-256 (the server's package and the application's installer) |
 | `src/ui/` | The widget toolkit on ImGui: `Application`, `Window` (the main window and popups), `Widget`, `Layout`, `Painter`, fonts |
 | `src/widgets/` | WinUI 3's controls: `Label`, `PushButton`, `CheckBox`, `RadioButton`, `ProgressBar`, `ProgressRing`, `InfoBar`, `Card`, `StatTile`, `Readout`, `Sparkline`, `StatusGlyph`, `StepIndicator`, `Separator`, `NavigationView`, `SpeedChart` (the flyout's two speeds) and `XyChart` (the benchmark's), `ConsoleView`, `ExpertGrid` (the Model view's grid and token line), `TextField` (ImGui's text input in a WinUI text box), `ToggleSwitch`, `Slider` (of fixed steps), `ScrollArea`; `WindowTitleBar`, window backdrop, corners and resizing |
@@ -284,6 +315,22 @@ Everything else is vendored.
 | `tools/` | `build.cmd`; `make-icons.py`, which draws the application icon; `embed/`, the build's resource embedder |
 | `publish/Windows/` | The release build and the installer |
 | `tests/` | Unit tests, one executable per `tst_*.cpp`, on `tests/NibblerTest.h` |
+
+## The benchmark's groups
+
+`BenchmarkPage` shows a card for each `BenchmarkGroup` (`src/server/Benchmark.h`):
+Writing code (the C++ / C# / JS tasks), **Writing prose**, Prefill and Several
+requests at once. Prose has the six tasks of the Nibbler server's
+`tools/prosebench.py`, with its texts and token limits (the paragraph in
+`BenchmarkSamples::proseSource()`): short story, essay, explain, letter,
+rewrite prose (present tense) and translate (into German). They are sent as the
+coding tasks are (same body, thinking off, one at a time) and judged by the
+writing speed, so they also work against another server, whose tokens are
+counted from the stream and the usage chunk. The group's average and peak are
+its own: the prose average does not join the writing (code) average, so
+earlier coding averages stay comparable. A new group goes in the enum, the
+tests in `makeTests()` in the order the cards should show, and in the page's
+switches on the group.
 
 ## Building
 
@@ -431,10 +478,11 @@ the file's order.
 | `promptChunk` | `--prompt-chunk` | `16384`: long prompts read in chunks of 16384 tokens, about 1.2 GB more GPU memory while reading; left out or `0`: the server's 8192, and any other value reads as that (with a warning). Servers after 0.3.0 |
 | `kv8` | `--kv8` when `true` | the conversation cache of the attention layers as 8-bit codes rather than 16-bit: twice the context in the same memory, long prompts read faster, writing about as fast, answers no longer bit-for-bit the 16-bit cache's; `false` or left out: 16-bit, and anything else reads as that (with a warning). Servers after 0.3.0 |
 | `promptR16` | `--prompt-r16` when `true` | prompts of 4,096 tokens and more read with the model's inner streams in 16-bit rather than 32-bit: about 5 % faster, no extra memory, the numbers slightly different; `false` or left out: 32-bit, and anything else reads as that (with a warning). Servers after 0.3.0 |
+| `promptHc2` | `--prompt-hc2` when `true` and `promptR16` is too | with `promptR16`: the hyper-connection reads of those prompts run the server's faster kernels: 8K- to 16K-token prompts about 4 % faster, no extra memory, the numbers slightly different. Without `promptR16` the server does nothing with it: the application then leaves the option out (the key stays in the file) and the settings page switches the row off. `false` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.2: 0.4.2 and older are not given the option, their row is off and says so, and their start script ignores the key |
 | `promptGdnc` | `--prompt-gdnc` when `true` | prompts of 4,096 tokens or more read with the linear-attention (GDN) scan in chunked form on the tensor cores, 16 tokens at a time: about 4-5 % faster, no extra memory, the numbers slightly different, and a conversation continued from the prompt cache no longer exactly one read fresh; `false` or left out: the exact token-by-token scan, and anything else reads as that (with a warning). Servers after 0.3.0 |
 | `promptK4x2` | `--no-prompt-k4x2` when `false` (servers 0.4.2 and later) | prompts read on the 8-bit path (4,096 tokens or more) run the routed experts' inputs as two 4-bit terms each rather than one 8-bit: 32K-token prompts about 4-5 % faster, no extra memory, the numbers slightly different, closer to the full-precision model than without it. On by default: left out, `null` or `true` (as older applications wrote on) is on, and anything else reads as that (with a warning); the application writes the key only as `false`. Starting the server itself, the application passes `--prompt-k4x2` when on (so that 0.4.1, off by default, runs it too) and `--no-prompt-k4x2` when off, where the server takes it; 0.4.1 and older are off already and get nothing. Servers 0.4.1 and later |
 | `promptA16` | `--prompt-a16` when `true` | with `kv8`: the attention of prompts read on the 8-bit path (4,096 tokens or more) in one 16-bit tensor-core pass rather than two: 32K-token prompts about 1-2 % faster, no extra memory, the numbers slightly different; `false` or left out: off, and anything else reads as that (with a warning). Servers 0.4.1 and later |
-| `promptK8Min` | `--prompt-k8-min` | `0`: every prompt read on the 8-bit path, not only those of 4,096 tokens or more: prompts of 1,000-3,000 tokens 10-20 % faster, writing about as fast (the writing tests, 2026-12-16); `promptR16`, `promptGdnc`, `promptK4x2` and `promptA16` then apply to every prompt too; no extra memory; for testing. Left out: the server's 4096, and any other value reads as that (with a warning). Servers after 0.3.0 |
+| `promptK8Min` | `--prompt-k8-min` | `0`: every prompt read on the 8-bit path, not only those of 4,096 tokens or more: prompts of 1,000-3,000 tokens 10-20 % faster, writing about as fast (the writing tests, 2026-12-16); `promptR16`, `promptHc2`, `promptGdnc`, `promptK4x2` and `promptA16` then apply to every prompt too; no extra memory; for testing. Left out: the server's 4096, and any other value reads as that (with a warning). Servers after 0.3.0 |
 | `copyWide` | `--copy-wide 128` when on | after a confirmed copy from the prompt, a round of one request may verify up to 128 rows rather than 32: rewrites and edits 8-61 % faster, new code, tests and thinking unchanged, greedy output the same; about 0.6 GB more GPU memory. The settings page's switch writes `128` or leaves the key out; any other number above 0 (the server takes 64 too) reads as on and is passed as it is by the start script, as 128 by the app; `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers 0.4.1 from 2026-12-17 on |
 | `snapStride` | `--snap-stride 8192` when on | long prompts also keep a snapshot every 8,192 tokens and where they leave the cached prefix, so a new conversation about the same long document resumes near its end: on a 104K-token document a new question 0.9 s rather than 15 s, every further one 0.03 s; no measurable extra read time, no extra GPU memory, the same tokens. The settings page's switch writes `8192` or leaves the key out; any other number above 0 reads as on and is passed as it is by the start script (the server rounds it up to whole prompt chunks), as 8192 by the app; `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers from 2026-12-17 on |
 | `hostCacheGib` | `--host-cache-gib` | GiB of Windows RAM, pinned and taken as the server starts, for the conversations the GPU's cache evicts: a later turn copies them back rather than reading its prompt again (47K tokens: 72 ms to the first token rather than 6 s, 120K: 90 ms rather than 18 s), the same tokens; 1 GiB holds about 92K tokens with `kv8`. The settings page takes 0 to 32 (8 is a good start) and leaves the key out at 0 or empty; a larger number in the file is kept and passed, and the page asks for one it takes before it saves. `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers from 2026-12-17 on |

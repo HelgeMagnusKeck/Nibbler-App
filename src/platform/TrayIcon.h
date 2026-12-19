@@ -76,6 +76,10 @@ public:
     // `title` over `text`, without a sound. A click on it opens the window.
     // False where the icon is not in the notification area.
     bool notify(const std::string& title, const std::string& text);
+    // Marks the icon with an orange dot, Windows' colour for something
+    // asking to be seen (the taskbar's flash), while an update waits.
+    void setAttention(bool attention);
+    bool attention() const { return m_attention; }
 
     // Where the icon is on the screen, in the native pixels of the virtual
     // desktop -- the physical ones, whatever the caller's DPI awareness:
@@ -130,6 +134,8 @@ private:
     // whether it was made for a light taskbar.
     int m_iconSize = 0;
     bool m_iconOnLight = false;
+    bool m_attention = false;
+    bool m_iconAttention = false;
     bool m_added = false;
     // Dropped with the icon, so work it posted that runs afterwards does
     // nothing.

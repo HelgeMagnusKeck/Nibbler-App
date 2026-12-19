@@ -34,7 +34,8 @@ namespace {
 constexpr int64_t kMiB = 1 << 20;
 
 const char* const kSwitches[] = { "FAKE_NIBBLER_READ", "FAKE_NIBBLER_UNBUFFERED", "FAKE_NIBBLER_DELAY_MS",
-                                  "FAKE_NIBBLER_FAIL", "FAKE_NIBBLER_EXIT_AFTER_MS", "FAKE_NIBBLER_HELP" };
+                                  "FAKE_NIBBLER_FAIL", "FAKE_NIBBLER_EXIT_AFTER_MS", "FAKE_NIBBLER_HELP",
+                                  "FAKE_NIBBLER_PLAN" };
 
 // Sets one of the fake's switches in this process's environment, which
 // the server it starts inherits; empty removes it.
@@ -502,6 +503,7 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     settings.promptChunk = 16384;
     settings.kv8 = true;
     settings.promptR16 = true;
+    settings.promptHc2 = true;
     settings.promptGdnc = true;
     settings.promptK4x2 = true;
     settings.promptA16 = true;
@@ -523,7 +525,7 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
                               " --answer-room [300]", " --late-system-as-user",
                               " --allowed-host [a.local] --allowed-host [*]",
                               " --trusted-origin [https://example.com]", " --build-info [my build]",
-                              " --prompt-chunk [16384]", " --kv8", " --prompt-r16",
+                              " --prompt-chunk [16384]", " --kv8", " --prompt-r16 --prompt-hc2",
                               " --prompt-gdnc", " --prompt-k4x2", " --prompt-a16",
                               " --prompt-k8-min [0]", " --copy-wide [128]",
                               " --snap-stride [8192]", " --host-cache-gib [8]", " --qsa-key16" }) {
@@ -545,7 +547,8 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     settings.promptChunk = 0;
     // The 16-bit cache: no --kv8.
     settings.kv8 = false;
-    // 32-bit streams and the token-by-token scan: neither flag.
+    // 32-bit streams and the token-by-token scan: neither flag. The faster
+    // hyper-connections stay on, and go with the streams they read.
     settings.promptR16 = false;
     settings.promptGdnc = false;
     // Experts' inputs in 8-bit: --no-prompt-k4x2, the newest server's
@@ -569,6 +572,8 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-chunk"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--kv8"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-r16"));
+    NIBBLER_VERIFY(settings.promptHc2);
+    NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-hc2"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-gdnc"));
     NIBBLER_VERIFY(contains(install.logText(settings.port), " --no-prompt-k4x2"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), " --prompt-k4x2"));
@@ -624,6 +629,32 @@ NIBBLER_TEST_CASE(aServerWithoutTheOffSwitchIsNotGivenIt)
     NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
 }
 
+// The faster hyper-connections on, to the 0.4.2 server, which has no
+// --prompt-hc2 and would end at it: not passed, and it starts, with the
+// 16-bit streams it does take.
+NIBBLER_TEST_CASE(the042ServerIsNotGivenTheFasterHyperConnections)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    setSwitch("FAKE_NIBBLER_HELP", "0.4.2");
+
+    ServerProcess process;
+    ServerSettings settings = settingsFor(freePort());
+    settings.promptR16 = true;
+    settings.promptHc2 = true;
+    process.setLayout(install.layout);
+    process.setSettings(settings);
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().error, std::string());
+    NIBBLER_COMPARE(process.status().state, ServerState::Running);
+    const std::string log = install.logText(settings.port);
+    NIBBLER_VERIFY(contains(log, " --prompt-r16"));
+    NIBBLER_VERIFY(!contains(log, "--prompt-hc2"));
+    process.stop();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
+}
+
 // A server from before pictures ends at --no-vision: it is not given it,
 // and starts.
 NIBBLER_TEST_CASE(anOldServerIsGivenOnlyWhatItTakes)
@@ -639,6 +670,7 @@ NIBBLER_TEST_CASE(anOldServerIsGivenOnlyWhatItTakes)
     settings.promptChunk = 16384;
     settings.kv8 = true;
     settings.promptR16 = true;
+    settings.promptHc2 = true;
     settings.promptGdnc = true;
     settings.promptK4x2 = true;
     settings.promptA16 = true;
@@ -659,6 +691,7 @@ NIBBLER_TEST_CASE(anOldServerIsGivenOnlyWhatItTakes)
     NIBBLER_VERIFY(!contains(log, "--prompt-chunk"));
     NIBBLER_VERIFY(!contains(log, "--kv8"));
     NIBBLER_VERIFY(!contains(log, "--prompt-r16"));
+    NIBBLER_VERIFY(!contains(log, "--prompt-hc2"));
     NIBBLER_VERIFY(!contains(log, "--prompt-gdnc"));
     NIBBLER_VERIFY(!contains(log, "--prompt-k4x2"));
     NIBBLER_VERIFY(!contains(log, "--prompt-a16"));
@@ -867,9 +900,67 @@ NIBBLER_TEST_CASE(failingStartReportsTheServersMessage)
     NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
     NIBBLER_COMPARE(process.status().state, ServerState::Failed);
     const std::string& error = process.status().error;
+    // The server's sentence first, as the status line shows the first
+    // line; then what happened and the log.
+    NIBBLER_VERIFY(error.rfind("Update the NVIDIA driver to 616.41 or later.\n\n", 0) == 0);
     NIBBLER_VERIFY(contains(error, "stopped while it was starting (exit code 1)"));
     NIBBLER_VERIFY(contains(error, "nibbler: update the NVIDIA driver to 616.41 or later"));
     NIBBLER_COMPARE(process.status().pid, 0);
+}
+
+// An out-of-memory start says what the application can change.
+NIBBLER_TEST_CASE(anOutOfMemoryStartSaysWhatHelps)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    setSwitch("FAKE_NIBBLER_FAIL", "the engine did not start: kern::draft_screen_build(...): out of memory (2)");
+
+    ServerProcess process;
+    process.setLayout(install.layout);
+    process.setSettings(settingsFor(freePort()));
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().state, ServerState::Failed);
+    const std::string& error = process.status().error;
+    NIBBLER_VERIFY(error.rfind("The server ran out of memory while it was starting (kern::draft_screen_build(...): "
+                               "out of memory (2)). A smaller conversation cache can help: Settings > Model and "
+                               "memory > Conversation cache.\n\n",
+                               0)
+                   == 0);
+}
+
+// The server's reason, from its log's lines.
+NIBBLER_TEST_CASE(theServersReasonIsFoundInItsLog)
+{
+    // The engine's refusal, with the notes a log written at the end puts
+    // after it.
+    NIBBLER_COMPARE(serverStartReason("nibbler: model files: C:\\Nibbler\\models (--models)\n"
+                                      "nibbler: the engine did not start: not enough free memory (RAM) for the "
+                                      "model: only 17.5 GiB of the 30.5 GiB that Windows has are free\n"
+                                      "nibbler: vision: tower on the GPU\n"),
+                    std::string("Not enough free memory (RAM) for the model: only 17.5 GiB of the 30.5 GiB that "
+                                "Windows has are free."));
+    // A "did not start" line wins over a later plain one.
+    NIBBLER_COMPARE(serverStartReason("nibbler: the vision tower did not start: no GPU (start with --no-vision to "
+                                      "serve text only)\nnibbler: no sockets\n"),
+                    std::string("No GPU (start with --no-vision to serve text only)."));
+    // A plain one, as the server's other refusals; a sentence that ends
+    // with a full stop keeps one.
+    NIBBLER_COMPARE(serverStartReason("load 1.0 s\nnibbler: --prompt-chunk must be 64, 256, 1024, 4096, 8192 or "
+                                      "16384\n"),
+                    std::string("--prompt-chunk must be 64, 256, 1024, 4096, 8192 or 16384."));
+    NIBBLER_COMPARE(serverStartReason("nibbler: the engine did not start: the model does not fit.\n"),
+                    std::string("The model does not fit."));
+    // A heading of lines below it loses its colon.
+    NIBBLER_COMPARE(serverStartReason("nibbler: the engine did not start: placement check failed:\n"
+                                      "  spilled 0.33 GiB\n"),
+                    std::string("Placement check failed."));
+    // Only notes, or nothing of the server's: no reason.
+    NIBBLER_COMPARE(serverStartReason("nibbler: model files: here\nnibbler: engine, x on http://127.0.0.1:8085, "
+                                      "context 4096\nnibbler: stopping\n"),
+                    std::string());
+    NIBBLER_COMPARE(serverStartReason(""), std::string());
+    NIBBLER_COMPARE(serverStartReason("engine: the start ran out of memory; starting again\n"), std::string());
 }
 
 // No server installed: said so, nothing started.
@@ -996,4 +1087,43 @@ NIBBLER_TEST_CASE(destroyedWhileStarting)
     MainThread::drain();
     NIBBLER_VERIFY(isAlive(pid));
     // Install's destructor ends it.
+}
+
+// The model folder of settings.json reaches the server as --model-dir,
+// beside --models; one that is not there is not passed.
+NIBBLER_TEST_CASE(startPassesTheModelFolder)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    const std::string folder = Paths::parentDir(install.layout.root) + "/my models/checkpoint";
+    NIBBLER_VERIFY(Paths::makePath(folder));
+
+    ServerProcess process;
+    ServerSettings settings = settingsFor(freePort());
+    settings.modelDir = Paths::toNative(folder);
+    process.setLayout(install.layout);
+    process.setSettings(settings);
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().error, std::string());
+    NIBBLER_COMPARE(process.status().state, ServerState::Running);
+    std::string log = install.logText(settings.port);
+    NIBBLER_VERIFY(contains(log, " --models [" + Paths::toNative(install.layout.modelsDir()) + "]"));
+    NIBBLER_VERIFY(contains(log, " --model-dir [" + Paths::toNative(folder) + "]"));
+    process.stop();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
+
+    std::error_code gone;
+    std::filesystem::remove_all(Paths::toFsPath(folder), gone);
+    NIBBLER_VERIFY(!gone);
+    settings.port = freePort();
+    process.setSettings(settings);
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().state, ServerState::Running);
+    log = install.logText(settings.port);
+    NIBBLER_VERIFY(contains(log, "fake: arguments: --port [" + std::to_string(settings.port) + "]"));
+    NIBBLER_VERIFY(!contains(log, "--model-dir"));
+    process.stop();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
 }

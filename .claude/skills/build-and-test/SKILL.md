@@ -127,9 +127,18 @@ A test executable that aborts leaves its `TempDir`s and
   either; and
   `FAKE_NIBBLER_HELP=old` one from before 0.2, without any picture
   option (`--no-vision`, `--image-*`, `--no-image-fetch`).
+  `FAKE_NIBBLER_HELP=0.4.2` is the released 0.4.2, without `--prompt-hc2`
+  and `--plan`, and `0.4.1` one without `--no-prompt-k4x2` either; the
+  list at the top of `tests\fake_nibbler\main.cpp` has them all. An
+  option of a server not yet released goes in the fake's newest stage
+  (`kAfter042` today), so the tests can start the released one without it.
   The fake prints `fake: arguments: ...` and the `NIBBLER_PROMPT_K8` it
   was given, for the tests to read. `tst_servercommand` and
   `tst_settingspage` probe it too (`FAKE_NIBBLER_EXE`).
+- The newest fake also takes `--plan`, the server's dry run of its memory
+  (servers after 0.4.2): it prints one line of JSON and ends before it
+  reads or listens, a plan that fits unless `FAKE_NIBBLER_PLAN=<json>`
+  gives the answer (exit code 1 where that has no `"ok":true`).
 - A controller with no folder chosen probes the default one, so the
   harness's scratch profile points `NIBBLER_SERVER_ROOT` away from
   `%LOCALAPPDATA%\Nibbler` as well: no test runs the real `nibbler.exe`.

@@ -14,6 +14,7 @@
 #include "ui/Application.h"
 #include "app/CardBuilder.h"
 #include "ui/Painter.h"
+#include "widgets/ComboBox.h"
 #include "widgets/InfoBar.h"
 #include "widgets/PushButton.h"
 #include "widgets/Slider.h"
@@ -22,6 +23,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -103,12 +105,35 @@ void clickStep(SettingsPage& page, int index)
     slider->dispatchMouseRelease(e);
 }
 
-// The Model and memory section shown and laid out, so its slider has its
-// width.
+// The user moving the requests at once' slider to `slots`.
+void setSlots(SettingsPage& page, int slots)
+{
+    page.slider(SettingsField::Slots)->setValue(slots - 1);
+}
+
+// The Model section shown and laid out, so its slider has its width.
 void showModelSection(SettingsPage& page)
 {
-    page.setSection(1);
+    page.setSection(0);
     page.activateLayout();
+}
+
+// The network's fields are Home's (its Server card's Network part): this
+// page has no row for them.
+bool isNetworkField(SettingsField field)
+{
+    return field == SettingsField::Port || field == SettingsField::Lan || field == SettingsField::ApiKey
+        || field == SettingsField::AllowedHosts || field == SettingsField::TrustedOrigins;
+}
+
+// The fields this page has a row for, in its order.
+std::vector<SettingsField> pageFields()
+{
+    std::vector<SettingsField> fields;
+    for (const SettingsField field : SettingsForm::allFields())
+        if (!isNetworkField(field))
+            fields.push_back(field);
+    return fields;
 }
 
 // Whether a row is on show: its card, and its section's column.
@@ -193,6 +218,7 @@ const char* const kSaved = R"({
   "promptChunk": 16384,
   "kv8": true,
   "promptR16": true,
+  "promptHc2": true,
   "promptGdnc": true,
   "promptK4x2": true,
   "promptA16": true,
@@ -221,17 +247,25 @@ NIBBLER_TEST_CASE(itShowsWhatSettingsJsonSays)
 {
     Fixture f(kSaved);
     SettingsPage& page = *f.page;
-    NIBBLER_COMPARE(page.textField(SettingsField::Port)->text(), std::string("9000"));
     // The context length on its slider: 65536 is the 64K step.
     NIBBLER_VERIFY(page.textField(SettingsField::Ctx) == nullptr);
     NIBBLER_COMPARE(page.slider(SettingsField::Ctx)->value(), 4);
     NIBBLER_COMPARE(page.sliderReadout(SettingsField::Ctx), std::string("64K"));
     NIBBLER_COMPARE(page.form().ctx, std::string("65536"));
-    NIBBLER_COMPARE(page.textField(SettingsField::Slots)->text(), std::string("4"));
-    NIBBLER_COMPARE(page.textField(SettingsField::ApiKey)->text(), std::string("secret"));
-    // The key as a password, with its eye.
-    NIBBLER_VERIFY(page.textField(SettingsField::ApiKey)->isPassword());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Lan)->isOn());
+    // The requests at once on a slider of 1 to 32, the number beside it.
+    NIBBLER_VERIFY(page.textField(SettingsField::Slots) == nullptr);
+    NIBBLER_COMPARE(page.slider(SettingsField::Slots)->stepCount(), 32);
+    NIBBLER_COMPARE(page.slider(SettingsField::Slots)->value(), 3);
+    NIBBLER_COMPARE(page.sliderReadout(SettingsField::Slots), std::string("4"));
+    // The network's settings are Home's: no row here, the form holding
+    // them as the file has them.
+    for (const SettingsField field : SettingsForm::allFields()) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+        NIBBLER_COMPARE(page.row(field) == nullptr, isNetworkField(field));
+    }
+    NIBBLER_COMPARE(page.form().port, std::string("9000"));
+    NIBBLER_COMPARE(page.form().apiKey, std::string("secret"));
+    NIBBLER_VERIFY(page.form().lan);
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Images)->isOn());
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::ImageFetch)->isOn());
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::LateSystemAsUser)->isOn());
@@ -245,6 +279,7 @@ NIBBLER_TEST_CASE(itShowsWhatSettingsJsonSays)
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptChunk)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Kv8)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptR16)->isOn());
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptHc2)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptGdnc)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptK4x2)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptA16)->isOn());
@@ -258,11 +293,6 @@ NIBBLER_TEST_CASE(itShowsWhatSettingsJsonSays)
     NIBBLER_VERIFY(!page.saveButton()->isEnabled());
     NIBBLER_VERIFY(!page.discardButton()->isEnabled());
     NIBBLER_VERIFY(page.resetAllButton()->isEnabled());
-    // Every row there.
-    for (const SettingsField field : SettingsForm::allFields()) {
-        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(page.row(field) != nullptr);
-    }
 
     NIBBLER_VERIFY(f.optionsKnown());
     MainThread::drain();
@@ -304,7 +334,7 @@ NIBBLER_TEST_CASE(noRowHasAResetArrow_theFootersButtonIsTheOnlyReset)
             }
         };
     // The rows away from their defaults too, where an arrow would have shown.
-    for (const SettingsField field : SettingsForm::allFields()) {
+    for (const SettingsField field : pageFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         std::vector<const PushButton*> found;
         buttons(page.row(field), found);
@@ -335,13 +365,15 @@ NIBBLER_TEST_CASE(untilTheServerHasAnswered_itsOwnRowsWait)
                         std::string("Available once the server has said which settings it takes."));
     }
     // Those every server takes are on from the start.
-    NIBBLER_VERIFY(page.row(SettingsField::Port)->isEnabled());
+    NIBBLER_VERIFY(page.row(SettingsField::Slots)->isEnabled());
     NIBBLER_VERIFY(page.row(SettingsField::KvGib)->isEnabled());
     NIBBLER_VERIFY(f.optionsKnown());
     MainThread::drain();
-    for (const SettingsField field : SettingsForm::allFields()) {
+    for (const SettingsField field : pageFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(page.row(field)->isEnabled());
+        // All on but the faster hyper-connections, which wait for the
+        // 16-bit streams, off by default; nothing said under any row.
+        NIBBLER_COMPARE(page.row(field)->isEnabled(), field != SettingsField::PromptHc2);
         NIBBLER_COMPARE(page.rowMessage(field), std::string());
     }
     NIBBLER_VERIFY(page.infoBar()->isHidden());
@@ -359,6 +391,7 @@ NIBBLER_TEST_CASE(anOldServersMissingSettingsAreOff)
                                        SettingsField::ImageMaxPixels,
                                        SettingsField::ImageCacheMib, SettingsField::PromptChunk,
                                        SettingsField::Kv8, SettingsField::PromptR16,
+                                       SettingsField::PromptHc2,
                                        SettingsField::PromptGdnc, SettingsField::PromptK4x2,
                                        SettingsField::PromptA16, SettingsField::PromptK8Min,
                                        SettingsField::CopyWide, SettingsField::SnapStride,
@@ -368,8 +401,8 @@ NIBBLER_TEST_CASE(anOldServersMissingSettingsAreOff)
         NIBBLER_COMPARE(page.rowMessage(field), newer);
     }
     for (const SettingsField field :
-         { SettingsField::Port, SettingsField::Alias, SettingsField::ThinkingLoop,
-           SettingsField::AnswerRoom, SettingsField::AllowedHosts, SettingsField::BuildInfo }) {
+         { SettingsField::Slots, SettingsField::Alias, SettingsField::ThinkingLoop,
+           SettingsField::AnswerRoom, SettingsField::BuildInfo }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(page.row(field)->isEnabled());
     }
@@ -431,30 +464,31 @@ NIBBLER_TEST_CASE(picturesFromLinksOffIsSaved_andOnAgainLeavesTheFile)
     NIBBLER_VERIFY(readFile(f.settingsFile()).find("imageFetch") == std::string::npos);
 }
 
-NIBBLER_TEST_CASE(theSectionsAndWhereTheTwoCacheRowsAre)
+NIBBLER_TEST_CASE(theSectionAndItsCards)
 {
     Fixture f;
     SettingsPage& page = *f.page;
-    const char* const titles[] = { "Network", "Model and memory", "Pictures", "Thinking",
-                                   "Compatibility" };
-    NIBBLER_COMPARE(page.sectionCount(), 5);
-    for (int i = 0; i < page.sectionCount(); ++i) {
-        NIBBLER_DATA_ROW(titles[i]);
-        NIBBLER_COMPARE(page.sectionTitle(i), std::string(titles[i]));
-        // Each with its icon in the navigation, embedded.
-        NIBBLER_VERIFY(!Resources::data(page.sectionIcon(i)).empty());
-    }
+    // One section, Model (the network's settings are on Home).
+    NIBBLER_COMPARE(page.sectionCount(), 1);
+    NIBBLER_COMPARE(page.sectionTitle(0), std::string("Model"));
+    // With its icon in the navigation, embedded.
+    NIBBLER_VERIFY(!Resources::data(page.sectionIcon(0)).empty());
     // No Tuning section, and no icon for one.
     NIBBLER_VERIFY(Resources::data(":/nibbler/icons/tuning.svg").empty());
 
-    // Model and memory as two cards, as the Home page draws them: a header
-    // part ("Configuration", "Performance") rounded only at the top, the
-    // rows as parts under it, the last one rounded at the bottom.
-    // Configuration: context length, requests at once, conversation cache,
-    // W4 file; Performance: the 8-bit prompt path, larger prompt chunks, the
-    // 8-bit cache, the 16-bit streams, the chunked linear attention and
-    // 8-bit reading for short prompts; in that order and nothing else.
+    // Cards as the Home page draws them: a header part that opens and
+    // closes the card, rounded only at the top while it is open, the rows
+    // as parts under it, the last one rounded at the bottom; in this order
+    // and nothing else. Performance starts closed: its header is the whole
+    // card, rounded all round, its rows hidden.
     NIBBLER_VERIFY(page.card("Tuning") == nullptr);
+    NIBBLER_VERIFY(page.card("Network") == nullptr);
+    const auto headerOf = [&](const char* title) -> ExpanderHeader* {
+        const Widget* column = page.card(title);
+        if (!column || column->children().empty())
+            return nullptr;
+        return dynamic_cast<ExpanderHeader*>(column->children().front());
+    };
     const auto checkCard = [&](const char* title, const std::vector<SettingsField>& fields) {
         const Widget* column = page.card(title);
         NIBBLER_VERIFY(column != nullptr);
@@ -464,6 +498,7 @@ NIBBLER_TEST_CASE(theSectionsAndWhereTheTwoCacheRowsAre)
         NIBBLER_COMPARE(parts.size(), fields.size() + 1);
         if (parts.size() != fields.size() + 1)
             return;
+        NIBBLER_VERIFY(headerOf(title) != nullptr);
         NIBBLER_COMPARE(static_cast<const CardPart*>(parts[0])->corners(), static_cast<int>(RoundTop));
         for (size_t i = 0; i < fields.size(); ++i) {
             NIBBLER_DATA_ROW(std::string(title) + " " + std::to_string(i));
@@ -472,19 +507,59 @@ NIBBLER_TEST_CASE(theSectionsAndWhereTheTwoCacheRowsAre)
             NIBBLER_COMPARE(page.row(fields[i])->corners(), corners);
         }
     };
+    const std::vector<SettingsField> performance = {
+        SettingsField::PromptK8,    SettingsField::PromptChunk, SettingsField::Kv8,
+        SettingsField::PromptR16,   SettingsField::PromptHc2,   SettingsField::PromptGdnc,
+        SettingsField::PromptK4x2,  SettingsField::PromptA16,   SettingsField::PromptK8Min,
+        SettingsField::CopyWide,    SettingsField::SnapStride,  SettingsField::HostCacheGib,
+        SettingsField::QsaKey16,
+    };
     checkCard("Configuration", { SettingsField::Ctx, SettingsField::Slots, SettingsField::KvGib,
                                  SettingsField::W4File });
-    checkCard("Performance", { SettingsField::PromptK8, SettingsField::PromptChunk, SettingsField::Kv8,
-                               SettingsField::PromptR16, SettingsField::PromptGdnc,
-                               SettingsField::PromptK4x2, SettingsField::PromptA16,
-                               SettingsField::PromptK8Min, SettingsField::CopyWide,
-                               SettingsField::SnapStride, SettingsField::HostCacheGib,
-                               SettingsField::QsaKey16 });
-    // A section with no header: its first row rounded at the top.
-    NIBBLER_COMPARE(page.row(SettingsField::Port)->corners(), static_cast<int>(RoundTop));
+    checkCard("Pictures and videos", { SettingsField::Images, SettingsField::ImageFetch,
+                                       SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib });
+    checkCard("Thinking", { SettingsField::ThinkingLoop, SettingsField::AnswerRoom });
+    checkCard("Compatibility", { SettingsField::Alias, SettingsField::BuildInfo,
+                                 SettingsField::LateSystemAsUser });
+    // The cards in that order, Performance last.
+    {
+        std::vector<const Widget*> columns;
+        for (const char* title : { "Configuration", "Pictures and videos", "Thinking", "Compatibility",
+                                   "Performance" })
+            columns.push_back(page.card(title));
+        const Widget* section = columns.front() ? columns.front()->parentWidget() : nullptr;
+        NIBBLER_VERIFY(section != nullptr);
+        if (section) {
+            const std::vector<Widget*>& children = section->children();
+            ptrdiff_t last = -1;
+            for (const Widget* column : columns) {
+                const ptrdiff_t at = std::find(children.begin(), children.end(), column) - children.begin();
+                NIBBLER_VERIFY(at < static_cast<ptrdiff_t>(children.size()));
+                NIBBLER_VERIFY(at > last);
+                last = at;
+            }
+        }
+    }
 
-    page.setSection(1);
-    NIBBLER_COMPARE(page.section(), 1);
+    ExpanderHeader* speedHead = headerOf("Performance");
+    NIBBLER_VERIFY(speedHead != nullptr);
+    if (!speedHead)
+        return;
+    NIBBLER_VERIFY(!speedHead->isOpen());
+    NIBBLER_COMPARE(speedHead->corners(), static_cast<int>(RoundAll));
+    for (const SettingsField field : performance) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!shown(page.row(field)));
+    }
+    // Its header holds the presets.
+    NIBBLER_VERIFY(page.presetBox() != nullptr);
+    NIBBLER_VERIFY(page.presetBox()->parentWidget() == speedHead);
+    // Opened, the card as the others.
+    speedHead->setOpen(true);
+    checkCard("Performance", performance);
+
+    page.setSection(0);
+    NIBBLER_COMPARE(page.section(), 0);
     NIBBLER_VERIFY(f.optionsKnown());
     MainThread::drain();
     for (const SettingsField field : { SettingsField::PromptChunk, SettingsField::Kv8,
@@ -498,22 +573,57 @@ NIBBLER_TEST_CASE(theSectionsAndWhereTheTwoCacheRowsAre)
         NIBBLER_VERIFY(page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field), std::string());
     }
-    // And in no other section.
-    for (const int section : { 0, 2, 3, 4 }) {
-        NIBBLER_DATA_ROW(titles[section]);
-        page.setSection(section);
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::PromptChunk)));
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::Kv8)));
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::PromptR16)));
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::PromptGdnc)));
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::PromptK4x2)));
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::PromptA16)));
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::PromptK8Min)));
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::CopyWide)));
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::SnapStride)));
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::HostCacheGib)));
-        NIBBLER_VERIFY(!shown(page.row(SettingsField::QsaKey16)));
-    }
+    // The faster hyper-connections there too, off until the 16-bit streams
+    // are on (below), with nothing said under the row.
+    NIBBLER_VERIFY(shown(page.row(SettingsField::PromptHc2)));
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), std::string());
+    // Closed again: hidden with the card.
+    speedHead->setOpen(false);
+    NIBBLER_VERIFY(!shown(page.row(SettingsField::PromptChunk)));
+    NIBBLER_VERIFY(!shown(page.row(SettingsField::QsaKey16)));
+}
+
+// The Performance header's presets: the box shows the preset the switches
+// match, a pick sets the switches, and any other mix is Custom.
+NIBBLER_TEST_CASE(thePresetsSetThePerformanceSwitches)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    ComboBox* box = page.presetBox();
+    NIBBLER_VERIFY(box != nullptr);
+    if (!box)
+        return;
+    NIBBLER_COMPARE(box->items(),
+                    (std::vector<std::string> { "Default", "Faster reading", "Faster writing", "Faster editing",
+                                                "Everything on", "Custom" }));
+    // No file: the server's defaults.
+    NIBBLER_COMPARE(box->currentText(), std::string("Default"));
+
+    // Faster editing: wide copy rounds and the 16-bit attention index.
+    box->activated.emit(3);
+    NIBBLER_COMPARE(box->currentText(), std::string("Faster editing"));
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::CopyWide)->isOn());
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::QsaKey16)->isOn());
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Kv8)->isOn());
+    NIBBLER_VERIFY(page.saveButton()->isEnabled());
+    // One switch more: Custom.
+    page.toggleSwitch(SettingsField::Kv8)->setOn(true);
+    NIBBLER_COMPARE(box->currentText(), std::string("Custom"));
+    // Saved as the switches say.
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(f.saved().copyWide);
+    NIBBLER_VERIFY(f.saved().qsaKey16);
+    NIBBLER_VERIFY(f.saved().kv8);
+    // Default again: every switch as the server has it.
+    box->activated.emit(0);
+    NIBBLER_COMPARE(box->currentText(), std::string("Default"));
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::CopyWide)->isOn());
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Kv8)->isOn());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(readFile(f.settingsFile()).find("copyWide") == std::string::npos);
 }
 
 NIBBLER_TEST_CASE(largerPromptChunksAreSaved_andOffTakesTheKeyOut)
@@ -653,7 +763,7 @@ NIBBLER_TEST_CASE(aFilesPromptK8OnShowsOn_andIsKeptUntilTheSwitchIsTouched)
     NIBBLER_VERIFY(page.resetAllButton()->isEnabled());
 
     // Another setting saved: the file's "on" stays.
-    typeInto(page, SettingsField::Slots, "2");
+    setSlots(page, 2);
     NIBBLER_VERIFY(page.save());
     NIBBLER_COMPARE(f.saved().promptK8, std::string("on"));
     NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"promptK8\": \"on\"") != std::string::npos);
@@ -721,6 +831,117 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreSaved_andOffTakesTheirKeysOut)
         NIBBLER_VERIFY(!(f.saved().*row.flag));
         NIBBLER_VERIFY(readFile(f.settingsFile()).find(row.key) == std::string::npos);
     }
+}
+
+// The faster hyper-connections read the 16-bit streams: their row is off
+// until those are on, as the pictures' rows are without pictures, and
+// comes back with what it was set to. On, the key is true; off, it goes.
+NIBBLER_TEST_CASE(theFasterHyperConnectionsNeedThe16BitStreams)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    ToggleSwitch* streams = page.toggleSwitch(SettingsField::PromptR16);
+    ToggleSwitch* faster = page.toggleSwitch(SettingsField::PromptHc2);
+    NIBBLER_VERIFY(streams != nullptr);
+    NIBBLER_VERIFY(faster != nullptr);
+    NIBBLER_VERIFY(f.controller->serverOptions().supports("--prompt-hc2"));
+    // Off by default, and its row off with the streams: nothing to switch,
+    // and nothing said under it (its own text says what it needs).
+    NIBBLER_VERIFY(!streams->isOn());
+    NIBBLER_VERIFY(!faster->isOn());
+    NIBBLER_VERIFY(page.form().isDefault(SettingsField::PromptHc2));
+    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), std::string());
+
+    // The streams on: the row with them, at once, before anything is saved.
+    streams->setOn(true);
+    NIBBLER_VERIFY(page.row(SettingsField::PromptHc2)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), std::string());
+    NIBBLER_VERIFY(!faster->isOn());
+
+    faster->setOn(true);
+    NIBBLER_VERIFY(page.form().promptHc2);
+    NIBBLER_VERIFY(!page.form().isDefault(SettingsField::PromptHc2));
+    NIBBLER_VERIFY(page.saveButton()->isEnabled());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(f.saved().promptR16);
+    NIBBLER_VERIFY(f.saved().promptHc2);
+    NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"promptHc2\": true") != std::string::npos);
+    NIBBLER_VERIFY(faster->isOn());
+    NIBBLER_VERIFY(page.row(SettingsField::PromptHc2)->isEnabled());
+
+    // The streams off: the row off with them, its switch as it was. Saved
+    // so, the key stays for when the streams come back; the start leaves
+    // the option out meanwhile (tst_servercommand).
+    streams->setOn(false);
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
+    NIBBLER_VERIFY(faster->isOn());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!f.saved().promptR16);
+    NIBBLER_VERIFY(f.saved().promptHc2);
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
+    streams->setOn(true);
+    NIBBLER_VERIFY(page.row(SettingsField::PromptHc2)->isEnabled());
+    NIBBLER_VERIFY(faster->isOn());
+
+    // Switched off again, which takes the key out.
+    faster->setOn(false);
+    NIBBLER_VERIFY(page.form().isDefault(SettingsField::PromptHc2));
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(f.saved().promptR16);
+    NIBBLER_VERIFY(!f.saved().promptHc2);
+    NIBBLER_VERIFY(readFile(f.settingsFile()).find("promptHc2") == std::string::npos);
+}
+
+// The 0.4.2 server, the one released, has the 16-bit streams but not the
+// faster hyper-connections, which came after it: that row is off and says
+// why, whatever the streams say, and a file that has the key keeps it.
+NIBBLER_TEST_CASE(theInstalled042ServerHasNoFasterHyperConnections)
+{
+    Fixture f(R"({"promptR16": true, "promptHc2": true, "mine": "kept"})", "0.4.2");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    NIBBLER_VERIFY(f.controller->serverOptions().supports("--prompt-r16"));
+    NIBBLER_VERIFY(!f.controller->serverOptions().supports("--prompt-hc2"));
+    const std::string newer = "The server installed does not take this setting; a newer one does.";
+    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptR16), std::string());
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptR16)->isOn());
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), newer);
+    // The file's choice is shown as it is.
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptHc2)->isOn());
+    NIBBLER_VERIFY(!page.form().isDefault(SettingsField::PromptHc2));
+    // Every other row of the card is on.
+    for (const SettingsField field : { SettingsField::PromptChunk, SettingsField::Kv8,
+                                       SettingsField::PromptGdnc, SettingsField::PromptK4x2,
+                                       SettingsField::PromptA16, SettingsField::PromptK8Min,
+                                       SettingsField::CopyWide, SettingsField::SnapStride,
+                                       SettingsField::HostCacheGib, SettingsField::QsaKey16 }) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(field), std::string());
+    }
+
+    // Without the streams it says the same: the server is the reason.
+    page.toggleSwitch(SettingsField::PromptR16)->setOn(false);
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), newer);
+    page.toggleSwitch(SettingsField::PromptR16)->setOn(true);
+
+    // Something else saved: the key stays, for the server that takes it.
+    page.toggleSwitch(SettingsField::Kv8)->setOn(true);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(f.saved().kv8);
+    NIBBLER_VERIFY(f.saved().promptR16);
+    NIBBLER_VERIFY(f.saved().promptHc2);
+    const std::string file = readFile(f.settingsFile());
+    NIBBLER_VERIFY(file.find("\"promptHc2\": true") != std::string::npos);
+    NIBBLER_VERIFY(file.find("\"mine\": \"kept\"") != std::string::npos);
 }
 
 // The two-term 4-bit experts, on by default since server 0.4.2: off saves
@@ -890,11 +1111,13 @@ NIBBLER_TEST_CASE(theRamCacheIsTyped_andEmptyOrNoughtTakesTheKeyOut)
 NIBBLER_TEST_CASE(theInstalled030ServerTakesNoneOfTheNewerRows)
 {
     // 0.3.0 has every other option, but not --prompt-chunk, --kv8,
-    // --prompt-r16, --prompt-gdnc, --prompt-k4x2, --prompt-a16,
-    // --prompt-k8-min, --copy-wide, --snap-stride, --host-cache-gib or
-    // --qsa-key16, which came after it: their rows are off, and say why.
+    // --prompt-r16, --prompt-hc2, --prompt-gdnc, --prompt-k4x2,
+    // --prompt-a16, --prompt-k8-min, --copy-wide, --snap-stride,
+    // --host-cache-gib or --qsa-key16, which came after it: their rows are
+    // off, and say why.
     // (The two-term experts are on by default: the file has them off.)
-    Fixture f(R"({"promptChunk": 16384, "kv8": true, "promptR16": true, "promptGdnc": true, )"
+    Fixture f(R"({"promptChunk": 16384, "kv8": true, "promptR16": true, "promptHc2": true, )"
+              R"("promptGdnc": true, )"
               R"("promptK4x2": false, "promptA16": true, "promptK8Min": 0, "copyWide": 128, )"
               R"("snapStride": 8192, "hostCacheGib": 8, "qsaKey16": true})",
               "0.3.0");
@@ -903,7 +1126,8 @@ NIBBLER_TEST_CASE(theInstalled030ServerTakesNoneOfTheNewerRows)
     MainThread::drain();
     NIBBLER_VERIFY(f.controller->serverOptions().supports("--no-image-fetch"));
     for (const SettingsField field : { SettingsField::PromptChunk, SettingsField::Kv8,
-                                       SettingsField::PromptR16, SettingsField::PromptGdnc,
+                                       SettingsField::PromptR16, SettingsField::PromptHc2,
+                                       SettingsField::PromptGdnc,
                                        SettingsField::PromptK4x2, SettingsField::PromptA16,
                                        SettingsField::PromptK8Min, SettingsField::CopyWide,
                                        SettingsField::SnapStride, SettingsField::QsaKey16 }) {
@@ -935,25 +1159,25 @@ NIBBLER_TEST_CASE(whatIsTypedIsCheckedAndSaved)
     MainThread::drain();
     const std::string before = readFile(f.settingsFile());
 
-    typeInto(page, SettingsField::Port, "70000");
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::Port),
-                    std::string("Enter a whole number from 1 to 65535."));
-    NIBBLER_VERIFY(page.textField(SettingsField::Port)->isInvalid());
+    typeInto(page, SettingsField::ThinkingLoop, "many");
+    NIBBLER_VERIFY(!page.rowMessage(SettingsField::ThinkingLoop).empty());
+    NIBBLER_VERIFY(page.textField(SettingsField::ThinkingLoop)->isInvalid());
     NIBBLER_VERIFY(!page.saveButton()->isEnabled());
     NIBBLER_VERIFY(page.discardButton()->isEnabled());
     // Not saved while anything is wrong.
     NIBBLER_VERIFY(!page.save());
     NIBBLER_COMPARE(readFile(f.settingsFile()), before);
 
-    typeInto(page, SettingsField::Port, "8086");
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::Port), std::string());
-    NIBBLER_VERIFY(!page.textField(SettingsField::Port)->isInvalid());
+    typeInto(page, SettingsField::ThinkingLoop, "0");
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::ThinkingLoop), std::string());
+    NIBBLER_VERIFY(!page.textField(SettingsField::ThinkingLoop)->isInvalid());
+    NIBBLER_VERIFY(!page.saveButton()->isEnabled());
+    setSlots(page, 2);
     NIBBLER_VERIFY(page.saveButton()->isEnabled());
     typeInto(page, SettingsField::KvGib, "12,5");
     NIBBLER_VERIFY(!page.form().kvAuto);
     typeInto(page, SettingsField::AnswerRoom, "0");
     typeInto(page, SettingsField::Alias, "my-model");
-    typeInto(page, SettingsField::AllowedHosts, "nibbler.local, my-pc");
     page.toggleSwitch(SettingsField::LateSystemAsUser)->setOn(true);
     page.toggleSwitch(SettingsField::PromptK8)->setOn(false);
     NIBBLER_COMPARE(page.form().promptK8, std::string("off"));
@@ -964,15 +1188,17 @@ NIBBLER_TEST_CASE(whatIsTypedIsCheckedAndSaved)
     NIBBLER_VERIFY(!page.infoBar()->isHidden());
     NIBBLER_COMPARE(page.infoBar()->title(), std::string("Saved"));
     const ServerSettings s = f.saved();
-    NIBBLER_COMPARE(s.port, 8086);
+    NIBBLER_COMPARE(s.slots, 2);
     NIBBLER_COMPARE(s.kvGib, 12.5);
     NIBBLER_VERIFY(s.answerRoom.has_value() && *s.answerRoom == 0);
     NIBBLER_VERIFY(s.thinkingLoop.has_value() && *s.thinkingLoop == 0);
     NIBBLER_COMPARE(s.alias, std::string("my-model"));
-    NIBBLER_COMPARE(s.allowedHosts, (std::vector<std::string> { "nibbler.local", "my-pc" }));
     NIBBLER_VERIFY(s.lateSystemAsUser);
     NIBBLER_COMPARE(s.promptK8, std::string("off"));
+    // The network's settings, Home's, as the file had them.
+    NIBBLER_COMPARE(s.port, 9000);
     NIBBLER_COMPARE(s.listen, std::string("0.0.0.0"));
+    NIBBLER_COMPARE(s.apiKey, std::string("secret"));
     // The rest of the file as it was.
     NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"mine\": \"kept\"") != std::string::npos);
     // Shown as the file has them now: the number as the server reads it.
@@ -1067,7 +1293,7 @@ NIBBLER_TEST_CASE(aContextLengthOffTheStepsStaysUntilTheSliderIsMoved)
     NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"ctx\": 128000") != std::string::npos);
     NIBBLER_COMPARE(page.sliderReadout(SettingsField::Ctx), std::string("128,000"));
     // Another row changed and saved: the context length still untouched.
-    typeInto(page, SettingsField::Slots, "2");
+    setSlots(page, 2);
     NIBBLER_VERIFY(page.save());
     NIBBLER_COMPARE(f.saved().ctx, 128000);
     NIBBLER_COMPARE(f.saved().slots, 2);
@@ -1120,24 +1346,6 @@ NIBBLER_TEST_CASE(theW4FileHasToBeThere)
     NIBBLER_COMPARE(Paths::toNative(f.saved().w4File), Paths::toNative(there));
 }
 
-NIBBLER_TEST_CASE(theNetworkWithoutAKeyIsSaidToBeOpen)
-{
-    Fixture f;
-    SettingsPage& page = *f.page;
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Lan)->isOn());
-    page.toggleSwitch(SettingsField::Lan)->setOn(true);
-    NIBBLER_VERIFY(page.form().lan);
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::ApiKey),
-                    std::string("Without a key, anyone on your network can use the server."));
-    // Said, but it can be saved so.
-    NIBBLER_VERIFY(page.saveButton()->isEnabled());
-    typeInto(page, SettingsField::ApiKey, "secret");
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::ApiKey), std::string());
-    NIBBLER_VERIFY(page.save());
-    NIBBLER_COMPARE(f.saved().listen, std::string("0.0.0.0"));
-    NIBBLER_COMPARE(f.saved().apiKey, std::string("secret"));
-}
-
 NIBBLER_TEST_CASE(resetToDefaultsPutsTheDefaultsBack_andDiscardWhatIsSaved)
 {
     Fixture f(kSaved);
@@ -1146,27 +1354,30 @@ NIBBLER_TEST_CASE(resetToDefaultsPutsTheDefaultsBack_andDiscardWhatIsSaved)
     MainThread::drain();
 
     // One field put back by hand: its own control.
-    typeInto(page, SettingsField::Port, "8085");
-    NIBBLER_VERIFY(page.form().isDefault(SettingsField::Port));
+    typeInto(page, SettingsField::ThinkingLoop, "");
+    NIBBLER_VERIFY(page.form().isDefault(SettingsField::ThinkingLoop));
     NIBBLER_VERIFY(page.discardButton()->isEnabled());
-    page.toggleSwitch(SettingsField::Lan)->setOn(false);
-    NIBBLER_VERIFY(page.form().isDefault(SettingsField::Lan));
+    page.toggleSwitch(SettingsField::Images)->setOn(true);
+    NIBBLER_VERIFY(page.form().isDefault(SettingsField::Images));
 
     // Thrown away: back to the file's.
     page.discardButton()->clicked.emit();
-    NIBBLER_COMPARE(page.textField(SettingsField::Port)->text(), std::string("9000"));
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Lan)->isOn());
+    NIBBLER_COMPARE(page.textField(SettingsField::ThinkingLoop)->text(), std::string("0"));
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Images)->isOn());
     NIBBLER_VERIFY(!page.discardButton()->isEnabled());
 
-    // All of them, then saved: a file with none of the keys, but its own.
+    // All of this page's, then saved: a file with none of their keys, but
+    // its own and the network's, which are Home's.
     page.resetAllButton()->clicked.emit();
-    for (const SettingsField field : SettingsForm::allFields()) {
+    for (const SettingsField field : pageFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(page.form().isDefault(field));
     }
     NIBBLER_VERIFY(!page.resetAllButton()->isEnabled());
-    NIBBLER_COMPARE(page.textField(SettingsField::Port)->text(), std::string("8085"));
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Lan)->isOn());
+    NIBBLER_VERIFY(!page.form().isDefault(SettingsField::Port));
+    NIBBLER_VERIFY(page.form().lan);
+    // The requests at once back to the server's 8.
+    NIBBLER_COMPARE(page.sliderReadout(SettingsField::Slots), std::string("8"));
     // The context length from 64K back to the server's 192K.
     NIBBLER_COMPARE(page.form().ctx, std::string("196608"));
     NIBBLER_COMPARE(page.slider(SettingsField::Ctx)->value(), 6);
@@ -1176,13 +1387,17 @@ NIBBLER_TEST_CASE(resetToDefaultsPutsTheDefaultsBack_andDiscardWhatIsSaved)
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptK8)->isOn());
     NIBBLER_COMPARE(page.textField(SettingsField::ThinkingLoop)->text(), std::string());
     NIBBLER_VERIFY(page.save());
-    NIBBLER_VERIFY(f.saved() == ServerSettings());
+    ServerSettings network;
+    network.port = 9000;
+    network.listen = "0.0.0.0";
+    network.apiKey = "secret";
+    NIBBLER_VERIFY(f.saved() == network);
     const std::string file = readFile(f.settingsFile());
     NIBBLER_VERIFY(file.find("\"mine\": \"kept\"") != std::string::npos);
     for (const char* key : { "thinkingLoop", "images", "imageFetch", "promptK8", "promptChunk",
-                             "kv8", "promptR16", "promptGdnc", "promptK4x2", "promptA16",
-                             "promptK8Min", "copyWide", "snapStride", "hostCacheGib",
-                             "qsaKey16" }) {
+                             "kv8", "promptR16", "promptHc2", "promptGdnc", "promptK4x2",
+                             "promptA16", "promptK8Min", "copyWide", "snapStride",
+                             "hostCacheGib", "qsaKey16" }) {
         NIBBLER_DATA_ROW(key);
         NIBBLER_VERIFY(file.find(key) == std::string::npos);
     }
@@ -1194,30 +1409,39 @@ NIBBLER_TEST_CASE(settingsChangedElsewhereAreTakenUpUnlessTyped)
     SettingsPage& page = *f.page;
     // Saved by someone else -- the controller -- with nothing typed: shown.
     ServerSettings s = f.saved();
-    s.port = 9100;
+    s.alias = "first";
     NIBBLER_VERIFY(f.controller->saveSettings(s));
-    NIBBLER_COMPARE(page.textField(SettingsField::Port)->text(), std::string("9100"));
+    NIBBLER_COMPARE(page.textField(SettingsField::Alias)->text(), std::string("first"));
     // With something typed, what was typed stays.
-    typeInto(page, SettingsField::Slots, "2");
-    s.port = 9200;
+    setSlots(page, 2);
+    s.alias = "second";
     NIBBLER_VERIFY(f.controller->saveSettings(s));
-    NIBBLER_COMPARE(page.textField(SettingsField::Slots)->text(), std::string("2"));
-    NIBBLER_COMPARE(page.textField(SettingsField::Port)->text(), std::string("9100"));
+    NIBBLER_COMPARE(page.sliderReadout(SettingsField::Slots), std::string("2"));
+    NIBBLER_COMPARE(page.textField(SettingsField::Alias)->text(), std::string("first"));
     NIBBLER_VERIFY(page.saveButton()->isEnabled());
     // Back from another page, what was typed is still there: the
     // navigation is only a way round the form.
     page.hide();
     page.show();
-    NIBBLER_COMPARE(page.textField(SettingsField::Slots)->text(), std::string("2"));
-    NIBBLER_COMPARE(page.textField(SettingsField::Port)->text(), std::string("9100"));
+    NIBBLER_COMPARE(page.sliderReadout(SettingsField::Slots), std::string("2"));
+    NIBBLER_COMPARE(page.textField(SettingsField::Alias)->text(), std::string("first"));
     NIBBLER_VERIFY(page.saveButton()->isEnabled());
     // With nothing typed, shown afresh it has the file as it is now.
     page.discardButton()->clicked.emit();
     page.hide();
     page.show();
-    NIBBLER_COMPARE(page.textField(SettingsField::Port)->text(), std::string("9200"));
-    NIBBLER_COMPARE(page.textField(SettingsField::Slots)->text(), std::string("4"));
+    NIBBLER_COMPARE(page.textField(SettingsField::Alias)->text(), std::string("second"));
+    NIBBLER_COMPARE(page.sliderReadout(SettingsField::Slots), std::string("4"));
     NIBBLER_VERIFY(!page.saveButton()->isEnabled());
+
+    // The network saved from Home while something is typed here: a save
+    // here leaves Home's port as it is.
+    setSlots(page, 3);
+    s.port = 9200;
+    NIBBLER_VERIFY(f.controller->saveSettings(s));
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(f.saved().port, 9200);
+    NIBBLER_COMPARE(f.saved().slots, 3);
     NIBBLER_VERIFY(f.optionsKnown());
 }
 
@@ -1227,13 +1451,13 @@ NIBBLER_TEST_CASE(aServerThatIsNotRunningNeedsNoRestart)
     SettingsPage& page = *f.page;
     NIBBLER_VERIFY(f.optionsKnown());
     MainThread::drain();
-    typeInto(page, SettingsField::Slots, "2");
+    setSlots(page, 2);
     NIBBLER_VERIFY(page.save());
     NIBBLER_VERIFY(!f.controller->restartNeeded());
     NIBBLER_COMPARE(page.infoBar()->title(), std::string("Saved"));
     NIBBLER_COMPARE(page.infoBar()->message(), std::string("The server starts with these settings."));
     NIBBLER_COMPARE(page.infoBar()->action(), std::string());
     // An edit puts the note away.
-    typeInto(page, SettingsField::Slots, "3");
+    setSlots(page, 3);
     NIBBLER_VERIFY(page.infoBar()->isHidden());
 }

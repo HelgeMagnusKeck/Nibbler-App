@@ -309,18 +309,22 @@ void TrayIcon::refreshIcon()
         dpi = GetDpiForSystem();
     const int size = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
     const bool light = taskbarIsLight();
-    if (m_icon && m_iconSize == size && m_iconOnLight == light)
+    if (m_icon && m_iconSize == size && m_iconOnLight == light && m_iconAttention == m_attention)
         return;
 
     HICON previous = static_cast<HICON>(m_icon);
     const bool previousOwned = m_iconSize > 0;
     // The executable's icon (Nibbler.rc's GLFW_ICON), a white glyph, in
     // the colour of the taskbar's own.
+    // Orange: the taskbar's own colour for a window asking to be seen.
+    constexpr unsigned kAttention = 0xF7630C;
     if (HICON made = static_cast<HICON>(
-            NibblerWin::applicationIconIn(glyphColorFor(light), size))) {
+            m_attention ? NibblerWin::applicationIconWithBadge(glyphColorFor(light), kAttention, size)
+                        : NibblerWin::applicationIconIn(glyphColorFor(light), size))) {
         m_icon = made;
         m_iconSize = size;
         m_iconOnLight = light;
+        m_iconAttention = m_attention;
     } else if (!m_icon) {
         // An executable without one, as a test is: Windows' generic icon.
         m_icon = LoadIconW(nullptr, kGenericIcon);
@@ -356,6 +360,14 @@ bool TrayIcon::iconRect(int rect[4]) const
     rect[2] = r.right;
     rect[3] = r.bottom;
     return true;
+}
+
+void TrayIcon::setAttention(bool attention)
+{
+    if (m_attention == attention)
+        return;
+    m_attention = attention;
+    refreshIcon();
 }
 
 bool TrayIcon::notify(const std::string& title, const std::string& text)

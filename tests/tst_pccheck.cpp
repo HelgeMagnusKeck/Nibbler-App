@@ -40,6 +40,10 @@ PcFacts passingFacts()
     facts.installedMemoryBytes = 128 * kGiB;
     facts.gpuShareBytes = 64 * kGiB - 3 * kMiB;
     facts.gpuShareSource = "DXGI";
+    // What the share leaves Windows, and the part the GPU can map.
+    facts.windowsMemoryBytes = 62.48 * kGiB;
+    facts.windowsFreeBytes = 50 * kGiB;
+    facts.sharedGpuMemoryBytes = 46.48 * kGiB;
     facts.freeDiskBytes = 300 * kGiB;
     facts.diskName = "C:\\";
     return facts;
@@ -160,7 +164,7 @@ NIBBLER_TEST_CASE(aGoodPcPasses)
 {
     const std::vector<PcCheckItem> items = PcCheck::evaluate(passingFacts());
     NIBBLER_COMPARE(idsOf(items), (std::vector<std::string>{ "arm64", "gpu", "driver", "memory",
-                                                              "gpuShare", "disk" }));
+                                                              "gpuShare", "windowsMemory", "disk" }));
     for (const PcCheckItem& item : items) {
         NIBBLER_DATA_ROW(item.id);
         NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
@@ -177,6 +181,9 @@ NIBBLER_TEST_CASE(aGoodPcPasses)
     NIBBLER_COMPARE(find(items, "driver")->value, std::string("621.47 (needs 616.41 or newer)"));
     NIBBLER_COMPARE(find(items, "memory")->value, std::string("128.0 GB installed (needs 120 GB)"));
     NIBBLER_COMPARE(find(items, "gpuShare")->value, std::string("64.0 GB (needs 32 GB; from DXGI)"));
+    NIBBLER_COMPARE(find(items, "windowsMemory")->name, std::string("Memory for Windows"));
+    NIBBLER_VERIFY(find(items, "windowsMemory")->value.find("62.5 GB for Windows, 50.0 GB free")
+                   != std::string::npos);
     NIBBLER_COMPARE(find(items, "disk")->value,
                     std::string("300.0 GB free on C:\\ (needs 50.0 GB)"));
 }
@@ -278,6 +285,51 @@ NIBBLER_TEST_CASE(gpuShareFromNvidiaSmi)
     NIBBLER_VERIFY(find(none, "gpuShare")->value.find("from nowhere") != std::string::npos);
 }
 
+// Too large a share for the memory installed: the share passes its own
+// check, and the memory for Windows warns, with the NVIDIA app's setting
+// and its numbers -- the 128 GB laptop with a 96 GB share whose server
+// found 17.5 of 30.5 GB free. A warning lets the setup go on.
+NIBBLER_TEST_CASE(tooLargeAShareWarns)
+{
+    PcFacts facts = passingFacts();
+    facts.gpuShareBytes = 95.99 * kGiB;
+    facts.windowsMemoryBytes = 30.5 * kGiB;
+    facts.windowsFreeBytes = 17.5 * kGiB;
+    facts.sharedGpuMemoryBytes = 15.25 * kGiB;
+    const std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
+    NIBBLER_COMPARE(static_cast<int>(find(items, "gpuShare")->status), static_cast<int>(Status::Ok));
+    const PcCheckItem* windows = find(items, "windowsMemory");
+    NIBBLER_COMPARE(static_cast<int>(windows->status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(windows->value.find("30.5 GB for Windows, 17.5 GB free") != std::string::npos);
+    NIBBLER_VERIFY(windows->fix.find("at most 80 GB") != std::string::npos);
+    NIBBLER_VERIFY(windows->fix.find("NVIDIA app > System > Advanced > GPU memory") != std::string::npos);
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+
+    // Lowered to 79.99 GB: Windows 46.5 GB, and nothing to say.
+    facts.gpuShareBytes = 79.99 * kGiB;
+    facts.windowsMemoryBytes = 46.5 * kGiB;
+    facts.windowsFreeBytes = 38 * kGiB;
+    facts.sharedGpuMemoryBytes = 23.25 * kGiB;
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "windowsMemory")->status),
+                    static_cast<int>(Status::Ok));
+
+    // Windows' figures unknown: unknown, no fix.
+    facts.windowsMemoryBytes = 0;
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "windowsMemory")->status),
+                    static_cast<int>(Status::Unknown));
+
+    // Too little memory, or too small a share: that row says what to do,
+    // and the memory for Windows is not checked besides.
+    PcFacts small = passingFacts();
+    small.installedMemoryBytes = 64 * kGiB;
+    const std::vector<PcCheckItem> lessMemory = PcCheck::evaluate(small);
+    NIBBLER_VERIFY(find(lessMemory, "windowsMemory") == nullptr);
+    small = passingFacts();
+    small.gpuShareBytes = 16 * kGiB;
+    const std::vector<PcCheckItem> smallShare = PcCheck::evaluate(small);
+    NIBBLER_VERIFY(find(smallShare, "windowsMemory") == nullptr);
+}
+
 // The model files already there need no space of their own any more.
 NIBBLER_TEST_CASE(diskCountsTheModelFilesThere)
 {
@@ -323,7 +375,8 @@ NIBBLER_TEST_CASE(vcRuntimeOnlyWhenNeeded)
     facts.vcRuntimeNeeded = "14.44";
     const std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
     NIBBLER_COMPARE(idsOf(items), (std::vector<std::string>{ "arm64", "gpu", "driver", "memory",
-                                                              "gpuShare", "vcRuntime", "disk" }));
+                                                              "gpuShare", "windowsMemory", "vcRuntime",
+                                                              "disk" }));
     NIBBLER_COMPARE(static_cast<int>(find(items, "vcRuntime")->status), static_cast<int>(Status::Ok));
     NIBBLER_COMPARE(find(items, "vcRuntime")->value, std::string("14.52.37029 (needs 14.44 or newer)"));
 }
@@ -373,12 +426,19 @@ NIBBLER_TEST_CASE(gathersThisPc)
     for (const GpuRow& gpu : facts.gpus)
         std::cout << "   GPU: " << gpu.name << ", " << gpu.computeCap << ", driver " << gpu.driver
                   << ", " << gpu.memoryMiB << " MiB\n";
+    NIBBLER_VERIFY(facts.windowsMemoryBytes > 0);
+    NIBBLER_VERIFY(facts.windowsFreeBytes > 0);
     std::cout << "   memory " << facts.installedMemoryBytes / kGiB << " GB, GPU share "
-              << facts.gpuShareBytes / kGiB << " GB from " << facts.gpuShareSource << ", "
+              << facts.gpuShareBytes / kGiB << " GB from " << facts.gpuShareSource << ", Windows "
+              << facts.windowsMemoryBytes / kGiB << " GB (" << facts.windowsFreeBytes / kGiB
+              << " free, the GPU maps " << facts.sharedGpuMemoryBytes / kGiB << "), "
               << facts.freeDiskBytes / kGiB << " GB free on " << facts.diskName
               << ", Visual C++ runtime '" << facts.vcRuntimeInstalled << "'\n";
     for (const PcCheckItem& item : PcCheck::evaluate(facts))
-        std::cout << "   [" << (item.status == Status::Ok ? "ok" : item.status == Status::Failed ? "FAIL" : "?")
+        std::cout << "   [" << (item.status == Status::Ok       ? "ok"
+                                : item.status == Status::Failed ? "FAIL"
+                                : item.status == Status::Warning ? "WARN"
+                                                                 : "?")
                   << "] " << item.name << ": " << item.value << (item.fix.empty() ? "" : " -- " + item.fix)
                   << '\n';
 }

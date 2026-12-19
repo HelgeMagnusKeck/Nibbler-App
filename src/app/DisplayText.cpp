@@ -1,6 +1,7 @@
 #include "DisplayText.h"
 
 #include "app/AppUpdater.h"
+#include "core/utils/Paths.h"
 #include "server/ModelInstaller.h"
 #include "server/ServerPackageInstaller.h"
 #include "server/ServerProcess.h"
@@ -214,6 +215,72 @@ std::string modelPhase(const ModelInstallProgress& progress)
         return "The model is in place";
     }
     return {};
+}
+
+std::string modelSource(int needed, int found, int64_t byteCount, bool othersInPlace)
+{
+    if (needed <= 0)
+        return "Every file is in place already: nothing is taken from this folder.";
+    const std::string still = othersInPlace ? " still needed" : "";
+    if (found <= 0)
+        return othersInPlace ? "This folder has none of the files still needed."
+                             : "No model files were found in this folder.";
+    const std::string size = " (" + bytes(byteCount) + "). ";
+    if (found >= needed)
+        return needed == 1
+            ? "Found the one file" + still + size + "It is checked as it is taken."
+            : "Found all " + std::to_string(needed) + " files" + still + size
+                  + "Each is checked as it is taken.";
+    return "Found " + std::to_string(found) + " of " + std::to_string(needed) + " files" + still + size
+         + (needed - found == 1 ? "The other one is downloaded." : "The others are downloaded.");
+}
+
+std::string modelFolderName(const std::string& folder)
+{
+    return folder.empty() ? std::string("Nibbler's folder") : Paths::toNative(folder);
+}
+
+std::string modelInPlace(const std::string& checkpointName, const std::string& folder,
+                         int64_t byteCount, int files)
+{
+    const std::string where = checkpointName.empty() ? std::string("In ")
+                                                     : "The " + checkpointName + " checkpoint in ";
+    return where + modelFolderName(folder) + ": " + bytes(byteCount) + " in " + std::to_string(files)
+         + (files == 1 ? " file, checked." : " files, checked.");
+}
+
+std::string modelFolderRefused(const std::string& foreign)
+{
+    // Short: the line shares its row with a check box, and has two lines.
+    return "This folder also holds " + foreign
+         + ", which the server would load too. Choose a folder with only this checkpoint's files.";
+}
+
+std::string modelFolderUse(int files, int found, int64_t byteCount, const std::string& foreign)
+{
+    if (found <= 0)
+        return "None of the model's files were found in this folder.";
+    if (!foreign.empty())
+        return modelFolderRefused(foreign);
+    const std::string size = " (" + bytes(byteCount) + "). ";
+    if (found >= files)
+        return files == 1 ? "Found the model's file" + size + "It is used where it is."
+                          : "Found all " + std::to_string(files) + " files" + size
+                                + "They are used where they are.";
+    return "Found " + std::to_string(found) + " of " + std::to_string(files) + " files" + size
+         + (files - found == 1 ? "The other one is downloaded to this folder."
+                               : "The others are downloaded to this folder.");
+}
+
+std::string modelCopyRemoved(int64_t byteCount)
+{
+    return "The copy in Nibbler's folder (" + bytes(byteCount)
+         + ") is removed once the folder's files are checked.";
+}
+
+std::string modelFilesStay(const std::string& folder)
+{
+    return "The files in " + modelFolderName(folder) + " stay where they are.";
 }
 
 std::string modelDetail(const ModelInstallProgress& progress)

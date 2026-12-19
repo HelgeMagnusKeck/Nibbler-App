@@ -584,7 +584,7 @@ NIBBLER_TEST_CASE(thePageIsInTheNavigation)
     NIBBLER_VERIFY(page != nullptr);
     // The last item, after the benchmark.
     const int last = nav->count() - 1;
-    NIBBLER_COMPARE(nav->itemText(last), std::string("Model view"));
+    NIBBLER_COMPARE(nav->itemText(last), std::string("Live view"));
     NIBBLER_COMPARE(nav->itemText(last - 1), std::string("Benchmark"));
     NIBBLER_VERIFY(page->isHidden());
     nav->setSelectedIndex(last);

@@ -7,6 +7,7 @@
 #include "core/utils/WideString.h"
 #include "net/HttpClient.h"
 #include "server/ServerCommand.h"
+#include "server/ServerMemory.h"
 
 #include <nlohmann/json.hpp>
 
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -297,6 +299,25 @@ std::string withLogTail(std::string what, const std::string& logPath)
     return what;
 }
 
+// A start that ended: the server's own reason first, where its log has
+// one -- looked for further up than the tail shown, as the notes a log
+// written at the end may come after it -- then what was seen and the
+// log's last lines.
+std::string startFailure(const std::string& what, const std::string& logPath)
+{
+    std::string reason = serverStartReason(logTail(logPath, 40));
+    const std::string text = withLogTail(what, logPath);
+    if (reason.empty())
+        return text;
+    // A CUDA error's words, said plainly, with what the application can
+    // change about it.
+    if (reason.find("out of memory") != std::string::npos)
+        reason = "The server ran out of memory while it was starting (" + reason.substr(0, reason.size() - 1)
+                 + "). A smaller conversation cache can help: Settings > Model and memory > Conversation "
+                   "cache.";
+    return reason + "\n\n" + text;
+}
+
 // The environment the server starts with: the application's own, with
 // NIBBLER_PROMPT_K8 set where the settings choose the prompt path
 // (ServerCommand::promptK8Value()). Empty where nothing changes, for the
@@ -460,6 +481,48 @@ int busySlots(const std::string& body)
 // ---------------------------------------------------------------------
 // LoadProgress
 // ---------------------------------------------------------------------
+
+std::string serverStartReason(std::string_view logText)
+{
+    constexpr std::string_view kPrefix = "nibbler: ";
+    constexpr std::string_view kDidNotStart = " did not start: ";
+    // The server's notes of its progress, which are no reason.
+    constexpr std::string_view kNotes[] = { "model files:", "vision", "built without src/vision", "engine,",
+                                            "fake engine", "stopping" };
+    std::vector<std::string> lines;
+    for (const std::string& line : split(logText, '\n')) {
+        std::string clean = trimmed(line);
+        if (startsWith(clean, kPrefix))
+            lines.push_back(clean.substr(kPrefix.size()));
+    }
+    std::string reason;
+    for (auto it = lines.rbegin(); it != lines.rend() && reason.empty(); ++it) {
+        const size_t at = it->find(kDidNotStart);
+        if (at != std::string::npos)
+            reason = it->substr(at + kDidNotStart.size());
+    }
+    for (auto it = lines.rbegin(); it != lines.rend() && reason.empty(); ++it) {
+        const bool note = std::any_of(std::begin(kNotes), std::end(kNotes),
+                                      [&](std::string_view n) { return startsWith(*it, n); });
+        if (!note)
+            reason = *it;
+    }
+    reason = trimmed(reason);
+    // "placement check failed:" heads lines that follow it in the log.
+    while (!reason.empty() && (reason.back() == ':' || reason.back() == ' '))
+        reason.pop_back();
+    if (reason.empty())
+        return {};
+    // A sentence's first word gets its capital; a name ("kern::...",
+    // "--prompt-chunk") stays as it is.
+    const size_t firstEnd = std::min(reason.find(' '), reason.size());
+    if (std::all_of(reason.begin(), reason.begin() + static_cast<ptrdiff_t>(firstEnd),
+                    [](char c) { return c >= 'a' && c <= 'z'; }))
+        reason[0] = static_cast<char>(reason[0] - 'a' + 'A');
+    if (reason.back() != '.' && reason.back() != '!' && reason.back() != '?')
+        reason += '.';
+    return reason;
+}
 
 LoadProgress::LoadProgress(int64_t expectedBytes, double previousSeconds)
     : m_expected(std::max<int64_t>(0, expectedBytes))
@@ -684,6 +747,12 @@ private:
         if (!c.settings.w4File.empty() && !Paths::isFile(c.settings.w4File))
             logWarning(lcServer) << "the W4 file settings.json names is missing:" << loggablePath(c.settings.w4File)
                                  << "- the models folder's is used";
+        if (!c.settings.modelDir.empty()) {
+            std::error_code missing;
+            if (!std::filesystem::is_directory(Paths::toFsPath(c.settings.modelDir), missing))
+                logWarning(lcServer) << "the model folder settings.json names is missing:"
+                                     << loggablePath(c.settings.modelDir) << "- the models folder's is used";
+        }
         // What the server takes, asked of it now where the application has
         // not yet: an option it does not know would end it at once.
         ServerOptions options = c.options;
@@ -694,13 +763,24 @@ private:
                 logWarning(lcServer) << "the server's options could not be read (" << why
                                      << "); only the basic ones are passed";
         }
-        for (const std::string& option : ServerCommand::leftOut(c.settings, options))
+        // A server that sizes its cache without asking what the GPU can map
+        // (no --plan) gets a cache of a set size where its own choice would
+        // not fit; the settings saved stay as they are.
+        ServerSettings settings = c.settings;
+        if (const double gib = ServerMemory::legacyCacheGib(ServerMemory::read(), settings, options); gib > 0) {
+            settings.kvGib = gib;
+            logInfo(lcServer) << format("this server would take more conversation snapshots than the GPU can "
+                                        "map here: started with a %s GiB cache (--kv-gib), which keeps them "
+                                        "to 32",
+                                        ServerCommand::numberText(gib).c_str());
+        }
+        for (const std::string& option : ServerCommand::leftOut(settings, options))
             logWarning(lcServer) << "this server does not take" << option << "- its setting is left out";
-        const std::string promptK8 = ServerCommand::promptK8Value(c.settings);
+        const std::string promptK8 = ServerCommand::promptK8Value(settings);
         logInfo(lcServer) << "starting"
-                          << loggablePath(ServerCommand::commandLine(c.layout, c.settings, options, true))
+                          << loggablePath(ServerCommand::commandLine(c.layout, settings, options, true))
                           << (promptK8.empty() ? std::string() : "with NIBBLER_PROMPT_K8=" + promptK8);
-        Launched launched = launch(c.layout, c.settings, options);
+        Launched launched = launch(c.layout, settings, options);
         if (!launched.process) {
             logWarning(lcServer) << launched.error;
             fail(c.id, launched.error);
@@ -766,9 +846,9 @@ private:
                 m_child.reset();
                 m_childPid = 0;
                 logWarning(lcServer) << "the server ended while starting," << exitCodeText(code);
-                fail(c.id, withLogTail(format("The server stopped while it was starting (%s).",
-                                              exitCodeText(code).c_str()),
-                                       logPath));
+                fail(c.id, startFailure(format("The server stopped while it was starting (%s).",
+                                               exitCodeText(code).c_str()),
+                                        logPath));
                 return;
             }
             if (seconds >= kStartTimeoutSeconds) {

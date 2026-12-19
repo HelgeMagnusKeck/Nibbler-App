@@ -188,9 +188,9 @@ constexpr const char* kOptionKeys[] = { "alias",           "images",       "imag
                                         "answerRoom",      "lateSystemAsUser", "allowedHosts",
                                         "trustedOrigins",  "buildInfo",    "promptK8",
                                         "promptChunk",     "kv8",          "promptR16",
-                                        "promptGdnc",      "promptK4x2",   "promptA16",
-                                        "promptK8Min",     "copyWide",     "snapStride",
-                                        "hostCacheGib",    "qsaKey16" };
+                                        "promptHc2",       "promptGdnc",   "promptK4x2",
+                                        "promptA16",       "promptK8Min",  "copyWide",
+                                        "snapStride",      "hostCacheGib", "qsaKey16" };
 
 bool isOptionKey(const std::string& key)
 {
@@ -241,6 +241,8 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
     if (key == "kv8" && s.kv8)
         return OrderedJson(true);
     if (key == "promptR16" && s.promptR16)
+        return OrderedJson(true);
+    if (key == "promptHc2" && s.promptHc2)
         return OrderedJson(true);
     if (key == "promptGdnc" && s.promptGdnc)
         return OrderedJson(true);
@@ -315,6 +317,8 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
             settings.kvGib = std::max(0.0, *kvGib);
     }
     readText(file, "w4File", &settings.w4File, &problems);
+    readText(file, "modelDir", &settings.modelDir, &problems);
+    settings.modelDir = trimmed(settings.modelDir);
 
     namespace L = ServerLimits;
     readText(file, "alias", &settings.alias, &problems);
@@ -367,6 +371,7 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
     };
     readSwitch("kv8", &settings.kv8);
     readSwitch("promptR16", &settings.promptR16);
+    readSwitch("promptHc2", &settings.promptHc2);
     readSwitch("promptGdnc", &settings.promptGdnc);
     readSwitch("promptK4x2", &settings.promptK4x2);
     readSwitch("promptA16", &settings.promptA16);
@@ -451,6 +456,13 @@ bool writeSettings(const ServerLayout& layout, const ServerSettings& settings, s
                         out[item.key()] = std::move(*value);
                     continue;
                 }
+                // No model folder is no key: the start script and the
+                // server's installer then take the models folder's own.
+                if (item.key() == "modelDir") {
+                    if (!settings.modelDir.empty())
+                        out["modelDir"] = settings.modelDir;
+                    continue;
+                }
                 out[item.key()] = item.key() == "kvGib"    ? gibValue(settings.kvGib)
                                   : item.key() == "w4File" ? OrderedJson(settings.w4File)
                                                            : item.value();
@@ -473,6 +485,8 @@ bool writeSettings(const ServerLayout& layout, const ServerSettings& settings, s
         out["kvGib"] = gibValue(settings.kvGib);
     if (!out.contains("w4File") && !settings.w4File.empty())
         out["w4File"] = settings.w4File;
+    if (!out.contains("modelDir") && !settings.modelDir.empty())
+        out["modelDir"] = settings.modelDir;
     for (const char* key : kOptionKeys) {
         if (out.contains(key))
             continue;

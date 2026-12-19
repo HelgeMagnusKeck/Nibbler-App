@@ -22,6 +22,7 @@
 #include "widgets/Label.h"
 #include "widgets/PushButton.h"
 #include "widgets/ScrollArea.h"
+#include "widgets/TextField.h"
 #include "widgets/ThemedWidget.h"
 #include "widgets/ToggleSwitch.h"
 
@@ -86,6 +87,7 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
     PushButton* openNotices = nullptr;
     {
         CardBuilder card(cards);
+        card.setCollapsible(true);
         card.header("App");
         m_releaseNotes = new PushButton("Release notes", PushButton::Kind::Standard);
         m_releaseNotes->setIcon(":/nibbler/icons/open.svg");
@@ -108,9 +110,10 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         if (m_ui) {
             m_checkOnStart = new ToggleSwitch;
             m_checkOnStart->setOn(m_ui->checkUpdatesOnStart());
-            card.detailRow("Check for updates when Nibbler starts", m_checkOnStart)
-                ->setText("Only asks GitHub which version is the latest; nothing is downloaded "
-                          "without a click.");
+            card.detailRow("Look for updates when Nibbler starts", m_checkOnStart, true)
+                ->setText("Asks GitHub a few seconds after the start whether a new app or server "
+                          "is out, then marks the tray icon with an orange dot and colours the "
+                          "Update button here. Nothing is downloaded without a click.");
         }
         openProgram = new PushButton("Open folder", PushButton::Kind::Standard);
         openProgram->setIcon(":/nibbler/icons/folder.svg");
@@ -149,6 +152,7 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         CardBuilder card(cards);
         m_toggle = new PushButton("Load the model", PushButton::Kind::Accent);
         m_toggle->setDialogButton(true);
+        card.setCollapsible(true);
         const CardBuilder::Header header = card.header("Server", { m_toggle });
         m_serverHeader = header.part;
         m_status = header.status;
@@ -160,6 +164,7 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         openFolder = new PushButton("Open folder", PushButton::Kind::Standard);
         openFolder->setIcon(":/nibbler/icons/folder.svg");
         m_location = card.detailRow("Location", openFolder, true);
+        buildNetwork(card);
         cards->layout()->addWidget(card.finish());
     }
 
@@ -167,6 +172,7 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
     PushButton* setup = nullptr;
     {
         CardBuilder card(cards);
+        card.setCollapsible(true);
         card.header("Setup");
         m_loadOnStart = new ToggleSwitch;
         card.detailRow("Load the model whenever Nibbler starts", m_loadOnStart)
@@ -206,7 +212,13 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         openNotices->clicked.connect(this, [notices] { ShellOpen::openTextFile(notices); });
 
     m_toggle->clicked.connect(this, [this] { m_controller->toggle(); });
-    m_checkUpdates->clicked.connect(this, [this] { m_controller->fetchRelease(); });
+    m_checkUpdates->clicked.connect(this, [this] {
+        // A new server out: the setup brings it; else look again.
+        if (m_controller->updateAvailable())
+            setupRequested.emit();
+        else
+            m_controller->fetchRelease();
+    });
     m_dashboard->clicked.connect(this, [this] { ShellOpen::openUrl(m_controller->dashboardUrl()); });
     openFolder->clicked.connect(this, [this] { ShellOpen::openFolder(m_controller->installFolder()); });
     m_loadOnStart->toggled.connect(this, [this](bool on) {
@@ -225,10 +237,195 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
 
     // The state as the signal gives it, which is the controller's.
     m_controller->statusChanged.connect(this, [this](const ServerStatus& status) { refresh(status); });
-    m_controller->installationChanged.connect(this, [this] { refresh(); });
+    m_controller->installationChanged.connect(this, [this] {
+        refresh();
+        // Taken up where nothing typed would be lost.
+        if (m_netForm == m_netSaved)
+            reloadNetwork();
+        else
+            networkChanged();
+    });
     m_controller->releaseChanged.connect(this, [this] { refresh(); });
+    reloadNetwork();
     refresh();
     refreshApp();
+}
+
+void HomePage::buildNetwork(CardBuilder& card)
+{
+    const int boxWidth = settingsCardStyle().textBoxWidth;
+    const int height = controlStyle().controlHeight;
+    // Closed until asked for: the card stays as it was.
+    m_netHead = card.expander(Margins { CardBuilder::kSide, 10, 8, 10 });
+    m_netHead->setMinimumSize(0, CardBuilder::kTallRowHeight);
+    {
+        Widget* texts = PageKit::column(m_netHead, 2);
+        texts->layout()->addWidget(PageKit::label(texts, "Network", TextStyle::Body));
+        texts->layout()->addWidget(PageKit::label(texts, "Port, local network, API key, host names "
+                                                         "and web pages the server answers",
+                                                  TextStyle::Caption, TextRole::Secondary, true));
+        m_netHead->layout()->addWidget(texts, 1, AlignVCenter);
+    }
+    m_netHead->setOpen(false);
+
+    const auto text = [&](const char* name, int width, const std::string& placeholder, TextField** box,
+                          Label** line) {
+        *box = new TextField;
+        (*box)->setPlaceholder(placeholder);
+        (*box)->setMaxLength(ServerLimits::kTextMaxLength);
+        (*box)->setFixedSize(width, height);
+        *line = card.detailRow(name, *box, true);
+    };
+    text("Port", 160, "", &m_port, &m_portLine);
+    m_lan = new ToggleSwitch;
+    m_lanLine = card.detailRow("Local network", m_lan, true);
+    text("API key", boxWidth, "None", &m_apiKey, &m_keyLine);
+    m_apiKey->setPassword(true);
+    text("Allowed host names", boxWidth, "", &m_hosts, &m_hostsLine);
+    text("Trusted web pages", boxWidth, "", &m_origins, &m_originsLine);
+
+    // Save and the like for these rows alone, the state before them.
+    Widget* buttons = PageKit::row(nullptr, 8);
+    m_netRestart = new PushButton("Restart now", PushButton::Kind::Standard, buttons);
+    m_netDiscard = new PushButton("Discard changes", PushButton::Kind::Standard, buttons);
+    m_netSave = new PushButton("Save", PushButton::Kind::Accent, buttons);
+    buttons->layout()->addWidget(m_netRestart);
+    buttons->layout()->addWidget(m_netDiscard);
+    buttons->layout()->addWidget(m_netSave);
+    m_netState = card.detailRow("", buttons, true);
+
+    const auto edited = [this](std::string SettingsForm::*field) {
+        return [this, field](const std::string& value) {
+            m_netForm.*field = value;
+            m_netJustSaved = false;
+            m_netError.clear();
+            networkChanged();
+        };
+    };
+    m_port->textEdited.connect(this, edited(&SettingsForm::port));
+    m_apiKey->textEdited.connect(this, edited(&SettingsForm::apiKey));
+    m_hosts->textEdited.connect(this, edited(&SettingsForm::allowedHosts));
+    m_origins->textEdited.connect(this, edited(&SettingsForm::trustedOrigins));
+    m_lan->toggled.connect(this, [this](bool on) {
+        if (m_netLoading)
+            return;
+        m_netForm.lan = on;
+        m_netJustSaved = false;
+        m_netError.clear();
+        networkChanged();
+    });
+    m_netSave->clicked.connect(this, [this] { saveNetwork(); });
+    m_netDiscard->clicked.connect(this, [this] {
+        m_netError.clear();
+        m_netJustSaved = false;
+        const SettingsForm saved = m_netSaved;
+        m_netForm = saved;
+        reloadNetwork();
+    });
+    m_netRestart->clicked.connect(this, [this] {
+        m_controller->restart();
+        networkChanged();
+    });
+    m_controller->statusChanged.connect(this, [this](const ServerStatus&) { networkChanged(); });
+}
+
+void HomePage::reloadNetwork()
+{
+    m_netSaved = SettingsForm::fromSettings(m_controller->installation().settings);
+    m_netForm = m_netSaved;
+    m_netLoading = true;
+    m_port->setText(m_netForm.port);
+    m_lan->setOn(m_netForm.lan);
+    m_apiKey->setText(m_netForm.apiKey);
+    m_hosts->setText(m_netForm.allowedHosts);
+    m_origins->setText(m_netForm.trustedOrigins);
+    m_netLoading = false;
+    networkChanged();
+}
+
+void HomePage::networkChanged()
+{
+    if (!m_netSave)
+        return;
+    // Each row: what is wrong, else what is worth saying, else its note.
+    bool valid = true;
+    const auto show = [&](SettingsField field, Label* line, TextField* box, const std::string& note) {
+        const std::string problem = m_netForm.problem(field);
+        const std::string caution = m_netForm.caution(field);
+        valid = valid && problem.empty();
+        if (box)
+            box->setInvalid(!problem.empty());
+        line->setTextRole(!problem.empty() ? TextRole::Critical
+                          : !caution.empty() ? TextRole::Caution
+                                             : TextRole::Secondary);
+        line->setText(!problem.empty() ? problem : !caution.empty() ? caution : note);
+    };
+    const ServerSettings saved = m_controller->installation().settings;
+    // The port typed where it will do, the one saved until then.
+    SettingsForm merged = SettingsForm::fromSettings(saved);
+    merged.port = m_netForm.port;
+    const int port = merged.problem(SettingsField::Port).empty() ? merged.toSettings(saved).port : saved.port;
+    show(SettingsField::Port, m_portLine, m_port,
+         "The server answers on http://127.0.0.1:" + std::to_string(port)
+             + (m_netForm.lan ? ", and on this PC's address on the network." : "."));
+    show(SettingsField::Lan, m_lanLine, nullptr,
+         "Lets other computers on your network use the server, not only this PC.");
+    show(SettingsField::ApiKey, m_keyLine, m_apiKey, "Every request but /health has to carry it. Empty: none.");
+    show(SettingsField::AllowedHosts, m_hostsLine, m_hosts,
+         "Without a key: names the server answers to besides its addresses and localhost, separated by "
+         "commas; * for any.");
+    show(SettingsField::TrustedOrigins, m_originsLine, m_origins,
+         "Without a key: web pages that may send the server requests, such as https://example.com, "
+         "separated by commas; * for any.");
+
+    const bool changed = !(m_netForm == m_netSaved);
+    m_netSave->setEnabled(valid && changed);
+    m_netDiscard->setEnabled(changed);
+    m_netRestart->setVisible(m_controller->restartNeeded() && !m_controller->restarting());
+    std::string state = "Read by the server as it starts.";
+    TextRole role = TextRole::Secondary;
+    if (!m_netError.empty()) {
+        state = m_netError;
+        role = TextRole::Critical;
+    } else if (m_controller->restarting()) {
+        state = "Restarting the server.";
+    } else if (m_controller->restartNeeded()) {
+        state = "Saved. The server goes on with its old settings until it is restarted.";
+        role = TextRole::Caution;
+    } else if (m_netJustSaved) {
+        state = "Saved.";
+    }
+    m_netState->setTextRole(role);
+    m_netState->setText(state);
+    updateGeometry();
+}
+
+void HomePage::saveNetwork()
+{
+    // The rest as the file has it now: a save here never undoes one made
+    // on the settings page.
+    const ServerSettings current = m_controller->installation().settings;
+    SettingsForm form = SettingsForm::fromSettings(current);
+    form.port = m_netForm.port;
+    form.lan = m_netForm.lan;
+    form.listen = m_netForm.listen;
+    form.apiKey = m_netForm.apiKey;
+    form.allowedHosts = m_netForm.allowedHosts;
+    form.trustedOrigins = m_netForm.trustedOrigins;
+    if (!form.valid()) {
+        networkChanged();
+        return;
+    }
+    std::string error;
+    if (!m_controller->saveSettings(form.toSettings(current), &error)) {
+        m_netError = error.empty() ? std::string("settings.json could not be written.") : error;
+        m_netJustSaved = false;
+        networkChanged();
+        return;
+    }
+    m_netError.clear();
+    m_netJustSaved = true;
+    reloadNetwork();
 }
 
 void HomePage::showEvent()
@@ -318,8 +515,18 @@ void HomePage::refresh(const ServerStatus& status)
     const bool running = status.state == ServerState::Running;
     m_version->setText(installed.server.version.empty() ? std::string("Not installed")
                                                         : installed.server.version);
+    // A new server out: the button says so, in the accent colour, one
+    // click from the setup that brings it.
+    const bool serverUpdate = m_controller->updateAvailable();
     m_checkUpdates->setEnabled(!m_controller->releaseFetching());
-    m_checkUpdates->setText(m_controller->releaseFetching() ? "Checking" : "Check for updates");
+    m_checkUpdates->setText(m_controller->releaseFetching() ? "Checking"
+                            : serverUpdate ? "Update to " + m_controller->release()->version
+                                           : "Check for updates");
+    m_checkUpdates->setKind(serverUpdate ? PushButton::Kind::Accent : PushButton::Kind::Standard);
+    if (serverUpdate)
+        m_checkUpdates->setIcon(std::string(":/nibbler/icons/download.svg"));
+    else
+        m_checkUpdates->setIcon(IconSpec {});
     m_address->setText(DisplayText::serverAddress(port));
     m_dashboard->setEnabled(running);
     m_location->setText(Paths::toNative(m_controller->installFolder()));

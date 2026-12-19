@@ -8,6 +8,7 @@
 #include "theme/PlatformStyle.h"
 #include "ui/Font.h"
 #include "ui/Layout.h"
+#include "widgets/ComboBox.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
 #include "widgets/PushButton.h"
@@ -86,6 +87,24 @@ int nearestStep(long long tokens)
     return best;
 }
 
+// The network's fields are Home's (its Server card): this page leaves
+// them as the file has them, so a save here never undoes one there.
+void takeNetwork(SettingsForm& form, const SettingsForm& from)
+{
+    form.port = from.port;
+    form.lan = from.lan;
+    form.listen = from.listen;
+    form.apiKey = from.apiKey;
+    form.allowedHosts = from.allowedHosts;
+    form.trustedOrigins = from.trustedOrigins;
+}
+
+// The requests at once a form's text says, where it is a number.
+std::optional<long long> slotsOf(const std::string& text)
+{
+    return tokensOf(text);
+}
+
 // The text a text box edits, in the form.
 std::string* textOf(SettingsForm& form, SettingsField field)
 {
@@ -120,6 +139,7 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::PromptChunk: return &form.largePromptChunks;
     case SettingsField::Kv8: return &form.kv8;
     case SettingsField::PromptR16: return &form.promptR16;
+    case SettingsField::PromptHc2: return &form.promptHc2;
     case SettingsField::PromptGdnc: return &form.promptGdnc;
     case SettingsField::PromptK4x2: return &form.promptK4x2;
     case SettingsField::PromptA16: return &form.promptA16;
@@ -168,31 +188,12 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     m_scroll->setContent(m_content);
     layout->addWidget(m_scroll, 1);
 
-    Widget* network = card(group(m_content, "Network", ":/nibbler/icons/network.svg"), nullptr);
-    addTextRow(network, SettingsField::Port, "Port", "The server answers on http://127.0.0.1:8085.",
-               kNumberWidth);
-    addSwitchRow(network, SettingsField::Lan, "Local network",
-                 "Lets other computers on your network use the server, not only this PC.");
-    TextField* key = addTextRow(network, SettingsField::ApiKey, "API key",
-                                "Every request but /health has to carry it. Empty: none.",
-                                cards.textBoxWidth, "None");
-    key->setPassword(true);
-    addTextRow(network, SettingsField::AllowedHosts, "Allowed host names",
-               "Without a key: names the server answers to besides its addresses and localhost, "
-               "separated by commas; * for any.",
-               cards.textBoxWidth);
-    addTextRow(network, SettingsField::TrustedOrigins, "Trusted web pages",
-               "Without a key: web pages that may send the server requests, such as "
-               "https://example.com, separated by commas; * for any.",
-               cards.textBoxWidth);
-
     // Two cards: what the server holds, then the options that change only
     // its speed.
-    Widget* memory = group(m_content, "Model and memory", ":/nibbler/icons/model.svg");
+    Widget* memory = group(m_content, "Model", ":/nibbler/icons/model.svg");
     Widget* model = card(memory, "Configuration");
     addContextRow(model);
-    addTextRow(model, SettingsField::Slots, "Requests at once",
-               "How many requests the server works on together, from 1 to 32.", kNumberWidth);
+    addSlotsRow(model);
     addTextRow(model, SettingsField::KvGib, "Conversation cache",
                "The GPU memory for conversations, in GiB. Empty: the server sizes it from the "
                "memory that is free.",
@@ -215,7 +216,60 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
         path->setMaxLength(1024);
         m_browse->clicked.connect(this, [this] { browseW4File(); });
     }
-    Widget* speed = card(memory, "Performance");
+    // Between what the server holds and its speed: pictures, thinking and
+    // the API's compatibility, once sections of their own.
+    Widget* pictures = card(memory, "Pictures and videos");
+    addSwitchRow(pictures, SettingsField::Images, "Pictures and videos",
+                 "Lets requests carry pictures and videos. Off leaves the vision model out of the "
+                 "GPU's memory.");
+    addSwitchRow(pictures, SettingsField::ImageFetch, "Pictures from links",
+                 "Fetches pictures from web links the model is given, so it can see them.");
+    addTextRow(pictures, SettingsField::ImageMaxPixels, "Largest picture",
+               "Larger pictures are made this small, in pixels. Empty: 4194304, 2048 x 2048.",
+               kNumberWidth, "4194304");
+    addTextRow(pictures, SettingsField::ImageCacheMib, "Picture cache",
+               "The memory for pictures already read, in MiB. Empty: 512.", kNumberWidth, "512");
+
+    Widget* thinking = card(memory, "Thinking");
+    addTextRow(thinking, SettingsField::ThinkingLoop, "Thinking loop",
+               "This many equal tokens in a row end the thinking; 0 never. Empty: 256.",
+               kNumberWidth, "256");
+    addTextRow(thinking, SettingsField::AnswerRoom, "Answer room",
+               "The tokens of a thinking request's limit kept for its answer; 0 none. Empty, or "
+               "-1: a quarter of the limit, at least 512 and at most half.",
+               kNumberWidth, "-1");
+
+    Widget* compatibility = card(memory, "Compatibility");
+    addTextRow(compatibility, SettingsField::Alias, "Model name",
+               "The model's name in the API. Empty: the server's own.", cards.textBoxWidth,
+               ServerLimits::kDefaultAlias);
+    addTextRow(compatibility, SettingsField::BuildInfo, "Build information",
+               "What the server says it is (/props). Empty: the server's own.", cards.textBoxWidth,
+               "The server's own");
+    addSwitchRow(compatibility, SettingsField::LateSystemAsUser, "Late system messages as the user's",
+                 "System messages after the first one are passed on as the user's.");
+
+    // The presets at the header's right: each sets the card's switches at
+    // once; the box shows Custom for any other mix (formChanged()).
+    m_preset = new ComboBox;
+    {
+        std::vector<std::string> names;
+        for (const PerformancePreset preset : SettingsForm::performancePresets())
+            names.emplace_back(SettingsForm::presetName(preset));
+        m_preset->setItems(names);
+    }
+    m_preset->activated.connect(this, [this](int index) {
+        const auto& presets = SettingsForm::performancePresets();
+        if (index < 0 || index >= static_cast<int>(presets.size()))
+            return;
+        m_form.applyPerformancePreset(presets[static_cast<size_t>(index)]);
+        m_justSaved = false;
+        m_saveError.clear();
+        showForm();
+        formChanged();
+    });
+    // Closed at first: the presets in its header are what most will want.
+    Widget* speed = card(memory, "Performance", { m_preset }, false);
     {
         // The 8-bit prompt path: on unless the file says "off". On is the
         // server's own default, so switching it on leaves the key out of
@@ -252,6 +306,14 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "inner streams in 16-bit instead of 32-bit while it reads them. Takes no extra "
                  "memory. It passed Nibbler's quality checks, but an answer after a long prompt "
                  "can differ a little from one with it off. Default: off.");
+    // Its row is off while the 16-bit streams are (refreshRows).
+    addSwitchRow(speed, SettingsField::PromptHc2, "Faster hyper-connections while reading",
+                 "Needs 16-bit streams while reading. Reads prompts of 4,096 tokens or more with "
+                 "faster GPU code for the hyper-connections, the steps that mix the model's inner "
+                 "streams into each layer's input: 8K- to 16K-token prompts were read about 4 % "
+                 "faster in Nibbler's tests. Takes no extra memory. It passed Nibbler's quality "
+                 "checks, but an answer after a long prompt can differ a little from one with it "
+                 "off. Default: off.");
     addSwitchRow(speed, SettingsField::PromptGdnc, "Chunked linear attention",
                  "Reads prompts of 4,096 tokens or more about 4-5 % faster by running the model's "
                  "linear-attention layers 16 tokens at a time on the tensor cores instead of one "
@@ -274,9 +336,9 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "Reads every prompt on the 8-bit path, not only those of 4,096 tokens or more: "
                  "prompts of 1,000-3,000 tokens are read 10-20 % faster, and in Nibbler's writing "
                  "tests answers were written about as fast as without it. The 16-bit streams, "
-                 "chunked linear attention, two-term 4-bit experts and 16-bit attention options "
-                 "then also apply to every prompt. Takes no extra memory. For testing. "
-                 "Default: off.");
+                 "faster hyper-connections, chunked linear attention, two-term 4-bit experts and "
+                 "16-bit attention options then also apply to every prompt. Takes no extra "
+                 "memory. For testing. Default: off.");
     addSwitchRow(speed, SettingsField::CopyWide, "Wide copy rounds",
                  "When the model copies long stretches of your file verbatim, check up to 128 "
                  "tokens per step instead of 32. Rewrites and edits get 8-61 % faster; new code, "
@@ -303,38 +365,6 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "about 4 % faster at 128K tokens, 16 % at 512K and 30 % at 1M, with exactly the "
                  "same output. The copy uses about 5 % of the conversation memory, so slightly "
                  "fewer tokens fit.");
-
-    Widget* pictures = card(group(m_content, "Pictures", ":/nibbler/icons/pictures.svg"), nullptr);
-    addSwitchRow(pictures, SettingsField::Images, "Pictures and video",
-                 "Lets requests carry pictures and video. Off leaves the vision model out of the "
-                 "GPU's memory.");
-    addSwitchRow(pictures, SettingsField::ImageFetch, "Pictures from links",
-                 "Fetches pictures from web links the model is given, so it can see them.");
-    addTextRow(pictures, SettingsField::ImageMaxPixels, "Largest picture",
-               "Larger pictures are made this small, in pixels. Empty: 4194304, 2048 x 2048.",
-               kNumberWidth, "4194304");
-    addTextRow(pictures, SettingsField::ImageCacheMib, "Picture cache",
-               "The memory for pictures already read, in MiB. Empty: 512.", kNumberWidth, "512");
-
-    Widget* thinking = card(group(m_content, "Thinking", ":/nibbler/icons/thinking.svg"), nullptr);
-    addTextRow(thinking, SettingsField::ThinkingLoop, "Thinking loop",
-               "This many equal tokens in a row end the thinking; 0 never. Empty: 256.",
-               kNumberWidth, "256");
-    addTextRow(thinking, SettingsField::AnswerRoom, "Answer room",
-               "The tokens of a thinking request's limit kept for its answer; 0 none. Empty, or "
-               "-1: a quarter of the limit, at least 512 and at most half.",
-               kNumberWidth, "-1");
-
-    Widget* compatibility =
-        card(group(m_content, "Compatibility", ":/nibbler/icons/compatibility.svg"), nullptr);
-    addTextRow(compatibility, SettingsField::Alias, "Model name",
-               "The model's name in the API. Empty: the server's own.", cards.textBoxWidth,
-               ServerLimits::kDefaultAlias);
-    addTextRow(compatibility, SettingsField::BuildInfo, "Build information",
-               "What the server says it is (/props). Empty: the server's own.", cards.textBoxWidth,
-               "The server's own");
-    addSwitchRow(compatibility, SettingsField::LateSystemAsUser, "Late system messages as the user's",
-                 "System messages after the first one are passed on as the user's.");
 
     rows->addWidget(PageKit::stretch(m_content), 1);
     // Every card's outer corners rounded, now that its parts are all in.
@@ -393,11 +423,20 @@ Widget* SettingsPage::group(Widget* content, const char* title, const char* icon
     return column;
 }
 
-Widget* SettingsPage::card(Widget* section, const char* title)
+Widget* SettingsPage::card(Widget* section, const char* title, const std::vector<Widget*>& trailing,
+                           bool open)
 {
     auto builder = std::make_unique<CardBuilder>(section);
-    if (title)
+    // A titled card opens and closes on its header.
+    builder->setCollapsible(title != nullptr);
+    if (title && trailing.empty())
         builder->header(title);
+    else if (title) {
+        CardPart* head = builder->header(title, trailing, false).part;
+        // Its parts hidden as they are added, until the header is clicked.
+        if (!open)
+            static_cast<ExpanderHeader*>(head)->setOpen(false);
+    }
     Widget* column = builder->finish();
     section->layout()->addWidget(column);
     m_builderOf[column] = builder.get();
@@ -571,6 +610,60 @@ void SettingsPage::addContextRow(Widget* group)
     slider->released.connect(this, take);
 }
 
+void SettingsPage::addSlotsRow(Widget* group)
+{
+    const ControlStyle controls = controlStyle();
+    Widget* line = PageKit::row(nullptr, controls.toggleSwitchTextGap);
+    Label* readout = PageKit::label(line, "", TextStyle::Body);
+    readout->setAlignment(AlignRight | AlignVCenter);
+    readout->setMinimumSize(FontMetrics(Typography::body()).horizontalAdvance("32"), 0);
+    line->layout()->addWidget(readout, 0, AlignVCenter);
+    auto* slider = new Slider(line);
+    slider->setStepCount(ServerLimits::kSlotsMax - ServerLimits::kSlotsMin + 1);
+    slider->setFixedSize(settingsCardStyle().textBoxWidth, controls.controlHeight);
+    line->layout()->addWidget(slider, 0, AlignVCenter);
+
+    Row& row = addRow(group, SettingsField::Slots, "Requests at once",
+                      "How many requests the server works on together, from 1 to 32. More take "
+                      "more GPU memory.",
+                      line);
+    row.slider = slider;
+    row.readout = readout;
+    const auto take = [this](int index) {
+        if (m_loading)
+            return;
+        const std::string slots = std::to_string(ServerLimits::kSlotsMin + index);
+        if (m_form.slots == slots)
+            return;
+        m_form.slots = slots;
+        showSlots();
+        m_justSaved = false;
+        m_saveError.clear();
+        formChanged();
+    };
+    slider->valueChanged.connect(this, take);
+    slider->released.connect(this, take);
+}
+
+void SettingsPage::showSlots()
+{
+    const auto it = m_rows.find(SettingsField::Slots);
+    if (it == m_rows.end() || !it->second.slider)
+        return;
+    long long slots = slotsOf(SettingsForm::defaults().slots).value_or(ServerLimits::kSlotsMin);
+    std::string text = m_form.slots;
+    if (const std::optional<long long> typed = slotsOf(m_form.slots)) {
+        slots = *typed;
+        text = std::to_string(*typed);
+    }
+    slots = std::clamp<long long>(slots, ServerLimits::kSlotsMin, ServerLimits::kSlotsMax);
+    const bool loading = m_loading;
+    m_loading = true;
+    it->second.slider->setValue(static_cast<int>(slots - ServerLimits::kSlotsMin));
+    m_loading = loading;
+    it->second.readout->setText(text);
+}
+
 void SettingsPage::showContext()
 {
     const auto it = m_rows.find(SettingsField::Ctx);
@@ -619,6 +712,7 @@ void SettingsPage::showForm()
         }
     }
     showContext();
+    showSlots();
     m_loading = false;
 }
 
@@ -630,14 +724,18 @@ bool SettingsPage::fileExists(const std::string& path) const
 void SettingsPage::formChanged()
 {
     const ServerSettings saved = m_controller->installation().settings;
+    const SettingsForm file = SettingsForm::fromSettings(saved);
+    takeNetwork(m_form, file);
+    takeNetwork(m_saved, file);
     const auto exists = [this](const std::string& path) { return fileExists(path); };
     const bool valid = m_form.valid(exists);
     const bool changed = !(m_form.toSettings(saved) == saved);
     m_save->setEnabled(valid && changed);
     m_discard->setEnabled(!(m_form == m_saved));
+    // Of this page's rows only: the network's are Home's.
     bool atDefaults = true;
     for (const SettingsField field : SettingsForm::allFields())
-        atDefaults = atDefaults && m_form.isDefault(field);
+        atDefaults = atDefaults && (!m_rows.count(field) || m_form.isDefault(field));
     m_resetAll->setEnabled(!atDefaults);
 
     if (m_portNote) {
@@ -645,6 +743,11 @@ void SettingsPage::formChanged()
         const int port = m_form.toSettings(saved).port;
         m_portNote->setText("The server answers on http://127.0.0.1:" + std::to_string(port)
                             + (m_form.lan ? ", and on this PC's address on the network." : "."));
+    }
+    if (m_preset) {
+        const auto& presets = SettingsForm::performancePresets();
+        const auto at = std::find(presets.begin(), presets.end(), m_form.performancePreset());
+        m_preset->setCurrentIndex(static_cast<int>(at - presets.begin()));
     }
     refreshRows();
     refreshInfo();
@@ -661,7 +764,10 @@ void SettingsPage::refreshRows()
                                   || field == SettingsField::ImageMaxPixels
                                   || field == SettingsField::ImageCacheMib)
                               && !m_form.images;
-        row.card->setEnabled(supported && !picturesOff);
+        // The faster hyper-connections read the 16-bit streams: off with
+        // them, as the pictures' rows are with the pictures.
+        const bool streamsOff = field == SettingsField::PromptHc2 && !m_form.promptR16;
+        row.card->setEnabled(supported && !picturesOff && !streamsOff);
 
         std::string message;
         TextRole role = TextRole::Critical;
@@ -728,6 +834,7 @@ void SettingsPage::refreshInfo()
 
 bool SettingsPage::save()
 {
+    takeNetwork(m_form, SettingsForm::fromSettings(m_controller->installation().settings));
     const auto exists = [this](const std::string& path) { return fileExists(path); };
     if (!m_form.valid(exists)) {
         formChanged();
@@ -758,7 +865,8 @@ bool SettingsPage::save()
 void SettingsPage::resetToDefaults()
 {
     for (const SettingsField field : SettingsForm::allFields())
-        m_form.resetField(field);
+        if (m_rows.count(field))
+            m_form.resetField(field);
     m_justSaved = false;
     m_saveError.clear();
     showForm();

@@ -55,8 +55,9 @@ namespace ServerCommand {
 
 // The arguments after the program, each as it is to arrive: --port, --ctx,
 // --slots and --host always; then the API key, the cache's size, the
-// models folder, the W4 side file (where the file is there) and the other
-// options, each where it is set (ServerSettings) and the server takes it.
+// models folder, the W4 side file (where the file is there), the model
+// folder (--model-dir, where one is set and there) and the other options,
+// each where it is set (ServerSettings) and the server takes it.
 // `forLog` puts "(hidden)" in the key's place.
 std::vector<std::string> arguments(const ServerLayout& layout, const ServerSettings& settings,
                                    const ServerOptions& options, bool forLog = false);

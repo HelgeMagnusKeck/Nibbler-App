@@ -46,7 +46,16 @@
 //                                   --copy-wide, --snap-stride,
 //                                   --host-cache-gib and --qsa-key16
 //   FAKE_NIBBLER_HELP=0.4.1         is a server up to 0.4.1: all of them
-//                                   but --no-prompt-k4x2
+//                                   but --no-prompt-k4x2, --prompt-hc2
+//                                   and --plan
+//   FAKE_NIBBLER_HELP=0.4.2         is the 0.4.2 server: all but
+//                                   --prompt-hc2 and --plan
+//   FAKE_NIBBLER_PLAN=<json>        what --plan prints (with 0 for an
+//                                   answer with "ok":true, 1 otherwise);
+//                                   without it, a plan that fits
+//
+// --plan, as the real one's, prints its answer on one line and ends
+// before it reads or listens: a plan of 1.0 GiB of cache per slot.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -102,8 +111,9 @@ int environmentNumber(const char* name, int fallback)
 // Which server it is: the newest, 0.3.0 (without --prompt-chunk, --kv8,
 // --prompt-r16, --prompt-gdnc, --prompt-k4x2, --prompt-a16, --prompt-k8-min, --copy-wide,
 // --snap-stride, --host-cache-gib and --qsa-key16), 0.2.1 (without --no-image-fetch either), or one from before 0.2
-// (without any picture option); 0.4.1 has all but --no-prompt-k4x2.
-enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041 };
+// (without any picture option); 0.4.1 has all but --no-prompt-k4x2, --prompt-hc2 and --plan, 0.4.2 all but
+// --prompt-hc2 and --plan.
+enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042 };
 
 Since newest()
 {
@@ -116,7 +126,9 @@ Since newest()
         return kImageFetch;
     if (help && std::string(help) == "0.4.1")
         return kAfter030;
-    return kAfter041;
+    if (help && std::string(help) == "0.4.2")
+        return kAfter041;
+    return kAfter042;
 }
 
 // The real server's options, as its --help lists them: those that take a
@@ -145,6 +157,7 @@ constexpr Known kKnown[] = {
     { L"--prompt-k8-min", true, kAfter030 }, { L"--copy-wide", true, kAfter030 },
     { L"--snap-stride", true, kAfter030 },   { L"--host-cache-gib", true, kAfter030 },
     { L"--qsa-key16", false, kAfter030 },    { L"--no-prompt-k4x2", false, kAfter041 },
+    { L"--prompt-hc2", false, kAfter042 },   { L"--plan", false, kAfter042 },
 };
 
 const Known* known(const std::wstring& name)
@@ -220,6 +233,11 @@ void usage()
                     "  --host-cache-gib N     keep conversations the GPU cache evicts in N GiB of Windows RAM (pinned, taken at\n"
                     "                         start; 0 off, the default): a later turn copies them back instead of reading the\n"
                     "                         whole prompt again; the same tokens. 1 GiB holds ~92K tokens with --kv8\n");
+    if (newest() >= kAfter042)
+        std::printf("  --prompt-hc2           with --prompt-r16: those prompts' hyper-connection reads run the faster kernels\n"
+                    "                         (the fold once, cheaper gates): reads them a few %% faster, changes the numbers in\n"
+                    "                         the last bits (default: off)\n"
+                    "  --plan                 print what a start with these options would take on this PC as one line of JSON\n");
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 
@@ -464,6 +482,7 @@ int wmain(int argc, wchar_t** argv)
 
     Options options;
     std::string arguments;
+    bool plan = false;
     for (int i = 1; i < argc; ++i) {
         const std::wstring name = argv[i];
         const Known* option = known(name);
@@ -474,6 +493,8 @@ int wmain(int argc, wchar_t** argv)
             return name == L"--help" || name == L"-h" ? 0 : 2;
         }
         arguments += (arguments.empty() ? "" : " ") + narrow(name);
+        if (name == L"--plan")
+            plan = true;
         if (!option->takesValue)
             continue;
         const std::wstring value = argv[++i];
@@ -502,6 +523,23 @@ int wmain(int argc, wchar_t** argv)
         }
     }
     options.slots = options.slots < 1 ? 1 : options.slots > 64 ? 64 : options.slots;
+
+    if (plan) {
+        // Its arguments on the error output, for the tests; the answer
+        // alone on the standard output, as the real one's.
+        std::fprintf(stderr, "fake: arguments: %s\n", arguments.c_str());
+        if (const char* answer = std::getenv("FAKE_NIBBLER_PLAN"); answer && *answer) {
+            std::printf("%s\n", answer);
+            return std::string(answer).find("\"ok\":true") != std::string::npos ? 0 : 1;
+        }
+        std::printf("{\"format\":1,\"ok\":true,\"error\":\"\",\"system\":{\"gpuShare\":68719476736,"
+                    "\"sharedGpuMemory\":49905668096,\"ramTotal\":67085537280,\"ramFree\":53687091200,"
+                    "\"ramInstalled\":137438953472},\"need\":{\"device\":%.1f,\"pinned\":24159191040},"
+                    "\"plan\":{\"kvGib\":%d,\"kvAuto\":true,\"kvTokens\":%d,\"snapshots\":32,\"context\":%d,"
+                    "\"slots\":%d},\"advice\":{\"minShareGb\":32,\"maxShareGb\":88,\"text\":\"\"}}\n",
+                    30.0 * 1073741824.0, options.slots, options.slots * 49344, options.ctx, options.slots);
+        return 0;
+    }
 
     // The real one's line, with the side file as it names one given apart.
     const std::string side = options.w4File.empty() ? std::string()

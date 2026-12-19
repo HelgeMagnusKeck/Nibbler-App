@@ -15,10 +15,13 @@ how fast the server works.
 - **The setup** (`src/app/SetupPage.*`), a wizard in the frameless main
   window, at a fixed size while it shows (`MainWindow::setFixedWindowSize`:
   no resizing, maximising or Snap), comes up on the first start: This PC (the server's requirements,
-  `src/server/PcCheck.*`), Server (its latest release from GitHub,
+  `src/server/PcCheck.*`, with the memory the GPU's share leaves Windows,
+  `src/server/ServerMemory.*`), Server (its latest release from GitHub,
   `ServerPackageInstaller`), Model (the checkpoint, where `models.json`
   offers a choice -- docs/DEVELOPMENT.md -- and its files from Hugging
-  Face, or from a folder the user already has, `ModelInstaller`), Done.
+  Face, or from a folder the user already has, `ModelInstaller`), Done
+  (whether the model fits this PC's memory: the server's dry run,
+  `nibbler.exe --plan`, where it has one).
 - **The navigation** follows it, laid out as Windows 11's Settings app
   (`src/widgets/NavigationView.*`, `NavigationStyle`): a pane at the left
   with the items, its hamburger in the title bar as WinUI puts it there

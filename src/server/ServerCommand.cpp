@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <filesystem>
+#include <system_error>
 
 namespace nibbler {
 
@@ -71,6 +73,12 @@ std::string quoted(const std::string& argument, bool always = false)
     return out;
 }
 
+bool isFolder(const std::string& path)
+{
+    std::error_code error;
+    return std::filesystem::is_directory(Paths::toFsPath(path), error);
+}
+
 // One option and its value, if it has one; `path` is quoted always.
 struct Argument {
     std::string option;
@@ -107,6 +115,11 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
     // the models folder's.
     if (!s.w4File.empty() && Paths::isFile(s.w4File))
         add("--w4-file", Paths::toNative(s.w4File), true);
+    // The checkpoint in a folder of the user's own. A missing one is left
+    // out too (the start says so in the log), and the server then reads
+    // the models folder's, or says that there is none.
+    if (!s.modelDir.empty() && isFolder(s.modelDir))
+        add("--model-dir", Paths::toNative(s.modelDir), true);
 
     // The rest, each only where it is not the server's default.
     if (!s.alias.empty())
@@ -138,8 +151,13 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         add("--prompt-chunk", std::to_string(s.promptChunk));
     if (s.kv8)
         flag("--kv8");
-    if (s.promptR16)
+    if (s.promptR16) {
         flag("--prompt-r16");
+        // The faster hyper-connection kernels read the 16-bit streams:
+        // without those the server has no use for the option.
+        if (s.promptHc2)
+            flag("--prompt-hc2");
+    }
     if (s.promptGdnc)
         flag("--prompt-gdnc");
     // On is the default from 0.4.2; said anyway, so that 0.4.1 runs it too.
@@ -279,10 +297,11 @@ std::vector<std::string> leftOut(const ServerSettings& settings, const ServerOpt
     for (const char* flag :
          { "--alias", "--allowed-host", "--answer-room", "--api-key", "--build-info", "--copy-wide",
            "--ctx", "--host", "--host-cache-gib", "--image-cache-mib", "--image-max-pixels",
-           "--kv-gib", "--kv8", "--late-system-as-user", "--models", "--no-image-fetch",
+           "--kv-gib", "--kv8", "--late-system-as-user", "--model-dir", "--models", "--no-image-fetch",
            "--no-prompt-k4x2", "--no-vision", "--port", "--prompt-a16", "--prompt-chunk",
-           "--prompt-gdnc", "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16", "--qsa-key16", "--slots",
-           "--snap-stride", "--thinking-loop", "--trusted-origin", "--w4-file" })
+           "--prompt-gdnc", "--prompt-hc2", "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16",
+           "--qsa-key16", "--slots", "--snap-stride", "--thinking-loop", "--trusted-origin",
+           "--w4-file" })
         everything.flags.push_back(flag);
     std::sort(everything.flags.begin(), everything.flags.end());
 

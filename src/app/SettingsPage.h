@@ -13,6 +13,7 @@ namespace nibbler {
 
 class CardBuilder;
 class CardPart;
+class ComboBox;
 class InfoBar;
 class Label;
 class PushButton;
@@ -24,11 +25,15 @@ class ToggleSwitch;
 class Window;
 
 // The server's settings, as Windows 11's Settings app lays a page out, one
-// section at a time -- Network, Model and memory, Pictures, Thinking,
-// Compatibility -- each the page of an item of the window's navigation
-// pane (setSection()): the section's name as the title, then its rows,
-// each row a card with the setting's name and a line on it at the left
-// and its control at the right edge.
+// section at a time -- today one, Model configuration, with its cards
+// Configuration, Pictures, Thinking, Compatibility and Performance (the
+// network's settings are on Home, in its Server card) -- each the page of
+// an item of the window's navigation pane (setSection()): the
+// section's name as the title, then its rows, each row a card with the
+// setting's name and a line on it at the left and its control at the
+// right edge. The Performance card's header has a drop-down of presets
+// (SettingsForm::performancePresets()) that sets its switches at once and
+// shows Custom for any other mix.
 //
 //   Network
 //   Saved in C:\...\Nibbler\settings.json, read as the server starts.
@@ -96,6 +101,7 @@ public:
     PushButton* saveButton() const { return m_save; }
     PushButton* discardButton() const { return m_discard; }
     PushButton* resetAllButton() const { return m_resetAll; }
+    ComboBox* presetBox() const { return m_preset; }
     InfoBar* infoBar() const { return m_info; }
     ScrollArea* scrollArea() const { return m_scroll; }
 
@@ -124,7 +130,9 @@ private:
     // A card in `section`, as the Home page's are (CardBuilder): `title`
     // on a header part of its own where given, the rows added to it as its
     // parts. Returns the card, which addRow() and the like take.
-    Widget* card(Widget* section, const char* title);
+    // `open`: whether a titled card starts open.
+    Widget* card(Widget* section, const char* title, const std::vector<Widget*>& trailing = {},
+                 bool open = true);
     Row& addRow(Widget* group, SettingsField field, const char* name, const char* note,
                 Widget* control);
     TextField* addTextRow(Widget* group, SettingsField field, const char* name, const char* note,
@@ -135,6 +143,9 @@ private:
     void addContextRow(Widget* group);
     // The context length in the form onto its slider and readout.
     void showContext();
+    // The requests at once: a slider of 1 to 32, the number beside it.
+    void addSlotsRow(Widget* group);
+    void showSlots();
     // The row's text box, its edits going into the form.
     void connectText(Row& row, TextField* text, SettingsField field);
 
@@ -178,6 +189,8 @@ private:
     PushButton* m_discard = nullptr;
     PushButton* m_resetAll = nullptr;
     PushButton* m_browse = nullptr;
+    // The Performance card's presets.
+    ComboBox* m_preset = nullptr;
     Label* m_portNote = nullptr;
 };
 

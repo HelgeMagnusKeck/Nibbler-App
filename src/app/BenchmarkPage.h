@@ -140,7 +140,7 @@ private:
     Label* m_state;
     ConsoleView* m_console;
     std::vector<Row> m_rows;
-    std::array<Group, 3> m_groups;
+    std::array<Group, 4> m_groups;
 
     std::unique_ptr<BenchmarkRun> m_run;
     Timer m_timer;

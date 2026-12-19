@@ -11,6 +11,7 @@
 #include "SettingsPage.h"
 #include "SetupPage.h"
 #include "TrayFlyout.h"
+#include "core/Timer.h"
 #include "core/settings/ServerAppSettings.h"
 #include "core/settings/UiInterfaceSettings.h"
 #include "platform/TrayIcon.h"
@@ -101,6 +102,21 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
 
     if (m_tray)
         m_tray->flyoutRequested.connect(this, [this] { toggleFlyout(); });
+
+    m_updater->changed.connect(this, [this] { refreshAttention(); });
+    m_controller->releaseChanged.connect(this, [this] { refreshAttention(); });
+    m_controller->installationChanged.connect(this, [this] { refreshAttention(); });
+    if (m_ui)
+        m_ui->settingChanged.connect(this, [this](const std::string&, const Variant&) { refreshAttention(); });
+}
+
+void NibblerApp::refreshAttention()
+{
+    if (!m_tray)
+        return;
+    const bool on = m_ui && m_ui->checkUpdatesOnStart();
+    const bool appUpdate = m_updater->status().state == AppUpdateStatus::State::Available;
+    m_tray->setAttention(on && (appUpdate || m_controller->updateAvailable()));
 }
 
 NibblerApp::~NibblerApp()
@@ -111,10 +127,16 @@ NibblerApp::~NibblerApp()
 
 void NibblerApp::start()
 {
-    // Quiet: the answer is Home's to show, and nothing is downloaded
-    // without a click.
-    if (m_ui && m_ui->checkUpdatesOnStart())
-        m_updater->check();
+    // Quiet: the answer is Home's to show (and the tray icon's dot), and
+    // nothing is downloaded without a click. A few seconds after the
+    // start, once the window and the server have what they need first:
+    // the app's own update and the server's.
+    if (m_ui && m_ui->checkUpdatesOnStart()) {
+        Timer::singleShot(3000, this, [this] {
+            m_updater->check();
+            m_controller->fetchRelease();
+        });
+    }
 
     const bool setupDone = m_settings && m_settings->setupDone();
     m_flyoutView->setSetupDone(setupDone);

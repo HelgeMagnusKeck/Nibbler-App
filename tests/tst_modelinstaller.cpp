@@ -900,13 +900,27 @@ NIBBLER_TEST_CASE(scanSourceFindsFilesByNameAndSize)
     NIBBLER_COMPARE(scan.bytes, static_cast<int64_t>(s.bodies[0].size() + s.bodies[1].size()));
     NIBBLER_COMPARE(scan.sameVolume, 2);
     NIBBLER_COMPARE(scan.missing, std::vector<std::string> { s.file(2).key() });
+    // Nothing is in place: what was found is what a job would take.
+    NIBBLER_COMPARE(scan.inPlace, 0);
+    NIBBLER_COMPARE(scan.toTake, 2);
+    NIBBLER_COMPARE(scan.bytesToTake, scan.bytes);
 
     // The target's own files, under a folder picked above them, do not
-    // count.
+    // count as found: they are in place.
     NIBBLER_VERIFY(writeFile(s.dest(2), s.bodies[2]));
     scan = ModelInstaller::scanSource(s.base, s.manifest, s.layout);
     NIBBLER_COMPARE(scan.found, 2);
     NIBBLER_COMPARE(scan.missing, std::vector<std::string> { s.file(2).key() });
+    NIBBLER_COMPARE(scan.inPlace, 1);
+    NIBBLER_COMPARE(scan.toTake, 2);
+
+    // A file in place that the folder has too is not taken from it.
+    NIBBLER_VERIFY(writeFile(s.dest(0), s.bodies[0]));
+    scan = ModelInstaller::scanSource(source, s.manifest, s.layout);
+    NIBBLER_COMPARE(scan.found, 2);
+    NIBBLER_COMPARE(scan.inPlace, 2);
+    NIBBLER_COMPARE(scan.toTake, 1);
+    NIBBLER_COMPARE(scan.bytesToTake, static_cast<int64_t>(s.bodies[1].size()));
 
     const ModelInstaller::SourceScan none =
         ModelInstaller::scanSource(s.base + "/nowhere", s.manifest, s.layout);
@@ -1140,4 +1154,372 @@ NIBBLER_TEST_CASE(theSpaceCheckCountsTheChosenCheckpoint)
 
     options.manifest = manifest.withCheckpoint("rx");
     NIBBLER_VERIFY(runJob(options).ok);
+}
+
+// ---------------------------------------------------------------------
+// The checkpoint's files in a folder of the user's own (the model folder)
+// ---------------------------------------------------------------------
+
+namespace {
+
+// The Setup's folder m (files 0 and 1) in `folder`.
+ModelFolder modelFolder(const std::string& folder)
+{
+    ModelFolder place;
+    place.dir = "m";
+    place.folder = folder;
+    return place;
+}
+
+bool isCachedAt(const Setup& s, size_t i, const std::string& path)
+{
+    VerifiedCache cache;
+    cache.load(s.layout.verifiedCacheFile());
+    return cache.isVerified(s.file(i).key(), path, s.file(i).sha256);
+}
+
+bool isDirectoryAt(const std::string& path)
+{
+    const DWORD attributes = GetFileAttributesW(toWide(path).c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+} // namespace
+
+// Files that are in the model folder already are checked where they are:
+// nothing is copied into the models folder, nothing downloaded that the
+// folder has, the cache vouches for the folder's files, and what else is
+// in the folder is not touched. The files outside the checkpoint's folder
+// go to the models folder as ever.
+NIBBLER_TEST_CASE(aModelFolderIsUsedWhereItIs)
+{
+    Setup s;
+    const std::string mine = s.base + "/mine/checkpoint";
+    NIBBLER_VERIFY(writeFile(mine + "/" + s.file(0).name, s.bodies[0]));
+    NIBBLER_VERIFY(writeFile(mine + "/" + s.file(1).name, s.bodies[1]));
+    NIBBLER_VERIFY(writeFile(mine + "/README.md", "the user's"));
+    NIBBLER_VERIFY(writeFile(mine + "/sub/notes.safetensors", "below, not beside"));
+    const ModelFolder place = modelFolder(mine);
+
+    ModelInstaller::Status before = ModelInstaller::inspect(s.layout, s.manifest, place);
+    NIBBLER_COMPARE(before.files, 3);
+    NIBBLER_COMPARE(before.present, 2);
+    NIBBLER_COMPARE(before.trusted, 0);
+    NIBBLER_VERIFY(!before.complete());
+    NIBBLER_COMPARE(ModelInstaller::inspect(s.layout, s.manifest).present, 0);
+
+    ModelInstallOptions options = s.options();
+    options.modelFolder = place;
+    Recorder recorder;
+    const ModelInstallResult result = runJob(options, &recorder);
+    NIBBLER_VERIFY(result.ok);
+    NIBBLER_COMPARE(result.kept, 2);
+    NIBBLER_COMPARE(result.copied, 0);
+    NIBBLER_COMPARE(result.linked, 0);
+    NIBBLER_COMPARE(result.downloaded, 1);
+    NIBBLER_COMPARE(s.host.requestCount(), 1);
+    NIBBLER_COMPARE(s.host.requestsFor(s.file(2)).size(), size_t(1));
+    checkProgress(recorder, true);
+    // The folder's two files hashed, the third downloaded.
+    NIBBLER_COMPARE(recorder.reports.back().bytesTotal, s.totalBytes());
+    NIBBLER_VERIFY(recorder.saw(Phase::Checking, s.file(0).key()));
+
+    // Nothing of the checkpoint in the models folder; the drafter is.
+    NIBBLER_VERIFY(!Paths::isFile(s.dest(0)));
+    NIBBLER_VERIFY(!Paths::isFile(s.dest(1)));
+    NIBBLER_VERIFY(s.isInPlace(2));
+    // One name each: used, not linked.
+    NIBBLER_COMPARE(linkCount(mine + "/" + s.file(0).name), DWORD(1));
+    NIBBLER_COMPARE(readFile(mine + "/" + s.file(0).name), s.bodies[0]);
+    NIBBLER_COMPARE(readFile(mine + "/README.md"), std::string("the user's"));
+    NIBBLER_COMPARE(readFile(mine + "/sub/notes.safetensors"), std::string("below, not beside"));
+
+    // The cache: the same keys, the stamps those of the folder's files.
+    NIBBLER_VERIFY(isCachedAt(s, 0, mine + "/" + s.file(0).name));
+    NIBBLER_VERIFY(isCachedAt(s, 1, mine + "/" + s.file(1).name));
+    NIBBLER_VERIFY(s.isCached(2));
+    const ModelInstaller::Status after = ModelInstaller::inspect(s.layout, s.manifest, place);
+    NIBBLER_VERIFY(after.complete());
+    NIBBLER_COMPARE(after.trusted, 3);
+    NIBBLER_VERIFY(!ModelInstaller::inspect(s.layout, s.manifest).complete());
+
+    // Again: nothing is read.
+    Recorder again;
+    const ModelInstallResult kept = runJob(options, &again);
+    NIBBLER_VERIFY(kept.ok);
+    NIBBLER_COMPARE(kept.kept, 3);
+    NIBBLER_COMPARE(s.host.requestCount(), 1);
+    NIBBLER_COMPARE(again.reports.back().bytesTotal, int64_t(0));
+
+    // The models folder's own, named as the model folder, is no model
+    // folder: the files go where they always went.
+    ModelInstallOptions own = s.options();
+    own.modelFolder = modelFolder(s.layout.modelsDir() + "/m");
+    NIBBLER_VERIFY(runJob(own).ok);
+    NIBBLER_VERIFY(s.isInPlace(0));
+    NIBBLER_VERIFY(s.isInPlace(1));
+}
+
+// A model folder that is not there is made, and its files downloaded into
+// it, the .part beside each; a stopped download resumes there; a wrong
+// file there is replaced.
+NIBBLER_TEST_CASE(aModelFolderTakesItsDownloads)
+{
+    Setup s;
+    const std::string mine = s.base + "/other drive/models/chosen";
+    const std::string first = mine + "/" + s.file(0).name;
+    const std::string second = mine + "/" + s.file(1).name;
+    const size_t have = 500 * 1024;
+    NIBBLER_VERIFY(writeFile(first + ".part", s.bodies[0].substr(0, have)));
+    ModelInstallOptions options = s.options();
+    options.modelFolder = modelFolder(mine);
+
+    // The stopped download counts for the look, as in the models folder.
+    NIBBLER_COMPARE(ModelInstaller::inspect(s.layout, s.manifest, options.modelFolder).bytesPartial,
+                    static_cast<int64_t>(have));
+
+    Recorder recorder;
+    const ModelInstallResult result = runJob(options, &recorder);
+    NIBBLER_VERIFY(result.ok);
+    NIBBLER_COMPARE(result.downloaded, 3);
+    NIBBLER_COMPARE(readFile(first), s.bodies[0]);
+    NIBBLER_COMPARE(readFile(second), s.bodies[1]);
+    NIBBLER_VERIFY(!Paths::isFile(first + ".part"));
+    NIBBLER_VERIFY(!Paths::isFile(second + ".part"));
+    NIBBLER_VERIFY(!isDirectoryAt(s.layout.modelsDir() + "/m"));
+    NIBBLER_VERIFY(s.isInPlace(2));
+    const auto requests = s.host.requestsFor(s.file(0));
+    NIBBLER_COMPARE(requests.size(), size_t(1));
+    NIBBLER_COMPARE(requests.front().header("range"), "bytes=" + std::to_string(have) + "-");
+    checkProgress(recorder, true);
+    NIBBLER_VERIFY(isCachedAt(s, 0, first));
+    NIBBLER_VERIFY(ModelInstaller::inspect(s.layout, s.manifest, options.modelFolder).complete());
+
+    // The right size with the wrong bytes, and the wrong size: both are
+    // replaced, there.
+    NIBBLER_VERIFY(writeFile(first, pattern(s.bodies[0].size(), 9)));
+    NIBBLER_VERIFY(moveWriteTimeOn(first));
+    NIBBLER_VERIFY(writeFile(second, "short"));
+    const ModelInstallResult repaired = runJob(options);
+    NIBBLER_VERIFY(repaired.ok);
+    NIBBLER_COMPARE(repaired.downloaded, 2);
+    NIBBLER_COMPARE(repaired.kept, 1);
+    NIBBLER_COMPARE(readFile(first), s.bodies[0]);
+    NIBBLER_COMPARE(readFile(second), s.bodies[1]);
+    NIBBLER_VERIFY(isCachedAt(s, 0, first));
+    NIBBLER_VERIFY(isCachedAt(s, 1, second));
+    NIBBLER_VERIFY(!isDirectoryAt(s.layout.modelsDir() + "/m"));
+}
+
+// A folder that holds a *.safetensors the checkpoint does not name is no
+// model folder: the server would load that file too, and it is the
+// user's, not the job's to delete. The job is refused before it touches
+// anything, there or in the installation.
+NIBBLER_TEST_CASE(aModelFolderWithOtherWeightsIsRefused)
+{
+    Setup s;
+    const ModelManifest manifest = withCheckpoints(s);
+    const ModelManifest nv = manifest.withCheckpoint("nv");
+    const std::string mine = s.base + "/mine";
+    // nv's two files, and rx's shard beside them.
+    NIBBLER_VERIFY(writeFile(mine + "/config.json", pattern(5 * 1024 + 1, 7)));
+    NIBBLER_VERIFY(writeFile(mine + "/model-00001-of-00001.safetensors", pattern(900 * 1024 + 5, 8)));
+    NIBBLER_VERIFY(writeFile(mine + "/Model-00001-of-00002.SafeTensors", s.bodies[0]));
+    NIBBLER_VERIFY(writeFile(mine + "/zz.safetensors.part", "a download of the user's"));
+
+    NIBBLER_COMPARE(ModelInstaller::foreignWeights(mine, nv, "m"),
+                    std::string("Model-00001-of-00002.SafeTensors"));
+    // A .part is not loaded, and the folder's own files are no strangers.
+    NIBBLER_COMPARE(ModelInstaller::foreignWeights(mine, manifest.withCheckpoint("rx"), "m"),
+                    std::string("model-00001-of-00001.safetensors"));
+    NIBBLER_COMPARE(ModelInstaller::foreignWeights(s.base + "/nowhere", nv, "m"), std::string());
+
+    ModelInstallOptions options = s.options();
+    options.manifest = nv;
+    options.modelFolder = modelFolder(mine);
+    Recorder recorder;
+    const ModelInstallResult result = runJob(options, &recorder);
+    NIBBLER_VERIFY(!result.ok);
+    NIBBLER_VERIFY(!result.cancelled);
+    NIBBLER_VERIFY(result.error.find("Model-00001-of-00002.SafeTensors") != std::string::npos);
+    NIBBLER_VERIFY(result.error.find("mine") != std::string::npos);
+    NIBBLER_COMPARE(recorder.reports.back().phase, Phase::Done);
+    NIBBLER_COMPARE(s.host.requestCount(), 0);
+    // Nothing deleted there, nothing fetched here.
+    NIBBLER_COMPARE(readFile(mine + "/Model-00001-of-00002.SafeTensors"), s.bodies[0]);
+    NIBBLER_VERIFY(Paths::isFile(mine + "/zz.safetensors.part"));
+    NIBBLER_VERIFY(Paths::isFile(mine + "/model-00001-of-00001.safetensors"));
+    NIBBLER_VERIFY(!Paths::isFile(s.dest(2)));
+
+    // Without the stranger the same folder is taken, and the user's .part
+    // stays where it is.
+    NIBBLER_VERIFY(DeleteFileW(toWide(mine + "/Model-00001-of-00002.SafeTensors").c_str()));
+    const ModelInstallResult taken = runJob(options);
+    NIBBLER_VERIFY(taken.ok);
+    NIBBLER_COMPARE(taken.kept, 2);
+    NIBBLER_COMPARE(taken.downloaded, 1);
+    NIBBLER_VERIFY(Paths::isFile(mine + "/zz.safetensors.part"));
+}
+
+// The copy of the checkpoint in the models folder goes once every file of
+// the model folder is in place and checked, and not before: a job that
+// fails part way leaves the copy whole. What is not a file of a
+// checkpoint stays there. The copy's files are taken rather than
+// downloaded again where the folder lacks them.
+NIBBLER_TEST_CASE(theCopyInTheModelsFolderGoesOnceTheFolderIsRight)
+{
+    Setup s;
+    const ModelManifest manifest = withCheckpoints(s);
+    const ModelCheckpoint& nvChoice = manifest.checkpoints->choices[0];
+    const std::string m = s.layout.modelsDir() + "/m/";
+    std::vector<std::string> names;
+    for (const ModelCheckpoint& choice : manifest.checkpoints->choices)
+        for (const ModelFile& file : choice.files)
+            names.push_back(file.name);
+
+    // nv installed the usual way, with what a stopped switch to rx left.
+    ModelInstallOptions options = s.options();
+    options.manifest = manifest.withCheckpoint("nv");
+    NIBBLER_VERIFY(runJob(options).ok);
+    NIBBLER_VERIFY(writeFile(m + "model-00002-of-00002.safetensors.part", "half of rx"));
+    NIBBLER_VERIFY(writeFile(m + "config.json.part", "half a config"));
+    NIBBLER_VERIFY(writeFile(m + "notes.txt", "kept"));
+    const int64_t copyBytes = nvChoice.totalBytes() + 10 + 13;
+    NIBBLER_COMPARE(ModelInstaller::ownCopyBytes(s.layout, "m", names), copyBytes);
+    const int requests = s.host.requestCount();
+
+    // The folder has nv's config.json only; the shard would come from the
+    // copy, but the copy's shard is not right and neither is the host's:
+    // the job fails, and the copy is as it was.
+    const std::string mine = s.base + "/mine";
+    NIBBLER_VERIFY(writeFile(mine + "/config.json", pattern(5 * 1024 + 1, 7)));
+    const std::string shardBody = pattern(900 * 1024 + 5, 8);
+    NIBBLER_VERIFY(writeFile(m + "model-00001-of-00001.safetensors", pattern(shardBody.size(), 99)));
+    s.host.serve(nvChoice.files[1], pattern(shardBody.size(), 98));
+    options.modelFolder = modelFolder(mine);
+    options.ownCopyNames = names;
+    const ModelInstallResult failed = runJob(options);
+    NIBBLER_VERIFY(!failed.ok);
+    NIBBLER_COMPARE(failed.failed, std::vector<std::string> { "m/model-00001-of-00001.safetensors" });
+    NIBBLER_VERIFY(Paths::isFile(m + "config.json"));
+    NIBBLER_VERIFY(Paths::isFile(m + "model-00001-of-00001.safetensors"));
+    NIBBLER_VERIFY(Paths::isFile(m + "model-00002-of-00002.safetensors.part"));
+    NIBBLER_VERIFY(!Paths::isFile(mine + "/model-00001-of-00001.safetensors"));
+
+    // The copy's shard right again: it is taken from there (a hard link,
+    // on one volume), nothing is downloaded, and then the copy goes --
+    // its files, the stopped downloads, not the notes.
+    NIBBLER_VERIFY(writeFile(m + "model-00001-of-00001.safetensors", shardBody));
+    const int before = s.host.requestCount();
+    NIBBLER_VERIFY(before > requests);
+    const ModelInstallResult moved = runJob(options);
+    NIBBLER_VERIFY(moved.ok);
+    NIBBLER_COMPARE(moved.kept, 2);
+    NIBBLER_COMPARE(moved.linked, 1);
+    NIBBLER_COMPARE(moved.downloaded, 0);
+    NIBBLER_COMPARE(s.host.requestCount(), before);
+    NIBBLER_COMPARE(readFile(mine + "/model-00001-of-00001.safetensors"), shardBody);
+    NIBBLER_COMPARE(linkCount(mine + "/model-00001-of-00001.safetensors"), DWORD(1));
+    NIBBLER_VERIFY(!Paths::isFile(m + "config.json"));
+    NIBBLER_VERIFY(!Paths::isFile(m + "model-00001-of-00001.safetensors"));
+    NIBBLER_VERIFY(!Paths::isFile(m + "model-00002-of-00002.safetensors.part"));
+    NIBBLER_VERIFY(!Paths::isFile(m + "config.json.part"));
+    NIBBLER_COMPARE(readFile(m + "notes.txt"), std::string("kept"));
+    NIBBLER_COMPARE(ModelInstaller::ownCopyBytes(s.layout, "m", names), int64_t(0));
+    NIBBLER_VERIFY(s.isInPlace(2));
+    NIBBLER_COMPARE(ModelInstaller::checkpointInPlace(s.layout, manifest), std::string());
+    NIBBLER_COMPARE(ModelInstaller::checkpointInPlace(s.layout, manifest, mine), std::string("nv"));
+    NIBBLER_COMPARE(ModelInstaller::preferredCheckpoint(s.layout, manifest, mine),
+                    std::string("nv"));
+    NIBBLER_VERIFY(ModelInstaller::inspect(s.layout, options.manifest, options.modelFolder).complete());
+
+    // With nothing else in it, the folder goes too.
+    NIBBLER_VERIFY(DeleteFileW(toWide(m + "notes.txt").c_str()));
+    NIBBLER_VERIFY(writeFile(m + "config.json", "a copy again"));
+    NIBBLER_VERIFY(runJob(options).ok);
+    NIBBLER_VERIFY(!isDirectoryAt(s.layout.modelsDir() + "/m"));
+    NIBBLER_VERIFY(isDirectoryAt(s.layout.modelsDir() + "/d"));
+}
+
+// Back to the models folder: its files are taken from the model folder,
+// given as the source, and the model folder's files stay as they are.
+NIBBLER_TEST_CASE(backToTheModelsFolderLeavesTheModelFolderAlone)
+{
+    Setup s;
+    const std::string mine = s.base + "/mine";
+    ModelInstallOptions options = s.options();
+    options.modelFolder = modelFolder(mine);
+    NIBBLER_VERIFY(runJob(options).ok);
+    NIBBLER_VERIFY(writeFile(mine + "/README.md", "the user's"));
+    const int requests = s.host.requestCount();
+
+    ModelInstallOptions back = s.options();
+    back.sourceFolder = mine;
+    back.link = false;
+    const ModelInstallResult result = runJob(back);
+    NIBBLER_VERIFY(result.ok);
+    NIBBLER_COMPARE(result.copied, 2);
+    NIBBLER_COMPARE(result.kept, 1);
+    NIBBLER_COMPARE(s.host.requestCount(), requests);
+    for (size_t i = 0; i < 3; ++i) {
+        NIBBLER_VERIFY(s.isInPlace(i));
+        NIBBLER_VERIFY(s.isCached(i));
+    }
+    NIBBLER_COMPARE(readFile(mine + "/" + s.file(0).name), s.bodies[0]);
+    NIBBLER_COMPARE(readFile(mine + "/" + s.file(1).name), s.bodies[1]);
+    NIBBLER_COMPARE(readFile(mine + "/README.md"), std::string("the user's"));
+    NIBBLER_VERIFY(ModelInstaller::inspect(s.layout, s.manifest).complete());
+}
+
+// The look through a folder names the model folder in it: the one folder
+// that holds the most of the checkpoint's files, however deep, with how
+// many it has, and a file that rules it out.
+NIBBLER_TEST_CASE(scanSourceFindsTheModelFolder)
+{
+    Setup s;
+    const std::string picked = s.base + "/Models";
+    const std::string whole = picked + "/vendor-checkpoint";
+    NIBBLER_VERIFY(writeFile(whole + "/" + s.file(0).name, s.bodies[0]));
+    NIBBLER_VERIFY(writeFile(whole + "/" + s.file(1).name, s.bodies[1]));
+    // Another folder with one of them, and the drafter's file elsewhere.
+    NIBBLER_VERIFY(writeFile(picked + "/a/" + s.file(1).name, s.bodies[1]));
+    NIBBLER_VERIFY(writeFile(picked + "/drafter/" + s.file(2).name, s.bodies[2]));
+
+    ModelInstaller::SourceScan scan =
+        ModelInstaller::scanSource(picked, s.manifest, s.layout, {}, "m");
+    NIBBLER_COMPARE(scan.found, 3);
+    NIBBLER_COMPARE(scan.modelFolder, whole);
+    NIBBLER_COMPARE(scan.modelFiles, 2);
+    NIBBLER_COMPARE(scan.modelFound, 2);
+    NIBBLER_COMPARE(scan.modelBytes, static_cast<int64_t>(s.bodies[0].size() + s.bodies[1].size()));
+    NIBBLER_COMPARE(scan.foreign, std::string());
+
+    // Asked about no folder, it names none.
+    NIBBLER_COMPARE(ModelInstaller::scanSource(picked, s.manifest, s.layout).modelFolder,
+                    std::string());
+
+    // The folder itself picked: the same answer.
+    scan = ModelInstaller::scanSource(whole, s.manifest, s.layout, {}, "m");
+    NIBBLER_COMPARE(scan.modelFolder, whole);
+    NIBBLER_COMPARE(scan.modelFound, 2);
+
+    // Some of the files: the folder with them, and how many.
+    NIBBLER_VERIFY(DeleteFileW(toWide(whole + "/" + s.file(1).name).c_str()));
+    NIBBLER_VERIFY(DeleteFileW(toWide(picked + "/a/" + s.file(1).name).c_str()));
+    scan = ModelInstaller::scanSource(picked, s.manifest, s.layout, {}, "m");
+    NIBBLER_COMPARE(scan.modelFolder, whole);
+    NIBBLER_COMPARE(scan.modelFound, 1);
+    NIBBLER_COMPARE(scan.modelBytes, static_cast<int64_t>(s.bodies[0].size()));
+
+    // Weights beside them that are not the checkpoint's.
+    NIBBLER_VERIFY(writeFile(whole + "/other.safetensors", "another model"));
+    scan = ModelInstaller::scanSource(picked, s.manifest, s.layout, {}, "m");
+    NIBBLER_COMPARE(scan.foreign, std::string("other.safetensors"));
+
+    // None of the checkpoint's files anywhere: no model folder.
+    scan = ModelInstaller::scanSource(picked + "/drafter", s.manifest, s.layout, {}, "m");
+    NIBBLER_COMPARE(scan.found, 1);
+    NIBBLER_COMPARE(scan.modelFolder, std::string());
+    NIBBLER_COMPARE(scan.modelFound, 0);
+    NIBBLER_COMPARE(scan.modelFiles, 2);
 }

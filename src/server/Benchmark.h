@@ -14,13 +14,18 @@
 
 namespace nibbler {
 
-// The tests, in three groups:
+// The tests, in four groups:
 //
 // - Writing: new code, a whole file rewritten, an agent's edit (a change in
 //   a few places, then the whole file back), tests written, and thinking
 //   before coding -- each in C++, C# and JavaScript, one request at a time.
 //   Judged by the request's writing speed, the server's own
 //   (timings.predicted_per_second).
+// - Prose: a short story, an essay, an explanation, a letter, a text
+//   rewritten in the present tense and one translated into German, one
+//   request at a time, judged as the writing tests are. Its own group, so
+//   that the coding averages stay what they were; prose is the case a
+//   drafter helps least with (free text), a rewrite or translation most.
 // - Reading: prompts of about 4K, 32K and 128K tokens of source code, each
 //   started with a new mark so no cache answers it. Judged by the speed the
 //   prompt is read at (timings.prompt_per_second).
@@ -31,7 +36,7 @@ namespace nibbler {
 //
 // Every request streams, with the running timings in each event, at seed 42
 // and without the prompt cache; only the thinking tests think.
-enum class BenchmarkGroup { Writing, Reading, AtOnce };
+enum class BenchmarkGroup { Writing, Prose, Reading, AtOnce };
 
 struct BenchmarkTest {
     BenchmarkGroup group = BenchmarkGroup::Writing;
@@ -74,6 +79,8 @@ namespace BenchmarkSamples {
 const char* cpp();
 const char* csharp();
 const char* javascript();
+// The text the prose tests rewrite and translate: a paragraph of a story.
+const char* proseSource();
 } // namespace BenchmarkSamples
 
 // What a test gave. Figures the server did not send are -1.

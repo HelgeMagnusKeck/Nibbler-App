@@ -5,12 +5,14 @@
 // version, its update, where it lives -- and what the server is, laid out
 // as Windows 11 Settings' Home.
 
+#include "SettingsForm.h"
 #include "ui/Widget.h"
 
 namespace nibbler {
 
 class AppUpdater;
 class CardPart;
+class ExpanderHeader;
 class InfoBar;
 class Label;
 class PushButton;
@@ -18,6 +20,7 @@ class ScrollArea;
 class ServerAppSettings;
 class ServerController;
 struct ServerStatus;
+class TextField;
 class ToggleSwitch;
 class UiInterfaceSettings;
 
@@ -43,9 +46,12 @@ class UiInterfaceSettings;
 //   +------------------------------------------------------------------+
 //   | Server  Running · Serving on 127.0.0.1:8085  [Unload the model] |
 //   +------------------------------------------------------------------+
-//   | Version   0.3.0                              [Check for updates] |
+//   | Version   0.3.1                              [Check for updates] |
 //   | Address   http://127.0.0.1:8085              [Open dashboard]    |
 //   | Location  ...                                [Open folder]       |
+//   | Network                                                      [v] |
+//   |   Port, Local network, API key, Allowed host names, Trusted web  |
+//   |   pages                        [Restart now] [Discard] [Save]    |
 //   +------------------------------------------------------------------+
 //   +- Setup ----------------------------------------------------------+
 //   | Load the model whenever Nibbler starts                   Off [o] |
@@ -71,6 +77,12 @@ private:
     void refresh();
     void refresh(const ServerStatus& status);
     void refreshApp();
+    // The Server card's Network part: settings.json's network keys, saved
+    // from here (the settings page leaves them as the file has them).
+    void buildNetwork(class CardBuilder& card);
+    void reloadNetwork();
+    void networkChanged();
+    void saveNetwork();
 
     ServerController* m_controller;
     ServerAppSettings* m_settings;
@@ -101,6 +113,28 @@ private:
     PushButton* m_dashboard;
     Label* m_location;
     ToggleSwitch* m_loadOnStart;
+    // Network: what is saved, what is typed; the rows' controls and the
+    // lines under their names (a problem replaces a line's note).
+    SettingsForm m_netSaved;
+    SettingsForm m_netForm;
+    ExpanderHeader* m_netHead = nullptr;
+    TextField* m_port = nullptr;
+    ToggleSwitch* m_lan = nullptr;
+    TextField* m_apiKey = nullptr;
+    TextField* m_hosts = nullptr;
+    TextField* m_origins = nullptr;
+    Label* m_portLine = nullptr;
+    Label* m_lanLine = nullptr;
+    Label* m_keyLine = nullptr;
+    Label* m_hostsLine = nullptr;
+    Label* m_originsLine = nullptr;
+    Label* m_netState = nullptr;
+    PushButton* m_netRestart = nullptr;
+    PushButton* m_netDiscard = nullptr;
+    PushButton* m_netSave = nullptr;
+    bool m_netLoading = false;
+    std::string m_netError;
+    bool m_netJustSaved = false;
 };
 
 } // namespace nibbler

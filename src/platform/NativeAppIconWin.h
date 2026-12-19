@@ -29,5 +29,8 @@ IconPixels iconPixels(void* icon, int pixelSize);
 // icon in the taskbar's own glyph colour. An HICON the caller destroys;
 // null where the executable has no icon.
 void* applicationIconIn(unsigned rgb, int pixelSize);
+// The same with a round badge at its bottom right in `badgeRgb`, cut
+// clear of the mark by a ring of nothing: an update waiting.
+void* applicationIconWithBadge(unsigned rgb, unsigned badgeRgb, int pixelSize);
 
 } // namespace NibblerWin

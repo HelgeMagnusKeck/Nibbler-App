@@ -17,18 +17,23 @@
 #include "core/settings/SettingsManager.h"
 #include "core/utils/Paths.h"
 #include "core/utils/Sha256.h"
+#include "server/ServerInstallation.h"
 #include "server/ServerProcess.h"
 #include "ui/Application.h"
+#include "widgets/CheckBox.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
 #include "widgets/ProgressBar.h"
 #include "widgets/PushButton.h"
 #include "widgets/RadioButton.h"
+#include "widgets/TextField.h"
 #include "widgets/ToggleSwitch.h"
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -177,7 +182,7 @@ NIBBLER_TEST_CASE(theAppCardComesFirst)
     NIBBLER_VERIFY(server > app);
     // Its rows, in order, all above the server's card.
     ptrdiff_t last = app;
-    for (const char* name : { "Version", "Updates", "Check for updates when Nibbler starts", "Location",
+    for (const char* name : { "Version", "Updates", "Look for updates when Nibbler starts", "Location",
                               "Settings and logs", "Source code" }) {
         NIBBLER_DATA_ROW(name);
         const ptrdiff_t at = indexOf(texts, name);
@@ -252,9 +257,12 @@ NIBBLER_TEST_CASE(theCheckAtStartIsASettingOfItsOwn)
     Fixture home(nullptr);
     std::vector<ToggleSwitch*> toggles;
     collect(home.page.get(), toggles);
-    // The App card's comes first, the Setup card's (load the model at
-    // start) after it.
-    NIBBLER_COMPARE(toggles.size(), size_t(2));
+    // The App card's comes first, the Server card's Network part's (the
+    // local network) next, the Setup card's (load the model at start)
+    // last.
+    NIBBLER_COMPARE(toggles.size(), size_t(3));
+    if (toggles.size() != 3)
+        return;
     home.page->show();
     NIBBLER_VERIFY(toggles[0]->isOn());
     const bool loadOnStart = home.settings->server()->startOnLaunch();
@@ -272,7 +280,7 @@ NIBBLER_TEST_CASE(withoutAnUpdaterThereIsNoUpdateRow)
     NIBBLER_VERIFY(indexOf(texts, "App") >= 0);
     NIBBLER_VERIFY(indexOf(texts, "Version") >= 0);
     NIBBLER_COMPARE(indexOf(texts, "Updates"), ptrdiff_t(-1));
-    NIBBLER_COMPARE(indexOf(texts, "Check for updates when Nibbler starts"), ptrdiff_t(-1));
+    NIBBLER_COMPARE(indexOf(texts, "Look for updates when Nibbler starts"), ptrdiff_t(-1));
     // The server's own update button is the only one left of that name.
     std::vector<PushButton*> buttons;
     collect(home.page.get(), buttons);
@@ -304,6 +312,10 @@ ServerStatus starting(double progress)
     status.loadProgress = progress;
     return status;
 }
+
+// Right of a header's last control: its margin and the chevron's room
+// (CardBuilder::header() on a card that opens and closes).
+constexpr int kHeaderEdge = CardBuilder::kSide - 8 + ExpanderHeader::kChevronRoom;
 
 // Where a widget ends at the right, in its parent.
 int endOf(const Widget* widget)
@@ -375,7 +387,9 @@ NIBBLER_TEST_CASE(theServerHeaderHoldsTheStateAndTheLoadButton)
     NIBBLER_VERIFY(header->width() > 0);
     NIBBLER_VERIFY(status->geometry().x >= endOf(title));
     NIBBLER_VERIFY(toggle->geometry().x >= endOf(status));
-    NIBBLER_COMPARE(header->width() - endOf(toggle), CardBuilder::kSide);
+    // Right of it the chevron's room: the card opens and closes.
+    NIBBLER_COMPARE(header->width() - endOf(toggle), kHeaderEdge);
+    NIBBLER_VERIFY(dynamic_cast<ExpanderHeader*>(header) != nullptr);
     const auto middle = [](const Widget* w) { return w->geometry().y + w->geometry().height / 2; };
     NIBBLER_VERIFY(std::abs(middle(title) - middle(toggle)) <= 1);
     NIBBLER_VERIFY(std::abs(middle(status) - middle(toggle)) <= 1);
@@ -442,7 +456,7 @@ NIBBLER_TEST_CASE(aLongStateDoesNotPushTheButtonOff)
         // The button whole, at the right edge; the state cut short on one
         // line before it.
         NIBBLER_COMPARE(toggle->geometry().width, toggle->sizeHint().width);
-        NIBBLER_COMPARE(header->width() - endOf(toggle), CardBuilder::kSide);
+        NIBBLER_COMPARE(header->width() - endOf(toggle), kHeaderEdge);
         NIBBLER_VERIFY(endOf(status) <= toggle->geometry().x);
         NIBBLER_VERIFY(status->geometry().width < status->sizeHint().width);
         NIBBLER_COMPARE(status->visibleLines().size(), size_t(1));
@@ -611,11 +625,505 @@ NIBBLER_TEST_CASE(theSetupOffersTheCheckpointsTheManifestHas)
     NIBBLER_VERIFY(!shown(labelSaying(&page, "The model is in place"), &page));
     NIBBLER_VERIFY(shown(radio(&page, "Download the model"), &page));
     NIBBLER_VERIFY(shown(button(&page, "Download"), &page));
+    NIBBLER_VERIFY(button(&page, "Download")->isEnabled());
     NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
+    // Next waits for the switch: going on would end the setup with
+    // RadixArk still the one installed.
+    NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
 
     // And back: nothing to do.
     radix->setChecked(true);
     page.activateLayout();
     NIBBLER_VERIFY(!anyLabelStartsWith(&page, "NVIDIA's files", true));
     NIBBLER_VERIFY(shown(labelSaying(&page, "The model is in place"), &page));
+    NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
+}
+
+namespace {
+
+// A port of the system's choosing that nothing listens on, so that runs
+// at once do not collide.
+int freePort()
+{
+    WSADATA data;
+    WSAStartup(MAKEWORD(2, 2), &data);
+    const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int port = 0;
+    if (s != INVALID_SOCKET && bind(s, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0) {
+        int length = sizeof(address);
+        getsockname(s, reinterpret_cast<sockaddr*>(&address), &length);
+        port = ntohs(address.sin_port);
+    }
+    if (s != INVALID_SOCKET)
+        closesocket(s);
+    WSACleanup();
+    return port;
+}
+
+// Ends the stand-in server a test started, however the test ends.
+struct StopAtEnd {
+    ServerController& controller;
+    ~StopAtEnd()
+    {
+        if (!controller.serverActive())
+            return;
+        controller.stop();
+        waitFor([this] { return !controller.serverActive(); });
+    }
+};
+
+const InfoBar* shownInfoBar(Widget* root)
+{
+    std::vector<InfoBar*> bars;
+    collect(root, bars);
+    for (const InfoBar* bar : bars)
+        if (shown(bar, root))
+            return bar;
+    return nullptr;
+}
+
+} // namespace
+
+// The other checkpoint from a folder of the user's own files, with the
+// model loaded -- RadixArk installed and running, NVIDIA's files downloaded
+// by hand: the step says the model is unloaded first, Next waits, and one
+// click on "Use these files" unloads the model, takes the files, removes
+// RadixArk's and leaves NVIDIA the one installed.
+NIBBLER_TEST_CASE(aSwitchOfCheckpointFromAFolderUnloadsTheModelFirst)
+{
+    TempDir dir("nibbler-setup");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    Paths::makePath(root + "/bin");
+    std::error_code copied;
+    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(root + "/bin/nibbler.exe"),
+                               copied);
+    NIBBLER_VERIFY(!copied);
+    writeText(root + "/package.json", R"({"version": "0.4.3", "commit": "abc1234"})");
+    writeText(root + "/settings.json", "{\"port\": " + std::to_string(freePort()) + "}");
+    writeManifest(root, true);
+    const std::string radixShard = root + "/models/qwen4-nvfp4/model-00001-of-00011.safetensors";
+    const std::string nvidiaShard = root + "/models/qwen4-nvfp4/model-00001-of-00004.safetensors";
+
+    // RadixArk in place, from an earlier installation.
+    const std::string earlier = dir.path() + "/Earlier";
+    writeText(earlier + "/model-00001-of-00011.safetensors", kRadixShard);
+    writeText(earlier + "/model.safetensors", kDrafter);
+    ServerController controller(settings.server());
+    StopAtEnd stopAtEnd { controller };
+    int jobs = 0;
+    ModelInstallResult result;
+    ScopedConnection connection = controller.modelInstallFinished.connect([&](const ModelInstallResult& r) {
+        result = r;
+        ++jobs;
+    });
+    NIBBLER_VERIFY(controller.installModels(earlier, "radixark"));
+    NIBBLER_VERIFY(waitFor([&jobs] { return jobs == 1; }));
+    NIBBLER_VERIFY(controller.installation().ready());
+    NIBBLER_COMPARE(controller.installation().checkpoint, std::string("radixark"));
+
+    // The model loaded.
+    controller.start();
+    NIBBLER_VERIFY(waitFor([&] { return controller.status().state == ServerState::Running; }, 30));
+
+    SetupPage page(&controller, settings.server(), nullptr);
+    page.setGeometry(Rect(0, 0, 900, 680));
+    page.showStep(SetupPage::ModelStep);
+    page.activateLayout();
+    RadioButton* nvidia = radio(&page, "NVIDIA");
+    RadioButton* radix = radio(&page, "RadixArk");
+    NIBBLER_VERIFY(nvidia && radix && radix->isChecked());
+    NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
+    NIBBLER_VERIFY(shownInfoBar(&page) == nullptr);
+    nvidia->setChecked(true);
+    page.activateLayout();
+    // Only the choice taken says what it is for: the download, at first.
+    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "From an earlier installation", true));
+    radio(&page, "Use model files I already have")->setChecked(true);
+    page.activateLayout();
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, "From an earlier installation", true));
+
+    // NVIDIA picked, and the folder with its files: the checkpoint's own,
+    // as Hugging Face has them -- no drafter, which is in place.
+    const std::string mine = dir.path() + "/Mine/nvidia";
+    writeText(mine + "/model-00001-of-00004.safetensors", kNvidiaShard);
+    nvidia->setChecked(true);
+    page.useModelFolder(mine);
+    NIBBLER_VERIFY(waitFor([&] { return !controller.modelSourceScanning(); }));
+    page.activateLayout();
+    // By default the folder is used where it is; this test takes the files
+    // into Nibbler's folder, the box ticked.
+    std::vector<CheckBox*> boxes;
+    collect(static_cast<Widget*>(&page), boxes);
+    CheckBox* copyInto = nullptr;
+    for (CheckBox* box : boxes)
+        if (box->text() == "Copy them into Nibbler's folder")
+            copyInto = box;
+    NIBBLER_VERIFY(copyInto && shown(copyInto, &page) && !copyInto->isChecked());
+    NIBBLER_VERIFY(button(&page, "Use this folder") && shown(button(&page, "Use this folder"), &page));
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, "NVIDIA's files are used from the folder you choose", true));
+    NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
+    copyInto->setChecked(true);
+    page.activateLayout();
+    NIBBLER_VERIFY(shown(labelSaying(&page, "Found the one file still needed (" + DisplayText::bytes(3000)
+                                                + "). It is checked as it is taken."),
+                         &page));
+    // Which stands for what the choice is for, in less room.
+    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "From an earlier installation", true));
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, "NVIDIA's files (" + DisplayText::bytes(3000)
+                                                 + ") are taken from the folder you choose or downloaded, "
+                                                   "and RadixArk's files are removed",
+                                      true));
+    // The model is loaded: said beside the button, and no obstacle -- the
+    // button is there to be clicked. Next is not: RadixArk is still the one
+    // installed.
+    NIBBLER_VERIFY(shown(labelSaying(&page, "The model is loaded: it is unloaded first."), &page));
+    NIBBLER_VERIFY(shownInfoBar(&page) == nullptr);
+    PushButton* use = button(&page, "Use these files");
+    NIBBLER_VERIFY(use && shown(use, &page) && use->isEnabled());
+    NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
+    // The step at its fullest still fits the setup's window (820 high
+    // under a 32 px title bar), which does not scroll.
+    // With room for an info bar of two lines, should the job fail.
+    std::cout << "   Model step, a switch from a folder with the model loaded: " << page.heightForWidth(900)
+              << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
+
+    // One click: the model is unloaded, then the job runs.
+    use->clicked.emit();
+    NIBBLER_VERIFY(controller.status().state == ServerState::Stopping);
+    NIBBLER_VERIFY(!controller.installing());
+    NIBBLER_VERIFY(shown(labelSaying(&page, "Unloading the model"), &page));
+    NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
+    NIBBLER_VERIFY(waitFor([&jobs] { return jobs == 2; }));
+    NIBBLER_VERIFY(result.ok);
+    NIBBLER_COMPARE(result.copied + result.linked, 1);
+    NIBBLER_COMPARE(result.kept, 1);
+    NIBBLER_COMPARE(result.downloaded, 0);
+    NIBBLER_VERIFY(controller.status().state == ServerState::Stopped);
+
+    // NVIDIA is the one installed; RadixArk's shard is gone.
+    page.activateLayout();
+    NIBBLER_VERIFY(controller.installation().modelsComplete());
+    NIBBLER_COMPARE(controller.installation().checkpoint, std::string("nvidia"));
+    NIBBLER_VERIFY(Paths::isFile(nvidiaShard));
+    NIBBLER_VERIFY(!Paths::isFile(radixShard));
+    NIBBLER_VERIFY(nvidia->isChecked());
+    NIBBLER_VERIFY(shown(labelSaying(&page, "Installed \xc2\xb7 " + DisplayText::bytes(3000)), &page));
+    NIBBLER_VERIFY(shown(labelSaying(&page, "The model is in place"), &page));
+    NIBBLER_VERIFY(shownInfoBar(&page) == nullptr);
+    NIBBLER_VERIFY(!shown(labelSaying(&page, "The model is loaded: it is unloaded first."), &page));
+    NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
+
+    // Opened again, the setup says the same.
+    page.restart();
+    page.showStep(SetupPage::ModelStep);
+    page.activateLayout();
+    NIBBLER_VERIFY(radio(&page, "NVIDIA")->isChecked());
+    NIBBLER_VERIFY(shown(labelSaying(&page, "Installed \xc2\xb7 " + DisplayText::bytes(3000)), &page));
+}
+
+// ---------------------------------------------------------------------
+// The setup's last step and the memory the model takes
+// ---------------------------------------------------------------------
+
+// The last step says whether the model fits this PC's memory, from the
+// server's dry run (the stand-in server's): a plan that fits; one that
+// says no, with the server's words, which unticks "Load the model now"
+// and keeps the step within the setup's window.
+NIBBLER_TEST_CASE(theSetupsLastStepSaysWhetherTheModelFits)
+{
+    TempDir dir("nibbler-setup");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    Paths::makePath(root + "/bin");
+    std::error_code copied;
+    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(root + "/bin/nibbler.exe"),
+                               copied);
+    NIBBLER_VERIFY(!copied);
+    writeText(root + "/package.json", R"({"version": "0.4.3", "commit": "abc1234"})");
+    writeManifest(root, false);
+    const std::string source = dir.path() + "/Earlier";
+    writeText(source + "/model-00001-of-00011.safetensors", kRadixShard);
+    writeText(source + "/model.safetensors", kDrafter);
+
+    ServerController controller(settings.server());
+    bool finished = false;
+    ScopedConnection connection =
+        controller.modelInstallFinished.connect([&](const ModelInstallResult&) { finished = true; });
+    NIBBLER_VERIFY(controller.installModels(source));
+    NIBBLER_VERIFY(waitFor([&finished] { return finished; }));
+    NIBBLER_VERIFY(controller.installation().ready());
+    NIBBLER_VERIFY(waitFor([&] { return controller.serverOptions().known; }));
+
+    SetupPage page(&controller, settings.server(), nullptr);
+    page.setGeometry(Rect(0, 0, 900, 680));
+    page.showStep(SetupPage::DoneStep);
+    const auto answered = [&] { return !controller.memoryCheckRunning() && controller.memoryPlan().has_value(); };
+    NIBBLER_VERIFY(waitFor(answered));
+    page.activateLayout();
+    NIBBLER_VERIFY(shown(labelSaying(&page, "The model fits this PC's memory"), &page));
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, "It takes 30.0 GB of the GPU's 64.0 GB share", true));
+    std::vector<CheckBox*> boxes;
+    collect(static_cast<Widget*>(&page), boxes);
+    CheckBox* loadNow = nullptr;
+    for (CheckBox* box : boxes)
+        if (box->text() == "Load the model now")
+            loadNow = box;
+    NIBBLER_VERIFY(loadNow && loadNow->isChecked());
+
+    // The server's refusal for a 128 GB laptop with a 96 GB share.
+    SetEnvironmentVariableW(
+        L"FAKE_NIBBLER_PLAN",
+        L"{\"format\":1,\"ok\":false,\"error\":\"not enough memory that the GPU can map for the model: it keeps "
+        L"22.9 GiB in pinned Windows memory (20.3 GiB of tables, 2.4 GiB of conversation snapshots, 0.2 GiB of "
+        L"buffers), but the GPU can map only 15.2 GiB of the 30.5 GiB that Windows has (shared GPU memory), 15.2 "
+        L"GiB of it free. Give the GPU a smaller memory share so Windows keeps more of the RAM: NVIDIA app > "
+        L"System > Advanced > GPU memory, at most 80 GB (about 62 % of the 128 GB of memory, where the slider "
+        L"shows a percentage; Windows then has about 48 GB), then restart the computer. The slider's value and "
+        L"the share Windows applies can differ: after the restart, Task Manager > Performance > GPU should show "
+        L"at most 80 GB of dedicated GPU memory\"}");
+    PushButton* again = button(&page, "Check again");
+    NIBBLER_VERIFY(again && shown(again, &page));
+    again->clicked.emit();
+    NIBBLER_VERIFY(waitFor([&] { return answered() && !controller.memoryPlan()->ok; }));
+    SetEnvironmentVariableW(L"FAKE_NIBBLER_PLAN", nullptr);
+    page.activateLayout();
+    NIBBLER_VERIFY(shown(labelSaying(&page, "The model won't load with this PC's memory as it is"), &page));
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, "Not enough memory that the GPU can map", true));
+    NIBBLER_VERIFY(!loadNow->isChecked());
+    // The setup's window (820 high under a 32 px title bar) holds it.
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
+}
+
+// The PC step with every check and the memory for Windows warning, as on
+// the 128 GB laptop with a 96 GB share: the warning's fix in full, no info
+// bar (the row says it), Next enabled, and the step within the setup's
+// window; and with a check failed besides, that check's fix first.
+NIBBLER_TEST_CASE(aWarningInThePcCheckLetsTheSetupGoOn)
+{
+    TempDir dir("nibbler-setup");
+    SettingsManager settings(dir.path() + "/settings.db");
+    settings.server()->setInstallFolder(dir.path() + "/Nibbler");
+    ServerController controller(settings.server());
+    SetupPage page(&controller, settings.server(), nullptr);
+    page.setGeometry(Rect(0, 0, 900, 680));
+    page.showStep(SetupPage::PcStep);
+    // What the check found, made up: the first check the page started is
+    // left to run, and its answer would come later.
+    const auto made = [](const char* id, const char* name, PcCheckItem::Status status, const std::string& value,
+                         const std::string& fix = {}) {
+        PcCheckItem item;
+        item.id = id;
+        item.name = name;
+        item.status = status;
+        item.value = value;
+        item.fix = fix;
+        return item;
+    };
+    using Status = PcCheckItem::Status;
+    const MemoryFacts big { 128.0 * (1 << 30), 95.99 * (1 << 30), 30.5 * (1 << 30), 17.5 * (1 << 30),
+                            15.25 * (1 << 30) };
+    const PcCheckItem windows = ServerMemory::check(big);
+    NIBBLER_COMPARE(static_cast<int>(windows.status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(waitFor([&] { return !controller.pcCheckRunning(); }));
+    controller.setPcCheck({ made("arm64", "Windows on Arm", Status::Ok, "ARM64"),
+                            made("gpu", "NVIDIA GPU", Status::Ok,
+                                 "NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU), compute capability 12.1"),
+                            made("driver", "NVIDIA driver", Status::Ok, "621.47 (needs 616.41 or newer)"),
+                            made("memory", "Memory", Status::Ok, "128.0 GB installed (needs 120 GB)"),
+                            made("gpuShare", "GPU memory share", Status::Ok, "96.0 GB (needs 32 GB; from DXGI)"),
+                            windows,
+                            made("vcRuntime", "Visual C++ runtime (ARM64)", Status::Ok,
+                                 "14.52.37029 (needs 14.44 or newer)"),
+                            made("disk", "Free disk space", Status::Ok, "1124.6 GB free on C:\\ (needs 50.0 GB)") });
+    page.activateLayout();
+    NIBBLER_VERIFY(shown(labelSaying(&page, windows.fix), &page));
+    const auto shownBar = [&page]() -> const InfoBar* {
+        std::vector<InfoBar*> bars;
+        collect(static_cast<Widget*>(&page), bars);
+        for (const InfoBar* bar : bars)
+            if (shown(bar, &page))
+                return bar;
+        return nullptr;
+    };
+    NIBBLER_VERIFY(shownBar() == nullptr);
+    PushButton* next = button(&page, "Next");
+    NIBBLER_VERIFY(next && next->isEnabled());
+    // The setup's window (820 high under a 32 px title bar) holds it.
+    std::cout << "   PC step with the warning: " << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32);
+
+    // An old driver besides: its fix and the info bar, the warning's mark
+    // without its advice (what blocks comes first), within the window.
+    std::vector<PcCheckItem> items = controller.pcCheck();
+    for (PcCheckItem& item : items)
+        if (item.id == "driver")
+            item = made("driver", "NVIDIA driver", Status::Failed, "610.10 (needs 616.41 or newer)",
+                        "Update the NVIDIA driver to 616.41 or newer: NVIDIA app > Drivers, or "
+                        "https://www.nvidia.com/drivers");
+    controller.setPcCheck(items);
+    page.activateLayout();
+    NIBBLER_VERIFY(shownBar() != nullptr);
+    NIBBLER_COMPARE(shownBar()->title(), std::string("This PC can't run the model yet"));
+    NIBBLER_VERIFY(!next->isEnabled());
+    NIBBLER_VERIFY(shown(labelSaying(&page, items[2].fix), &page));
+    NIBBLER_VERIFY(!shown(labelSaying(&page, windows.fix), &page));
+    std::cout << "   and a failure: " << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32);
+}
+
+// ---------------------------------------------------------------------
+// The Server card's Network part (the settings page has none)
+// ---------------------------------------------------------------------
+
+namespace {
+
+// The Network part's header, its text boxes (port, API key, allowed host
+// names, trusted web pages) and its switch (the local network).
+struct NetworkPart {
+    ExpanderHeader* head = nullptr;
+    TextField* port = nullptr;
+    TextField* apiKey = nullptr;
+    TextField* hosts = nullptr;
+    TextField* origins = nullptr;
+    ToggleSwitch* lan = nullptr;
+};
+
+NetworkPart networkPart(Widget* page)
+{
+    NetworkPart part;
+    Label* title = labelSaying(page, "Network");
+    for (Widget* w = title; w && !part.head; w = w->parentWidget())
+        part.head = dynamic_cast<ExpanderHeader*>(w);
+    std::vector<TextField*> boxes;
+    collect(page, boxes);
+    if (boxes.size() == 4) {
+        part.port = boxes[0];
+        part.apiKey = boxes[1];
+        part.hosts = boxes[2];
+        part.origins = boxes[3];
+    }
+    // Between the App card's switch and the Setup card's.
+    std::vector<ToggleSwitch*> toggles;
+    collect(page, toggles);
+    if (toggles.size() == 3)
+        part.lan = toggles[1];
+    return part;
+}
+
+void typeInto(TextField* box, const std::string& text)
+{
+    box->setText(text);
+    box->textEdited.emit(text);
+}
+
+} // namespace
+
+// Port, local network, API key, host names and web pages: under the
+// Server card's closed Network header, as settings.json has them, checked
+// as they are typed and saved with the part's own Save, the rest of the
+// file left as it is.
+NIBBLER_TEST_CASE(theNetworkIsTheServerCardsAndSavedFromThere)
+{
+    Fixture home(nullptr);
+    const std::string root = home.dir.path() + "/Nibbler";
+    writeText(root + "/settings.json",
+              R"({"port": 9000, "listen": "0.0.0.0", "apiKey": "secret", "slots": 4, "mine": "kept"})");
+    home.controller->reinspect();
+    Widget* page = home.page.get();
+    const NetworkPart net = networkPart(page);
+    NIBBLER_VERIFY(net.head && net.port && net.apiKey && net.hosts && net.origins && net.lan);
+    if (!net.head || !net.port || !net.lan)
+        return;
+    // Inside the Server card, after its rows; closed at first.
+    std::vector<Widget*> all;
+    collect(page, all);
+    const auto at = [&all](const Widget* w) { return std::find(all.begin(), all.end(), w) - all.begin(); };
+    NIBBLER_VERIFY(at(net.head) > at(labelSaying(page, "Server")));
+    NIBBLER_VERIFY(at(net.head) < at(labelSaying(page, "Setup")));
+    NIBBLER_VERIFY(!net.head->isOpen());
+    NIBBLER_VERIFY(!shown(net.port, page));
+    net.head->setOpen(true);
+    NIBBLER_VERIFY(shown(net.port, page));
+
+    // As the file has them; the key as a password.
+    NIBBLER_COMPARE(net.port->text(), std::string("9000"));
+    NIBBLER_COMPARE(net.apiKey->text(), std::string("secret"));
+    NIBBLER_VERIFY(net.apiKey->isPassword());
+    NIBBLER_VERIFY(net.lan->isOn());
+    PushButton* save = button(page, "Save");
+    PushButton* discard = button(page, "Discard changes");
+    NIBBLER_VERIFY(save && discard);
+    if (!save || !discard)
+        return;
+    NIBBLER_VERIFY(!save->isEnabled());
+    NIBBLER_VERIFY(!discard->isEnabled());
+
+    // What is wrong is said under the row's name, and not saved.
+    typeInto(net.port, "70000");
+    NIBBLER_VERIFY(labelSaying(page, "Enter a whole number from 1 to 65535.") != nullptr);
+    NIBBLER_VERIFY(net.port->isInvalid());
+    NIBBLER_VERIFY(!save->isEnabled());
+    NIBBLER_VERIFY(discard->isEnabled());
+
+    typeInto(net.port, "8086");
+    NIBBLER_VERIFY(!net.port->isInvalid());
+    NIBBLER_VERIFY(labelSaying(page, "Enter a whole number from 1 to 65535.") == nullptr);
+    typeInto(net.hosts, "nibbler.local, my-pc");
+    NIBBLER_VERIFY(save->isEnabled());
+    save->clicked.emit();
+    const ServerSettings saved = ServerInstallation::readSettings(ServerLayout(root));
+    NIBBLER_COMPARE(saved.port, 8086);
+    NIBBLER_COMPARE(saved.allowedHosts, (std::vector<std::string> { "nibbler.local", "my-pc" }));
+    NIBBLER_COMPARE(saved.listen, std::string("0.0.0.0"));
+    NIBBLER_COMPARE(saved.apiKey, std::string("secret"));
+    // The rest of the file as it was.
+    NIBBLER_COMPARE(saved.slots, 4);
+    std::string file;
+    NIBBLER_VERIFY(Paths::readFile(root + "/settings.json", &file));
+    NIBBLER_VERIFY(file.find("\"mine\": \"kept\"") != std::string::npos);
+    NIBBLER_VERIFY(labelSaying(page, "Saved.") != nullptr);
+    NIBBLER_VERIFY(!save->isEnabled());
+    NIBBLER_VERIFY(!discard->isEnabled());
+
+    // Thrown away: back to the file's.
+    typeInto(net.port, "1234");
+    net.lan->setOn(false);
+    NIBBLER_VERIFY(discard->isEnabled());
+    discard->clicked.emit();
+    NIBBLER_COMPARE(net.port->text(), std::string("8086"));
+    NIBBLER_VERIFY(net.lan->isOn());
+    NIBBLER_VERIFY(!save->isEnabled());
+}
+
+// The local network without a key: said under the key's row, and it can
+// be saved so; a key typed takes the warning away.
+NIBBLER_TEST_CASE(theNetworkWithoutAKeyIsSaidToBeOpen)
+{
+    Fixture home(nullptr);
+    const std::string root = home.dir.path() + "/Nibbler";
+    Widget* page = home.page.get();
+    const NetworkPart net = networkPart(page);
+    NIBBLER_VERIFY(net.lan && net.apiKey);
+    if (!net.lan || !net.apiKey)
+        return;
+    const std::string open = "Without a key, anyone on your network can use the server.";
+    NIBBLER_VERIFY(!net.lan->isOn());
+    NIBBLER_VERIFY(labelSaying(page, open) == nullptr);
+    net.lan->setOn(true);
+    NIBBLER_VERIFY(labelSaying(page, open) != nullptr);
+    PushButton* save = button(page, "Save");
+    NIBBLER_VERIFY(save && save->isEnabled());
+    typeInto(net.apiKey, "secret");
+    NIBBLER_VERIFY(labelSaying(page, open) == nullptr);
+    save->clicked.emit();
+    const ServerSettings saved = ServerInstallation::readSettings(ServerLayout(root));
+    NIBBLER_COMPARE(saved.listen, std::string("0.0.0.0"));
+    NIBBLER_COMPARE(saved.apiKey, std::string("secret"));
 }

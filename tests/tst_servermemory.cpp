@@ -1,0 +1,387 @@
+#define NIBBLER_TEST_SUITE "TestServerMemory"
+#include "NibblerTest.h"
+#include "TempDir.h"
+
+#include "core/utils/Paths.h"
+#include "core/utils/WideString.h"
+#include "server/ConsoleProgram.h"
+#include "server/ServerCommand.h"
+#include "server/ServerMemory.h"
+
+#include <filesystem>
+#include <iostream>
+#include <string>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+using namespace nibbler;
+using nibbler::test::TempDir;
+using Status = PcCheckItem::Status;
+
+// What the server needs of this PC's memory, and whether it has it, on
+// made-up PCs: the laptop with a 64 GB share, and a 128 GB laptop of the
+// same class whose server did not start with a 96 GB share (17.5 of 30.5
+// GB free for Windows) and with an 80 GB share (46.5 GB for Windows) as it
+// chose 64 snapshots; and the server's dry run (--plan), read from its
+// answer and from the stand-in server.
+
+namespace {
+
+constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+
+bool contains(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
+
+void setVariable(const char* name, const char* value)
+{
+    SetEnvironmentVariableW(toWide(name).c_str(), value ? toWide(value).c_str() : nullptr);
+}
+
+// The laptop this is made for, 2026-12-18: 64 GB share, Windows 62.5 GB,
+// 50 free, the GPU maps 46.5 GB of it (three quarters).
+MemoryFacts laptop64()
+{
+    MemoryFacts m;
+    m.installedBytes = 128 * kGiB;
+    m.gpuShareBytes = 64 * kGiB;
+    m.windowsBytes = 62.48 * kGiB;
+    m.windowsFreeBytes = 50 * kGiB;
+    m.sharedGpuBytes = 46.48 * kGiB;
+    return m;
+}
+
+// The reporting laptop with a 96 GB share. The GPU's mappable part was not
+// reported: half of Windows' memory, Windows' default, which also fits
+// what was seen at 80 GB.
+MemoryFacts share96()
+{
+    MemoryFacts m;
+    m.installedBytes = 128 * kGiB;
+    m.gpuShareBytes = 95.99 * kGiB;
+    m.windowsBytes = 30.5 * kGiB;
+    m.windowsFreeBytes = 17.5 * kGiB;
+    m.sharedGpuBytes = 30.5 / 2 * kGiB;
+    return m;
+}
+
+// The same laptop with the share lowered: the slider at 62.5 %, the share
+// Windows applied 79.99 GB.
+MemoryFacts share80()
+{
+    MemoryFacts m;
+    m.installedBytes = 128 * kGiB;
+    m.gpuShareBytes = 79.99 * kGiB;
+    m.windowsBytes = 46.5 * kGiB;
+    m.windowsFreeBytes = 38 * kGiB;
+    m.sharedGpuBytes = 46.5 / 2 * kGiB;
+    return m;
+}
+
+ServerOptions server042()
+{
+    return ServerOptions::parseHelp("  --port N\n  --kv-gib G\n  --ctx N\n  --slots N\n  --no-prompt-k4x2\n");
+}
+
+ServerOptions serverWithPlan()
+{
+    return ServerOptions::parseHelp("  --port N\n  --kv-gib G\n  --ctx N\n  --slots N\n  --plan\n");
+}
+
+// The real server's answer on the laptop (2026-12-18, its defaults).
+const char* kPlanOk =
+    R"({"format":1,"ok":true,"error":"","system":{"gpuShare":68704796672,"gpuShareUsed":1437921280,)"
+    R"("sharedGpuMemory":49905668096,"sharedGpuMemoryUsed":90771456,"ramTotal":67085537280,"ramFree":53556969472,)"
+    R"("ramInstalled":137438953472},"need":{"device":45043726950.4,"deviceWeights":23289275392.0,)"
+    R"("deviceEngine":20036464640.0,"deviceVision":1717986918.4,"pinned":26930774016.0,"pinnedTables":21751857152.0,)"
+    R"("pinnedSnapshots":4994367488.0,"pinnedHostTier":0.0,"pinnedBuffers":184549376.0,"freeShare":65548888473.6,)"
+    R"("pinnedRoom":49814896640.0},"plan":{"kvGib":16.0,"kvAuto":true,"kvTokens":789504,"snapshots":64,)"
+    R"("snapshotsAuto":true,"context":524288,"slots":8,"why":"KV pool 16.00 GiB auto"},)"
+    R"("advice":{"minShareGb":32,"maxShareGb":88,"installedGib":128.0,"text":""}})";
+
+// A refusal, as the server writes it for the 96 GB share.
+const char* kPlanNo =
+    R"({"format":1,"ok":false,"error":"not enough memory that the GPU can map for the model: it keeps 22.9 GiB )"
+    R"(in pinned Windows memory. Give the GPU a smaller memory share: at most 80 GB","system":{"gpuShare":103068)"
+    R"(5196,"sharedGpuMemory":16374562816,"ramTotal":32749125632,"ramFree":18790481920,"ramInstalled":137438953472},)"
+    R"("need":{"device":45043726950.4,"pinned":24159191040},"plan":{"kvGib":16.0,"kvAuto":true,"kvTokens":789504,)"
+    R"("snapshots":8},"advice":{"minShareGb":32,"maxShareGb":80,"installedGib":128.0,"text":"Give the GPU a )"
+    R"(smaller memory share: at most 80 GB"}})";
+
+} // namespace
+
+// What the server keeps: its tables, the snapshots and its buffers in
+// pinned memory; on the GPU its weights, buffers, the least cache and the
+// vision tower.
+NIBBLER_TEST_CASE(theServersNeeds)
+{
+    const ServerNeed defaults = ServerMemory::need();
+    NIBBLER_VERIFY(defaults.pinnedBytes > 22.6 * kGiB && defaults.pinnedBytes < 23.0 * kGiB);
+    NIBBLER_VERIFY(defaults.deviceBytes > 26.5 * kGiB && defaults.deviceBytes < 28.0 * kGiB);
+    NIBBLER_VERIFY(ServerMemory::need({}, 64).pinnedBytes > 24.9 * kGiB);
+    ServerSettings textOnly;
+    textOnly.images = false;
+    NIBBLER_VERIFY(ServerMemory::need(textOnly).deviceBytes < defaults.deviceBytes - 1.5 * kGiB);
+    ServerSettings fixed;
+    fixed.kvGib = 8;
+    NIBBLER_VERIFY(ServerMemory::need(fixed).deviceBytes > defaults.deviceBytes + 6.9 * kGiB);
+}
+
+// The share range: 32 GB the least; the most where Windows keeps what its
+// programs hold, the pinned memory, and the GPU's mappable part fits it.
+NIBBLER_TEST_CASE(theShareRange)
+{
+    const ShareRange laptop = ServerMemory::shareRange(laptop64(), ServerMemory::need());
+    std::cout << "   laptop: " << laptop.minGb << " to " << laptop.maxGb << " GB\n";
+    NIBBLER_COMPARE(laptop.minGb, 32);
+    NIBBLER_VERIFY(laptop.maxGb >= 88 && laptop.maxGb <= 92);
+    NIBBLER_COMPARE(ServerMemory::shareAdvice(laptop64(), laptop), std::string());
+
+    // At 96 GB the GPU's mappable part is what limits: at most 80 GB, the
+    // share that ran.
+    const ShareRange big = ServerMemory::shareRange(share96(), ServerMemory::need());
+    NIBBLER_COMPARE(big.maxGb, 80);
+    const std::string advice = ServerMemory::shareAdvice(share96(), big);
+    std::cout << "   96 GB: " << advice << '\n';
+    NIBBLER_VERIFY(contains(advice, "at most 80 GB"));
+    NIBBLER_VERIFY(contains(advice, "about 62 % of 128 GB"));
+    NIBBLER_VERIFY(contains(advice, "NVIDIA app > System > Advanced > GPU memory"));
+    NIBBLER_VERIFY(contains(advice, "restart the computer"));
+    NIBBLER_VERIFY(contains(advice, "Task Manager > Performance > GPU"));
+
+    // 79.99 GB lies inside it.
+    const ShareRange lowered = ServerMemory::shareRange(share80(), ServerMemory::need());
+    NIBBLER_COMPARE(ServerMemory::shareAdvice(share80(), lowered), std::string());
+
+    // Too small a share: at least 32.
+    MemoryFacts small = laptop64();
+    small.gpuShareBytes = 24 * kGiB;
+    const std::string larger = ServerMemory::shareAdvice(small, ServerMemory::shareRange(small, ServerMemory::need()));
+    NIBBLER_VERIFY(contains(larger, "larger memory share") && contains(larger, "at least 32 GB"));
+
+    // A 64 GB PC has room for neither side.
+    MemoryFacts tiny;
+    tiny.installedBytes = 64 * kGiB;
+    tiny.gpuShareBytes = 32 * kGiB;
+    tiny.windowsBytes = 31 * kGiB;
+    tiny.windowsFreeBytes = 25 * kGiB;
+    tiny.sharedGpuBytes = 15.5 * kGiB;
+    const ShareRange none = ServerMemory::shareRange(tiny, ServerMemory::need());
+    NIBBLER_VERIFY(none.maxGb < none.minGb);
+    NIBBLER_VERIFY(contains(ServerMemory::shareAdvice(tiny, none), "too little memory"));
+}
+
+// The setup's check: a warning with the NVIDIA app's setting where the
+// share is too large, one to close programs where too little is free.
+NIBBLER_TEST_CASE(theCheckOfWindowsMemory)
+{
+    PcCheckItem item = ServerMemory::check(laptop64());
+    NIBBLER_COMPARE(item.id, std::string("windowsMemory"));
+    NIBBLER_COMPARE(item.name, std::string("Memory for Windows"));
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
+    NIBBLER_VERIFY(contains(item.value, "62.5 GB for Windows, 50.0 GB free"));
+    NIBBLER_COMPARE(item.fix, std::string());
+
+    item = ServerMemory::check(share96());
+    std::cout << "   96 GB: " << item.value << " -- " << item.fix << '\n';
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(contains(item.value, "30.5 GB for Windows, 17.5 GB free"));
+    NIBBLER_VERIFY(contains(item.value, "the GPU can map"));
+    NIBBLER_VERIFY(contains(item.fix, "will not load with this share"));
+    NIBBLER_VERIFY(contains(item.fix, "at most 80 GB"));
+
+    item = ServerMemory::check(share80());
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
+
+    MemoryFacts busy = laptop64();
+    busy.windowsFreeBytes = 20 * kGiB;
+    item = ServerMemory::check(busy);
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(contains(item.fix, "Close programs"));
+    NIBBLER_VERIFY(contains(item.fix, "20.0 GB is free now"));
+
+    MemoryFacts unread = laptop64();
+    unread.windowsBytes = 0;
+    NIBBLER_COMPARE(static_cast<int>(ServerMemory::check(unread).status), static_cast<int>(Status::Unknown));
+
+    MemoryFacts tiny;
+    tiny.installedBytes = 64 * kGiB;
+    tiny.gpuShareBytes = 32 * kGiB;
+    tiny.windowsBytes = 31 * kGiB;
+    tiny.windowsFreeBytes = 25 * kGiB;
+    tiny.sharedGpuBytes = 15.5 * kGiB;
+    // The memory installed fails for it; this one only warns.
+    item = ServerMemory::check(tiny);
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(contains(item.fix, "too little memory"));
+}
+
+// A 0.4.2 server with the cache left to it gets a cache of a set size
+// where its 64 snapshots would not fit what the GPU can map: on the
+// reporting laptop at 80 GB, not on this one.
+NIBBLER_TEST_CASE(aCacheOfASetSizeForOlderServers)
+{
+    const ServerSettings automatic;
+    NIBBLER_COMPARE(ServerMemory::legacyCacheGib(share80(), automatic, server042()), 16.0);
+    // Options not read yet: no --plan known, so the same.
+    NIBBLER_COMPARE(ServerMemory::legacyCacheGib(share80(), automatic, ServerOptions()), 16.0);
+    // Room for 64: nothing.
+    NIBBLER_COMPARE(ServerMemory::legacyCacheGib(laptop64(), automatic, server042()), 0.0);
+    // A server that plans itself, a cache set by hand, an unknown mappable
+    // part: nothing.
+    NIBBLER_COMPARE(ServerMemory::legacyCacheGib(share80(), automatic, serverWithPlan()), 0.0);
+    ServerSettings fixed;
+    fixed.kvGib = 12;
+    NIBBLER_COMPARE(ServerMemory::legacyCacheGib(share80(), fixed, server042()), 0.0);
+    MemoryFacts unknown = share80();
+    unknown.sharedGpuBytes = 0;
+    NIBBLER_COMPARE(ServerMemory::legacyCacheGib(unknown, automatic, server042()), 0.0);
+    // A share where its cache does not grow: it keeps 32 by itself.
+    MemoryFacts smallShare = share80();
+    smallShare.gpuShareBytes = 40 * kGiB;
+    NIBBLER_COMPARE(ServerMemory::legacyCacheGib(smallShare, automatic, server042()), 0.0);
+    // Between: less of the share for the cache.
+    MemoryFacts middle = share80();
+    middle.gpuShareBytes = 48 * kGiB;
+    NIBBLER_COMPARE(ServerMemory::legacyCacheGib(middle, automatic, server042()), 10.0);
+}
+
+// The dry run's answer, read.
+NIBBLER_TEST_CASE(thePlanIsRead)
+{
+    std::string error;
+    std::optional<MemoryPlan> plan = ServerMemory::parsePlan(kPlanOk, &error);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_VERIFY(plan->ok);
+    NIBBLER_COMPARE(plan->error, std::string());
+    NIBBLER_COMPARE(plan->kvTokens, int64_t(789504));
+    NIBBLER_COMPARE(plan->snapshots, 64);
+    NIBBLER_VERIFY(plan->kvAuto);
+    NIBBLER_COMPARE(plan->kvGib, 16.0);
+    NIBBLER_COMPARE(plan->deviceBytes, 45043726950.4);
+    NIBBLER_COMPARE(plan->facts.gpuShareBytes, 68704796672.0);
+    NIBBLER_COMPARE(plan->facts.sharedGpuBytes, 49905668096.0);
+    NIBBLER_COMPARE(plan->minShareGb, 32);
+    NIBBLER_COMPARE(plan->maxShareGb, 88);
+
+    plan = ServerMemory::parsePlan(kPlanNo, &error);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_VERIFY(!plan->ok);
+    NIBBLER_VERIFY(plan->error.rfind("Not enough memory that the GPU can map", 0) == 0);
+    NIBBLER_VERIFY(plan->error.back() == '.');
+    NIBBLER_VERIFY(contains(plan->advice, "at most 80 GB"));
+
+    // A line before it is no part of it; no object, or none with "ok", is
+    // no answer.
+    NIBBLER_VERIFY(ServerMemory::parsePlan(std::string("note\n") + kPlanOk).has_value());
+    NIBBLER_VERIFY(!ServerMemory::parsePlan("", &error).has_value());
+    NIBBLER_VERIFY(!error.empty());
+    NIBBLER_VERIFY(!ServerMemory::parsePlan("{\"format\":1}").has_value());
+    NIBBLER_VERIFY(!ServerMemory::parsePlan("{\"ok\":tru").has_value());
+    // A refusal without words still says something.
+    plan = ServerMemory::parsePlan("{\"ok\":false}");
+    NIBBLER_VERIFY(plan && !plan->ok && !plan->error.empty());
+}
+
+// The dry run of the stand-in server: run without a window, its answer
+// read whatever its exit code; a server without --plan is not asked.
+NIBBLER_TEST_CASE(thePlanIsAskedOfTheServer)
+{
+    TempDir dir("nibbler-memory");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(dir.path());
+    std::filesystem::create_directories(Paths::toFsPath(layout.binDir()));
+    std::error_code copied;
+    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(layout.exe()), copied);
+    NIBBLER_VERIFY(!copied);
+
+    std::string why;
+    const ServerOptions options = ServerOptions::probe(layout.exe(), &why);
+    NIBBLER_VERIFY(options.supports("--plan"));
+    ServerSettings settings;
+    settings.slots = 2;
+    std::string error;
+    std::optional<MemoryPlan> plan = ServerMemory::runPlan(layout, settings, options, &error);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_COMPARE(error, std::string());
+    NIBBLER_VERIFY(plan->ok);
+    // The settings went with it: 1 GiB of cache per slot in the stand-in.
+    NIBBLER_COMPARE(plan->kvGib, 2.0);
+
+    setVariable("FAKE_NIBBLER_PLAN", kPlanNo);
+    plan = ServerMemory::runPlan(layout, settings, options, &error);
+    setVariable("FAKE_NIBBLER_PLAN", nullptr);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_VERIFY(!plan->ok);
+    NIBBLER_VERIFY(contains(plan->error, "Not enough memory that the GPU can map"));
+
+    setVariable("FAKE_NIBBLER_PLAN", "the plan went wrong");
+    plan = ServerMemory::runPlan(layout, settings, options, &error);
+    setVariable("FAKE_NIBBLER_PLAN", nullptr);
+    NIBBLER_VERIFY(!plan.has_value());
+    NIBBLER_VERIFY(contains(error, "exit code 1"));
+
+    // 0.4.2 has no dry run: not asked.
+    setVariable("FAKE_NIBBLER_HELP", "0.4.2");
+    const ServerOptions older = ServerOptions::probe(layout.exe(), &why);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(older.known && !older.supports("--plan"));
+    NIBBLER_VERIFY(!ServerMemory::runPlan(layout, settings, older, &error).has_value());
+    NIBBLER_VERIFY(contains(error, "--plan"));
+}
+
+// The dry run plans the start that would follow: with the model folder of
+// the settings, so the files it sizes are the ones that would be loaded.
+NIBBLER_TEST_CASE(thePlanIsAskedWithTheModelFolder)
+{
+    TempDir dir("nibbler-memory");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(dir.path() + "/Nibbler");
+    std::filesystem::create_directories(Paths::toFsPath(layout.binDir()));
+    std::error_code copied;
+    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(layout.exe()), copied);
+    NIBBLER_VERIFY(!copied);
+    const std::string folder = dir.path() + "/my models/checkpoint";
+    std::filesystem::create_directories(Paths::toFsPath(folder));
+
+    std::string why;
+    const ServerOptions options = ServerOptions::probe(layout.exe(), &why);
+    NIBBLER_VERIFY(options.supports("--plan"));
+    NIBBLER_VERIFY(options.supports("--model-dir"));
+    ServerSettings settings;
+    settings.modelDir = Paths::toNative(folder);
+    std::string error;
+    const std::optional<MemoryPlan> plan = ServerMemory::runPlan(layout, settings, options, &error);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_VERIFY(plan->ok);
+
+    // What it was asked with: the start's own arguments and --plan, which
+    // the stand-in repeats on its error output.
+    std::vector<std::string> arguments = ServerCommand::arguments(layout, settings, options);
+    arguments.push_back("--plan");
+    ConsoleProgram::Options run;
+    run.captureErrors = true;
+    const ConsoleProgram::Result result = ConsoleProgram::run(layout.exe(), arguments, run);
+    NIBBLER_VERIFY(result.ok());
+    NIBBLER_VERIFY(contains(result.output, " --model-dir [" + Paths::toNative(folder) + "]"));
+    NIBBLER_VERIFY(contains(result.output, " --plan"));
+}
+
+// This PC, read for real: printed, as it depends on the machine.
+NIBBLER_TEST_CASE(readsThisPc)
+{
+    const MemoryFacts facts = ServerMemory::read();
+    NIBBLER_VERIFY(facts.windowsBytes > 0);
+    NIBBLER_VERIFY(facts.windowsFreeBytes > 0);
+    NIBBLER_VERIFY(facts.installedBytes >= facts.windowsBytes);
+    std::cout << "   this PC: " << facts.installedBytes / kGiB << " GB installed, GPU share "
+              << facts.gpuShareBytes / kGiB << " GB, Windows " << facts.windowsBytes / kGiB << " GB ("
+              << facts.windowsFreeBytes / kGiB << " free), the GPU maps " << facts.sharedGpuBytes / kGiB
+              << " GB\n";
+    const PcCheckItem item = ServerMemory::check(facts);
+    std::cout << "   " << item.name << ": " << item.value << (item.fix.empty() ? "" : " -- " + item.fix) << '\n';
+}

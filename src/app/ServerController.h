@@ -8,6 +8,7 @@
 #include "server/ServerCommand.h"
 #include "server/ServerInstallation.h"
 #include "server/ServerLayout.h"
+#include "server/ServerMemory.h"
 #include "server/ServerMonitor.h"
 #include "server/ServerPackageInstaller.h"
 #include "server/ServerProcess.h"
@@ -55,6 +56,27 @@ public:
         // What is there of the files checkpoint `id` installs: `models`
         // for "" or an id the manifest does not offer.
         const ModelInstaller::Status& modelsFor(const std::string& id) const;
+
+        // The manifest's folder for the checkpoint's files under models
+        // ("qwen4-nvfp4"): the one a model folder stands in for. "" where
+        // the manifest has none.
+        std::string checkpointDir;
+        // The model folder: where the checkpoint's files are when that is
+        // not the installation's own models\<checkpointDir> -- a folder of
+        // the user's, as settings.json's modelDir names it; absolute,
+        // forward slashes. "": the installation's own. `models` and
+        // `checkpointModels` are what is there, wherever that is.
+        std::string modelFolder;
+        // settings.json names a model folder that is not there (a drive
+        // not connected, a folder renamed): the model is not in place.
+        bool modelFolderMissing = false;
+        // The bytes of checkpoint files in the installation's own folder:
+        // the copy a job that takes a model folder into use removes at its
+        // end. 0 for none.
+        int64_t ownCopyBytes = 0;
+        // The model folder as ModelInstaller takes it; unset for the
+        // installation's own.
+        ModelFolder placement() const;
         // The server's own settings: the port it serves, its API key.
         ServerSettings settings;
 
@@ -92,7 +114,23 @@ public:
     bool pcCheckRunning() const { return m_pcCheckRunning; }
     // The last check's items; empty before the first.
     const std::vector<PcCheckItem>& pcCheck() const { return m_pcCheck; }
+    // Takes `items` as the last check's answer, as a check does: for the
+    // tests.
+    void setPcCheck(std::vector<PcCheckItem> items);
     Signal<> pcChecked;
+
+    // ---- the memory the model takes ----
+    // Asks the installed server what a start with the saved settings would
+    // take of this PC's memory as it is now (its dry run, --plan), on a
+    // thread. Nothing -- the last answer dropped -- where the server does
+    // not take --plan (0.4.2 and before) or has not said yet what it
+    // takes, where it runs (its memory is taken then), a job runs, or the
+    // model is not all there.
+    void checkMemory();
+    bool memoryCheckRunning() const { return m_memoryChecking; }
+    // The last answer; nothing before the first, or where none was had.
+    const std::optional<MemoryPlan>& memoryPlan() const { return m_memoryPlan; }
+    Signal<> memoryChecked;
 
     // ---- the server's release ----
     // Asks GitHub for the latest release.
@@ -115,17 +153,59 @@ public:
 
     // ---- the model ----
     // What `folder` holds of the model's files, by name and size: of the
-    // files checkpoint `checkpoint` installs ("": the installation's).
+    // files checkpoint `checkpoint` installs ("": the installation's). The
+    // answer names the model folder in it (SourceScan::modelFolder): the
+    // one folder that holds the checkpoint's own files.
     void scanModelSource(const std::string& folder, const std::string& checkpoint = {});
     bool modelSourceScanning() const { return m_scanRunning; }
     Signal<std::string, ModelInstaller::SourceScan> modelSourceScanned;
     // Puts the model's files in place: from `sourceFolder` where it has
     // them, downloaded where not; those of checkpoint `checkpoint` ("": the
     // installation's), whose job removes the other checkpoint's shards
-    // once all of them are in place. False, doing nothing, without a
-    // manifest, for a checkpoint it does not offer, or while a job or the
-    // server runs.
-    bool installModels(const std::string& sourceFolder, const std::string& checkpoint = {});
+    // once all of them are in place.
+    //
+    // `modelFolder` says where the checkpoint's files are to be: not
+    // given, where they are now (the model folder in use, or the
+    // installation's own); "", the installation's own folder; a path,
+    // that folder -- a model folder, whose files are used where they are
+    // and completed there, and which settings.json names from then on
+    // (modelDir; the server is started with --model-dir). settings.json
+    // is written when the job has put every file in place -- at once
+    // where no model is in place yet, so that a download that is stopped
+    // goes on in the same folder after a restart. Going to a model
+    // folder, the copy in the installation's own folder is removed at the
+    // job's end; leaving one, its files stay where they are and are taken
+    // from there rather than downloaded.
+    //
+    // False, doing nothing, without a manifest, for a checkpoint it does
+    // not offer, for a model folder with a server that takes no
+    // --model-dir, or while a job or the server runs.
+    bool installModels(const std::string& sourceFolder, const std::string& checkpoint = {},
+                       const std::optional<std::string>& modelFolder = std::nullopt);
+    // The installation's own folder for the checkpoint's files
+    // (<root>/models/<checkpointDir>).
+    std::string ownModelFolder() const;
+    // Whether the installed server can be given a model folder: it takes
+    // --model-dir (0.2.1 and later), or has not said yet what it takes.
+    bool modelFolderSupported() const;
+    // The model folder for a folder the user picked for the files of
+    // `checkpoint` ("": the installation's): the folder itself where it
+    // holds one of the checkpoint's files already (or the .part of one of
+    // its shards); else a folder in it named after the checkpoint's
+    // Hugging Face repository, '/' as '-' ("nvidia-Qwen4-35B-A3B-NVFP4";
+    // "<dir>-<id>" where the manifest names no repository) -- so picking
+    // D:/Models downloads to a folder of the checkpoint's own rather than
+    // among whatever else is there. "" -- the installation's own -- for a
+    // folder in the installation's models folder.
+    std::string modelFolderFor(const std::string& picked, const std::string& checkpoint = {}) const;
+    // What is there of the files `checkpoint` installs, with the
+    // checkpoint's own in `modelFolder` ("": the installation's own).
+    ModelInstaller::Status inspectModels(const std::string& checkpoint,
+                                         const std::string& modelFolder) const;
+    // The name of a *.safetensors in `folder` that is not one of
+    // `checkpoint`'s files, which rules the folder out as its model
+    // folder; "" for none.
+    std::string foreignWeights(const std::string& folder, const std::string& checkpoint = {}) const;
     void cancelModelInstall();
     bool modelInstallRunning() const { return m_modelInstaller && m_modelInstaller->isRunning(); }
     Signal<ModelInstallProgress> modelInstallProgress;
@@ -187,6 +267,9 @@ private:
     void onStatusChanged(const ServerStatus& status);
     void configureProcess();
     bool busy() const;
+    // Writes `folder` to settings.json as the model folder ("" takes the
+    // key away). True where the file says so now.
+    bool writeModelFolder(const std::string& folder, std::string* error);
     // Finds out what the installed server takes: from the settings where
     // they know this program, from the program itself otherwise.
     void detectServerOptions();
@@ -196,6 +279,10 @@ private:
 
     std::vector<PcCheckItem> m_pcCheck;
     bool m_pcCheckRunning = false;
+
+    BackgroundTask m_memoryTask;
+    bool m_memoryChecking = false;
+    std::optional<MemoryPlan> m_memoryPlan;
 
     BackgroundTask m_releaseTask;
     bool m_releaseFetching = false;

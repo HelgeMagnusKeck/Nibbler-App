@@ -66,7 +66,7 @@ public:
                            std::shared_ptr<RoutesFeed> feed = nullptr);
     ~ModelViewPage() override;
 
-    static constexpr const char* kTitle = "Model view";
+    static constexpr const char* kTitle = "Live view";
     static constexpr const char* kUnsupportedText =
         "This server version does not report expert routes yet \xE2\x80\x93 update the server";
 

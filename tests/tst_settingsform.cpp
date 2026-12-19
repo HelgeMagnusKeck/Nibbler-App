@@ -85,6 +85,7 @@ ServerSettings everythingSet()
     s.promptChunk = 16384;
     s.kv8 = true;
     s.promptR16 = true;
+    s.promptHc2 = true;
     s.promptGdnc = true;
     // On by default: away from it is off.
     s.promptK4x2 = false;
@@ -117,8 +118,10 @@ NIBBLER_TEST_CASE(theDefaultsAreTheServers)
     NIBBLER_VERIFY(!form.largePromptChunks);
     // The 16-bit conversation cache.
     NIBBLER_VERIFY(!form.kv8);
-    // 32-bit streams and the token-by-token scan while reading.
+    // 32-bit streams, the hyper-connections' own kernels and the
+    // token-by-token scan while reading.
     NIBBLER_VERIFY(!form.promptR16);
+    NIBBLER_VERIFY(!form.promptHc2);
     NIBBLER_VERIFY(!form.promptGdnc);
     // The experts' inputs as two 4-bit terms (on, as servers from 0.4.2
     // run them), the attention in two passes.
@@ -475,6 +478,7 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_VERIFY(form.largePromptChunks);
     NIBBLER_VERIFY(form.kv8);
     NIBBLER_VERIFY(form.promptR16);
+    NIBBLER_VERIFY(form.promptHc2);
     NIBBLER_VERIFY(form.promptGdnc);
     NIBBLER_VERIFY(!form.promptK4x2);
     NIBBLER_VERIFY(form.promptA16);
@@ -621,9 +625,13 @@ NIBBLER_TEST_CASE(theEightBitCacheIsASwitch)
     NIBBLER_VERIFY(!form.toSettings(on).kv8);
 }
 
-// The 16-bit streams, the chunked scan, the 16-bit attention, the wide
-// copy rounds, the snapshots along long reads and the index copy: switches
-// as the 8-bit cache is (the two-term 4-bit experts, on by default, below).
+// The 16-bit streams, the faster hyper-connections, the chunked scan, the
+// 16-bit attention, the wide copy rounds, the snapshots along long reads
+// and the index copy: switches as the 8-bit cache is (the two-term 4-bit
+// experts, on by default, below). The faster hyper-connections are a
+// switch of their own in the form, kept whatever the 16-bit streams say:
+// the page turns their row off without the streams, and the start leaves
+// the option out.
 NIBBLER_TEST_CASE(theReadingSwitchesAreSwitches)
 {
     struct Row {
@@ -633,6 +641,7 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreSwitches)
     };
     const Row rows[] = {
         { SettingsField::PromptR16, &SettingsForm::promptR16, &ServerSettings::promptR16 },
+        { SettingsField::PromptHc2, &SettingsForm::promptHc2, &ServerSettings::promptHc2 },
         { SettingsField::PromptGdnc, &SettingsForm::promptGdnc, &ServerSettings::promptGdnc },
         { SettingsField::PromptA16, &SettingsForm::promptA16, &ServerSettings::promptA16 },
         { SettingsField::CopyWide, &SettingsForm::copyWide, &ServerSettings::copyWide },
@@ -717,6 +726,7 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         { SettingsField::PromptChunk, "--prompt-chunk" },
         { SettingsField::Kv8, "--kv8" },
         { SettingsField::PromptR16, "--prompt-r16" },
+        { SettingsField::PromptHc2, "--prompt-hc2" },
         { SettingsField::PromptGdnc, "--prompt-gdnc" },
         { SettingsField::PromptK4x2, "--prompt-k4x2" },
         { SettingsField::PromptA16, "--prompt-a16" },
@@ -745,4 +755,47 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         NIBBLER_COMPARE(std::string(SettingsForm::optionOf(rows[i].field)),
                         std::string(rows[i].option));
     }
+}
+
+// The Performance card's presets: each sets the card's switches, and the
+// form says which one its switches match, Custom for any other mix.
+NIBBLER_TEST_CASE(thePresetsSetThePerformanceSwitches)
+{
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_COMPARE(static_cast<int>(form.performancePreset()), static_cast<int>(PerformancePreset::Default));
+    // Every preset but Custom is what it sets, and its name.
+    for (const PerformancePreset preset : SettingsForm::performancePresets()) {
+        NIBBLER_DATA_ROW(SettingsForm::presetName(preset));
+        if (preset == PerformancePreset::Custom)
+            continue;
+        SettingsForm f = SettingsForm::defaults();
+        f.applyPerformancePreset(preset);
+        NIBBLER_COMPARE(static_cast<int>(f.performancePreset()), static_cast<int>(preset));
+    }
+    // Faster writing: the 16-bit attention index alone; Faster editing:
+    // wide copy rounds besides.
+    form.applyPerformancePreset(PerformancePreset::Writing);
+    NIBBLER_VERIFY(form.qsaKey16);
+    NIBBLER_VERIFY(!form.copyWide);
+    form.applyPerformancePreset(PerformancePreset::Editing);
+    NIBBLER_VERIFY(form.qsaKey16);
+    NIBBLER_VERIFY(form.copyWide);
+    // Everything on, the 8-bit path for short prompts with it; back to the
+    // defaults, the 8-bit prompt path's key left out (the server's own on).
+    form.applyPerformancePreset(PerformancePreset::Everything);
+    NIBBLER_VERIFY(form.shortPromptsK8 && form.largePromptChunks && form.snapStride);
+    form.applyPerformancePreset(PerformancePreset::Default);
+    NIBBLER_VERIFY(form.isDefault(SettingsField::PromptK8));
+    NIBBLER_COMPARE(form.promptK8, std::string());
+    NIBBLER_VERIFY(!form.copyWide && !form.qsaKey16 && !form.shortPromptsK8);
+    // One switch off a preset: Custom, which changes nothing when applied.
+    form.applyPerformancePreset(PerformancePreset::Editing);
+    form.kv8 = true;
+    NIBBLER_COMPARE(static_cast<int>(form.performancePreset()), static_cast<int>(PerformancePreset::Custom));
+    form.applyPerformancePreset(PerformancePreset::Custom);
+    NIBBLER_VERIFY(form.kv8 && form.copyWide && form.qsaKey16);
+    // The RAM cache is no switch: any amount keeps the preset.
+    form.kv8 = false;
+    form.hostCacheGib = "8";
+    NIBBLER_COMPARE(static_cast<int>(form.performancePreset()), static_cast<int>(PerformancePreset::Editing));
 }

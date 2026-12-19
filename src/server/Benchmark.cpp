@@ -122,6 +122,12 @@ std::string describe(const std::string& name)
           "xUnit tests for the sample's order and discount classes." },
         { "JS write tests",
           "node:test tests for the sample inventory, with a fake clock." },
+        { "Short story", "About 800 words: a lighthouse keeper finds a message in a bottle addressed to them." },
+        { "Essay", "About 800 words on why cities should plant more trees." },
+        { "Explain", "How a refrigerator keeps food cold, for a 14-year-old, in about 600 words." },
+        { "Letter", "A polite but firm letter asking a landlord to repair the heating within a week." },
+        { "Rewrite prose", "A paragraph of a story rewritten in the present tense: output follows the input." },
+        { "Translate", "The same paragraph translated into German." },
         { "C++ think, then code",
           "Thinks first, then writes a lock-free ring buffer in C++20 and explains its memory ordering." },
         { "C# think, then code",
@@ -244,6 +250,32 @@ std::vector<BenchmarkTest> makeTests()
                      "tryPush/tryPop and correct memory ordering (Atomics). Explain the memory "
                      "ordering briefly, then give the code.",
                      true));
+    // The prose tests: the tasks, texts and limits of tools/prosebench.py in
+    // the Nibbler server's repository, which the 2026-12-17 comparison with
+    // other engines used. Their expected lengths (for the progress bar
+    // only) are about what an answer of the asked words takes.
+    const std::string source = withoutCr(BenchmarkSamples::proseSource());
+    const auto prose = [&](const char* name, int maxTokens, int expected, std::string prompt) {
+        BenchmarkTest x = test(G::Prose, name, maxTokens, std::move(prompt));
+        x.expectedTokens = expected;
+        t.push_back(std::move(x));
+    };
+    prose("Short story", 1200, 1050,
+          "Write a short story of about 800 words about a lighthouse keeper who finds a message "
+          "in a bottle that is addressed to them. Literary style, no title.");
+    prose("Essay", 1200, 1050,
+          "Write an essay of about 800 words on why cities should plant more trees. Use clear "
+          "paragraphs and a short conclusion.");
+    prose("Explain", 1000, 800,
+          "Explain to a curious 14-year-old how a refrigerator keeps food cold. About 600 words, "
+          "friendly tone, no bullet lists.");
+    prose("Letter", 800, 550,
+          "Write a polite but firm letter to a landlord asking for a broken heating system to be "
+          "repaired within a week. About 400 words.");
+    prose("Rewrite prose", 1200, 380,
+          "Rewrite the following text in the present tense, keep everything else the same:\n\n" + source);
+    prose("Translate", 1200, 480,
+          "Translate the following text into German:\n\n" + source);
     // A read for each context length the settings page offers, its prompt
     // 97 % of the step in thousands so that it fits a context of the step
     // and one of as many thousands ("128K": 124,160 tokens, under 128,000
@@ -393,7 +425,8 @@ double benchmarkMetric(const BenchmarkTest& test, const BenchmarkResult& result)
     switch (test.group) {
     case BenchmarkGroup::Reading: return result.readPerSecond;
     case BenchmarkGroup::AtOnce: return result.together;
-    case BenchmarkGroup::Writing: return result.writePerSecond;
+    case BenchmarkGroup::Writing:
+    case BenchmarkGroup::Prose: return result.writePerSecond;
     }
     return -1.0;
 }

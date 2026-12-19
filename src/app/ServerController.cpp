@@ -5,11 +5,13 @@
 #include "core/logging/LogManager.h"
 #include "core/settings/ServerAppSettings.h"
 #include "core/utils/Paths.h"
+#include "core/utils/StringUtils.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <system_error>
 
 namespace nibbler {
 
@@ -17,6 +19,58 @@ namespace {
 
 // How often the running server is asked for its numbers.
 constexpr int kPollIntervalMs = 1000;
+
+// The folder the server reads the checkpoint from under --models, which
+// --model-dir stands in for: what a manifest without a choice of
+// checkpoint (packages before 0.4.3) leaves unsaid.
+const char* const kServerCheckpointDir = "qwen4-nvfp4";
+
+bool isFolder(const std::string& path)
+{
+    std::error_code error;
+    return !path.empty() && std::filesystem::is_directory(Paths::toFsPath(path), error);
+}
+
+// The manifest's folder for the checkpoint's files: the one its choice
+// is about, else the server's own where the manifest has files there.
+std::string checkpointDirOf(const ModelManifest& manifest)
+{
+    if (manifest.checkpoints)
+        return manifest.checkpoints->dir;
+    for (const ModelFile& file : manifest.files)
+        if (toLower(file.dir) == kServerCheckpointDir)
+            return file.dir;
+    return {};
+}
+
+// The names of every file a checkpoint of `manifest` may have left in
+// the checkpoint folder: those of each choice, and of "files".
+std::vector<std::string> checkpointFileNames(const ModelManifest& manifest, const std::string& dir)
+{
+    std::vector<std::string> names;
+    for (const ModelFile& file : manifest.files)
+        if (toLower(file.dir) == toLower(dir))
+            names.push_back(file.name);
+    if (manifest.checkpoints)
+        for (const ModelCheckpoint& choice : manifest.checkpoints->choices)
+            for (const ModelFile& file : choice.files)
+                names.push_back(file.name);
+    return names;
+}
+
+// A name for a folder from a Hugging Face repository's: "org/name" as
+// "org-name", whatever a file name cannot hold as '-'.
+std::string folderNameFor(const std::string& repo)
+{
+    std::string name;
+    for (const char c : repo) {
+        const bool plain = std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '-';
+        name += plain ? c : '-';
+    }
+    while (!name.empty() && (name.back() == '.' || name.back() == '-'))
+        name.pop_back();
+    return name;
+}
 
 // What a server's options are kept for: its version, and its program's
 // size and time, so that a new build -- of the same version, even -- is
@@ -48,6 +102,16 @@ const ModelInstaller::Status& ServerController::Installation::modelsFor(const st
     return models;
 }
 
+ModelFolder ServerController::Installation::placement() const
+{
+    ModelFolder place;
+    if (!modelFolder.empty() && !checkpointDir.empty()) {
+        place.dir = checkpointDir;
+        place.folder = modelFolder;
+    }
+    return place;
+}
+
 ServerController::ServerController(ServerAppSettings* settings)
     : m_settings(settings)
 {
@@ -63,6 +127,7 @@ ServerController::~ServerController()
     m_releaseTask.stop();
     m_scanTask.stop();
     m_optionsTask.stop();
+    m_memoryTask.stop();
 }
 
 // ---------------------------------------------------------------------
@@ -106,20 +171,39 @@ void ServerController::reinspect()
     const ServerLayout where = layout();
     Installation found;
     found.server = ServerInstallation::inspect(where);
+    // First: the settings say where the checkpoint's files are.
+    found.settings = ServerInstallation::readSettings(where);
     if (found.server.hasManifest) {
         std::string error;
         found.manifest = ModelManifest::load(where.manifestFile(), &error);
         found.manifestError = error;
         if (found.manifest) {
             const ModelManifest& manifest = *found.manifest;
-            found.checkpoint = ModelInstaller::preferredCheckpoint(where, manifest);
-            found.models = ModelInstaller::inspect(where, manifest.withCheckpoint(found.checkpoint));
+            found.checkpointDir = checkpointDirOf(manifest);
+            // The model folder, where settings.json names one that is not
+            // the installation's own: the files are looked for there, as
+            // the server is started to read them there. One that is gone
+            // holds nothing, so the model is not in place.
+            if (!found.checkpointDir.empty() && !found.settings.modelDir.empty()) {
+                const std::string folder = ModelFolder::normalized(found.settings.modelDir);
+                if (!ModelFolder::same(folder, where.modelsDir() + "/" + found.checkpointDir)) {
+                    found.modelFolder = folder;
+                    found.modelFolderMissing = !isFolder(folder);
+                }
+            }
+            const ModelFolder place = found.placement();
+            if (!found.checkpointDir.empty())
+                found.ownCopyBytes = ModelInstaller::ownCopyBytes(
+                    where, found.checkpointDir, checkpointFileNames(manifest, found.checkpointDir));
+            found.checkpoint = ModelInstaller::preferredCheckpoint(where, manifest, found.modelFolder);
+            found.models =
+                ModelInstaller::inspect(where, manifest.withCheckpoint(found.checkpoint), place);
             if (manifest.checkpoints) {
                 for (const ModelCheckpoint& choice : manifest.checkpoints->choices)
                     found.checkpointModels.push_back(
                         choice.id == found.checkpoint
                             ? found.models
-                            : ModelInstaller::inspect(where, manifest.withCheckpoint(choice.id)));
+                            : ModelInstaller::inspect(where, manifest.withCheckpoint(choice.id), place));
                 // Either checkpoint, all there and checked, is a model in
                 // place.
                 for (size_t i = 0; i < found.checkpointModels.size() && !found.models.complete(); ++i) {
@@ -131,7 +215,6 @@ void ServerController::reinspect()
             }
         }
     }
-    found.settings = ServerInstallation::readSettings(where);
     m_installation = std::move(found);
     configureProcess();
     detectServerOptions();
@@ -275,6 +358,57 @@ void ServerController::checkPc()
                       });
 }
 
+void ServerController::setPcCheck(std::vector<PcCheckItem> items)
+{
+    m_pcCheck = std::move(items);
+    m_pcCheckRunning = false;
+    pcChecked.emit();
+}
+
+// ---------------------------------------------------------------------
+// The memory the model takes
+// ---------------------------------------------------------------------
+
+void ServerController::checkMemory()
+{
+    if (m_memoryChecking)
+        return;
+    if (!m_installation.ready() || busy() || serverActive() || !m_serverOptions.supports("--plan")) {
+        if (m_memoryPlan) {
+            m_memoryPlan.reset();
+            memoryChecked.emit();
+        }
+        return;
+    }
+    m_memoryChecking = true;
+    memoryChecked.emit();
+    const ServerLayout where = layout();
+    const ServerSettings settings = m_installation.settings;
+    const ServerOptions options = m_serverOptions;
+    m_memoryTask.start([this, where, settings, options](const std::atomic<bool>& cancelled) {
+        std::string error;
+        std::optional<MemoryPlan> plan = ServerMemory::runPlan(where, settings, options, &error,
+                                                                [&cancelled] { return cancelled.load(); });
+        if (cancelled.load())
+            return;
+        postSelf([this, plan = std::move(plan), error = std::move(error)] {
+            m_memoryChecking = false;
+            m_memoryPlan = plan;
+            if (!plan)
+                logWarning(lcServer) << "the server's memory plan could not be had:" << error;
+            else if (plan->ok)
+                logInfo(lcServer) << format("memory plan: %.1f GiB of the GPU's share, %.1f GiB pinned, a "
+                                            "%.1f GiB cache, %d snapshots",
+                                            plan->deviceBytes / (1024.0 * 1024 * 1024),
+                                            plan->pinnedBytes / (1024.0 * 1024 * 1024), plan->kvGib,
+                                            plan->snapshots);
+            else
+                logWarning(lcServer) << "memory plan: the server would not start:" << plan->error;
+            memoryChecked.emit();
+        });
+    });
+}
+
 // ---------------------------------------------------------------------
 // The release
 // ---------------------------------------------------------------------
@@ -355,9 +489,10 @@ void ServerController::scanModelSource(const std::string& folder, const std::str
     const ModelManifest manifest = m_installation.manifest->withCheckpoint(
         checkpoint.empty() ? m_installation.checkpoint : checkpoint);
     const ServerLayout where = layout();
-    m_scanTask.start([this, folder, manifest, where](const std::atomic<bool>& cancelled) {
+    const std::string dir = m_installation.checkpointDir;
+    m_scanTask.start([this, folder, manifest, where, dir](const std::atomic<bool>& cancelled) {
         ModelInstaller::SourceScan scan = ModelInstaller::scanSource(
-            folder, manifest, where, [&cancelled] { return cancelled.load(); });
+            folder, manifest, where, [&cancelled] { return cancelled.load(); }, dir);
         if (cancelled.load())
             return;
         postSelf([this, folder, scan = std::move(scan)] {
@@ -367,33 +502,183 @@ void ServerController::scanModelSource(const std::string& folder, const std::str
     });
 }
 
-bool ServerController::installModels(const std::string& sourceFolder, const std::string& checkpoint)
+std::string ServerController::ownModelFolder() const
+{
+    return m_installation.checkpointDir.empty()
+               ? layout().modelsDir()
+               : layout().modelsDir() + "/" + m_installation.checkpointDir;
+}
+
+bool ServerController::modelFolderSupported() const
+{
+    return !m_serverOptions.known || m_serverOptions.supports("--model-dir");
+}
+
+std::string ServerController::modelFolderFor(const std::string& picked,
+                                             const std::string& checkpoint) const
+{
+    if (picked.empty() || !m_installation.manifest || m_installation.checkpointDir.empty())
+        return {};
+    const ModelManifest& manifest = *m_installation.manifest;
+    const std::string folder = ModelFolder::normalized(picked);
+    // The installation's models folder, or anything in it, is Nibbler's own.
+    const std::string models = toLower(ModelFolder::normalized(layout().modelsDir()));
+    const std::string lower = toLower(folder);
+    if (lower == models || startsWith(lower, models + "/"))
+        return {};
+
+    const std::string chosen = checkpoint.empty() ? m_installation.checkpoint : checkpoint;
+    // The checkpoint's own folder already: one of its files is there with
+    // its size, or a download of one of its shards was begun there. A
+    // file that only shares a name (a config.json of something else) does
+    // not make the folder the checkpoint's.
+    for (const ModelFile& file : manifest.filesFor(chosen)) {
+        if (toLower(file.dir) != toLower(m_installation.checkpointDir))
+            continue;
+        const std::string path = folder + "/" + file.name;
+        std::error_code error;
+        const auto size = std::filesystem::file_size(Paths::toFsPath(path), error);
+        if (!error && static_cast<int64_t>(size) == file.size)
+            return folder;
+        if (toLower(file.name).ends_with(".safetensors") && Paths::isFile(path + ".part"))
+            return folder;
+    }
+    const ModelCheckpoint* choice =
+        manifest.checkpoints ? manifest.checkpoints->find(chosen) : nullptr;
+    std::string name = choice ? folderNameFor(choice->repo) : std::string();
+    if (name.empty())
+        name = m_installation.checkpointDir + (chosen.empty() ? std::string() : "-" + chosen);
+    // A folder that has the name already is the one meant.
+    if (toLower(Paths::fileName(folder)) == toLower(name))
+        return folder;
+    return folder.back() == '/' ? folder + name : folder + "/" + name;
+}
+
+ModelInstaller::Status ServerController::inspectModels(const std::string& checkpoint,
+                                                       const std::string& modelFolder) const
+{
+    if (!m_installation.manifest)
+        return {};
+    const std::string chosen = checkpoint.empty() ? m_installation.checkpoint : checkpoint;
+    ModelFolder place;
+    if (!modelFolder.empty() && !m_installation.checkpointDir.empty()) {
+        place.dir = m_installation.checkpointDir;
+        place.folder = modelFolder;
+    }
+    return ModelInstaller::inspect(layout(), m_installation.manifest->withCheckpoint(chosen), place);
+}
+
+std::string ServerController::foreignWeights(const std::string& folder,
+                                             const std::string& checkpoint) const
+{
+    if (folder.empty() || !m_installation.manifest || m_installation.checkpointDir.empty())
+        return {};
+    const std::string chosen = checkpoint.empty() ? m_installation.checkpoint : checkpoint;
+    return ModelInstaller::foreignWeights(folder, m_installation.manifest->withCheckpoint(chosen),
+                                          m_installation.checkpointDir);
+}
+
+bool ServerController::writeModelFolder(const std::string& folder, std::string* error)
+{
+    const ServerLayout where = layout();
+    ServerSettings settings = ServerInstallation::readSettings(where);
+    // As the file's other paths are written: native.
+    const std::string native = folder.empty() ? std::string() : Paths::toNative(folder);
+    if (settings.modelDir == native)
+        return true;
+    settings.modelDir = native;
+    if (!ServerInstallation::writeSettings(where, settings, error))
+        return false;
+    logInfo(lcServer) << "the model folder is now"
+                      << (folder.empty() ? std::string("the installation's own") : loggablePath(folder));
+    return true;
+}
+
+bool ServerController::installModels(const std::string& sourceFolder, const std::string& checkpoint,
+                                     const std::optional<std::string>& modelFolder)
 {
     if (!m_installation.manifest || busy() || serverActive())
         return false;
-    const ModelManifest& manifest = *m_installation.manifest;
     const std::string chosen = checkpoint.empty() ? m_installation.checkpoint : checkpoint;
-    if (manifest.checkpoints ? !manifest.checkpoints->find(chosen) : !chosen.empty())
+    {
+        const ModelManifest& manifest = *m_installation.manifest;
+        if (manifest.checkpoints ? !manifest.checkpoints->find(chosen) : !chosen.empty())
+            return false;
+    }
+    const ServerLayout where = layout();
+    const std::string dir = m_installation.checkpointDir;
+
+    // Where the checkpoint's files are to be: "" for the installation's
+    // own folder.
+    std::string target = modelFolder ? ModelFolder::normalized(*modelFolder) : m_installation.modelFolder;
+    if (!target.empty() && (dir.empty() || ModelFolder::same(target, where.modelsDir() + "/" + dir)))
+        target.clear();
+    // A server that cannot be told where the files are would not find them.
+    if (!target.empty() && !modelFolderSupported()) {
+        logWarning(lcServer) << "model files: this server takes no --model-dir; a model folder"
+                             << "cannot be used with it";
         return false;
+    }
+    // The place in use until now, where the job leaves it: what it has is
+    // taken from there, not downloaded again -- and stays there.
+    const std::string before = m_installation.modelFolder;
+    const bool leaving = !before.empty() && !ModelFolder::same(before, target) && isFolder(before);
+
+    // With no model in place there is nothing a new folder could take
+    // away: settings.json names it now, so that a download stopped part
+    // way -- by Cancel, or by the application's end -- is found again and
+    // goes on. With a model in place the file changes only once the new
+    // place holds every file, checked.
+    if (!m_installation.modelsComplete() && !ModelFolder::same(before, target)) {
+        std::string why;
+        if (writeModelFolder(target, &why))
+            reinspect();
+        else
+            logWarning(lcServer) << "settings.json could not be written:" << why;
+        // Looked at again: the manifest is the file's, read anew.
+        if (!m_installation.manifest)
+            return false;
+    }
+
+    const ModelManifest& manifest = *m_installation.manifest;
     if (!chosen.empty())
         logInfo(lcServer) << "model files: the checkpoint" << chosen;
     ModelInstallOptions options;
-    options.layout = layout();
+    options.layout = where;
     options.manifest = manifest.withCheckpoint(chosen);
     options.sourceFolder = sourceFolder;
+    if (options.sourceFolder.empty() && leaving)
+        options.sourceFolder = before;
+    if (!target.empty()) {
+        options.modelFolder.dir = dir;
+        options.modelFolder.folder = target;
+        options.ownCopyNames = checkpointFileNames(manifest, dir);
+    }
     m_modelInstaller = std::make_unique<ModelInstaller>(std::move(options));
     m_modelInstaller->progress.connect(this, [this](const ModelInstallProgress& progress) {
         modelInstallProgress.emit(progress);
     });
-    m_modelInstaller->finished.connect(this, [this](const ModelInstallResult& result) {
-        if (result.ok)
+    m_modelInstaller->finished.connect(this, [this, target](const ModelInstallResult& result) {
+        ModelInstallResult outcome = result;
+        if (outcome.ok) {
             logInfo(lcServer) << "the model's files are in place:" << result.kept << "kept,"
                               << result.linked << "linked," << result.copied << "copied,"
                               << result.downloaded << "downloaded";
-        else if (!result.cancelled)
+            // The files are where they were to be: the server is told.
+            std::string why;
+            if (!writeModelFolder(target, &why)) {
+                outcome.ok = false;
+                outcome.error = "The model's files are in place"
+                              + (target.empty() ? std::string() : " in " + Paths::toNative(target))
+                              + ", but settings.json could not be written to say so: " + why
+                              + ". Try again.";
+                logWarning(lcServer) << "settings.json could not be written:" << why;
+            }
+        } else if (!outcome.cancelled) {
             logWarning(lcServer) << "the model's files could not be put in place:" << result.error;
+        }
         reinspect();
-        modelInstallFinished.emit(result);
+        modelInstallFinished.emit(outcome);
     });
     m_modelInstaller->start();
     return true;
@@ -496,6 +781,7 @@ void ServerController::shutdown()
     m_releaseTask.cancel();
     m_scanTask.cancel();
     m_optionsTask.cancel();
+    m_memoryTask.cancel();
     m_restartPending = false;
     if (m_packageInstaller)
         m_packageInstaller->cancel();

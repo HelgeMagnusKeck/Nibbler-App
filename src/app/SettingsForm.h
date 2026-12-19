@@ -8,6 +8,26 @@
 
 namespace nibbler {
 
+// The Performance card's presets: each sets every switch of the card (the
+// RAM for evicted conversations aside, an amount the user picks). Custom
+// is what any other mix of them is.
+enum class PerformancePreset {
+    // The server's own defaults.
+    Default,
+    // Every option that makes prompts read faster.
+    Reading,
+    // Writing new code faster: the 16-bit attention index, on the
+    // defaults (wide copy rounds do nothing for new code).
+    Writing,
+    // Edits and rewrites faster: wide copy rounds, which check long
+    // verbatim stretches 128 tokens a step, and the 16-bit attention
+    // index, on the defaults.
+    Editing,
+    // Every switch on.
+    Everything,
+    Custom,
+};
+
 // The settings page's fields, one for each row.
 enum class SettingsField {
     Port,
@@ -23,6 +43,7 @@ enum class SettingsField {
     PromptChunk,
     Kv8,
     PromptR16,
+    PromptHc2,
     PromptGdnc,
     PromptK4x2,
     PromptA16,
@@ -76,6 +97,9 @@ struct SettingsForm {
     bool kv8 = false;
     // Long prompts read with the inner streams in 16-bit.
     bool promptR16 = false;
+    // Their hyper-connection reads on the faster kernels (with the 16-bit
+    // streams).
+    bool promptHc2 = false;
     // Prompts read with the linear attention in chunked form.
     bool promptGdnc = false;
     // Long prompts read with the routed experts' inputs as two 4-bit terms.
@@ -141,6 +165,15 @@ struct SettingsForm {
     static const char* optionOf(SettingsField field);
     // Every field, in the page's order.
     static const std::vector<SettingsField>& allFields();
+
+    // ---- the Performance card's presets ----
+    // The preset the switches match; Custom for none.
+    PerformancePreset performancePreset() const;
+    // Sets the switches as `preset` has them; Custom changes nothing.
+    void applyPerformancePreset(PerformancePreset preset);
+    // The presets in the drop-down's order, and their names there.
+    static const std::vector<PerformancePreset>& performancePresets();
+    static const char* presetName(PerformancePreset preset);
 };
 
 } // namespace nibbler

@@ -2,6 +2,7 @@
 
 #include "ConsoleProgram.h"
 #include "ServerInstallation.h"
+#include "ServerMemory.h"
 #include "core/MainThread.h"
 #include "core/Object.h"
 #include "core/logging/LogCategories.h"
@@ -196,7 +197,7 @@ PcCheckItem item(const char* id, const char* name, PcCheckItem::Status status, s
     check.name = name;
     check.status = status;
     check.value = std::move(value);
-    if (status == PcCheckItem::Status::Failed)
+    if (status == PcCheckItem::Status::Failed || status == PcCheckItem::Status::Warning)
         check.fix = std::move(fix);
     return check;
 }
@@ -312,14 +313,15 @@ PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
         }
     }
 
+    // What Windows has, which the server's pinned tables have to fit.
+    const MemoryFacts memory = ServerMemory::read();
+    facts.windowsMemoryBytes = memory.windowsBytes;
+    facts.windowsFreeBytes = memory.windowsFreeBytes;
+    facts.sharedGpuMemoryBytes = memory.sharedGpuBytes;
     // Without the modules' size: what Windows sees, and the share the GPU
     // has of them, which Windows does not.
-    if (facts.installedMemoryBytes <= 0) {
-        MEMORYSTATUSEX status = {};
-        status.dwLength = sizeof(status);
-        if (GlobalMemoryStatusEx(&status))
-            facts.installedMemoryBytes = static_cast<double>(status.ullTotalPhys) + facts.gpuShareBytes;
-    }
+    if (facts.installedMemoryBytes <= 0 && facts.windowsMemoryBytes > 0)
+        facts.installedMemoryBytes = facts.windowsMemoryBytes + facts.gpuShareBytes;
 
     readDisk(target.root, &facts);
     facts.vcRuntimeInstalled = installedVcRuntime();
@@ -333,7 +335,9 @@ PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
                       << "| GPUs:" << (facts.nvidiaSmiFound ? (gpus.empty() ? "none" : gpus) : "no nvidia-smi")
                       << "| memory" << gb(facts.installedMemoryBytes) << "| GPU share"
                       << gb(facts.gpuShareBytes) << "from"
-                      << (facts.gpuShareSource.empty() ? "nowhere" : facts.gpuShareSource) << "|"
+                      << (facts.gpuShareSource.empty() ? "nowhere" : facts.gpuShareSource) << "| Windows"
+                      << gb(facts.windowsMemoryBytes) << "," << gb(facts.windowsFreeBytes) << "free, the GPU maps"
+                      << gb(facts.sharedGpuMemoryBytes) << "of it |"
                       << gb(std::max(0.0, facts.freeDiskBytes)) << "free on" << facts.diskName
                       << "| Visual C++ runtime"
                       << (facts.vcRuntimeInstalled.empty() ? "none" : facts.vcRuntimeInstalled);
@@ -431,6 +435,18 @@ std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& lim
                          format("Give the GPU at least %s GB: NVIDIA app > System > Advanced > "
                                 "GPU memory, then restart Windows if it asks.",
                                 number(limits.minShareGB).c_str())));
+
+    // What the share leaves Windows: the server's pinned tables have to
+    // fit it, and the part of it the GPU can map. Too large a share passes
+    // the check above and warns here. Where the memory or the share failed,
+    // that row says what to do already.
+    const auto failed = [&items](const char* id) {
+        return std::any_of(items.begin(), items.end(), [id](const PcCheckItem& item) {
+            return item.id == id && item.status == Status::Failed;
+        });
+    };
+    if (!failed("memory") && !failed("gpuShare"))
+        items.push_back(ServerMemory::check(ServerMemory::fromPc(facts)));
 
     // The Visual C++ runtime, where this build of the server needs it.
     if (!facts.vcRuntimeNeeded.empty()) {

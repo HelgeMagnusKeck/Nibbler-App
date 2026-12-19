@@ -88,6 +88,7 @@ const char* seriesName(BenchmarkGroup group)
 {
     switch (group) {
     case BenchmarkGroup::Writing: return "Writing, tok/s";
+    case BenchmarkGroup::Prose: return "Writing prose, tok/s";
     case BenchmarkGroup::Reading: return "Prefill, tok/s";
     case BenchmarkGroup::AtOnce: return "All requests together, tok/s";
     }
@@ -98,6 +99,7 @@ const char* groupTitle(BenchmarkGroup group)
 {
     switch (group) {
     case BenchmarkGroup::Writing: return "Writing code";
+    case BenchmarkGroup::Prose: return "Writing prose";
     case BenchmarkGroup::Reading: return "Prefill: reading a long prompt";
     case BenchmarkGroup::AtOnce: return "Several requests at once";
     }
@@ -133,7 +135,8 @@ ConsoleView::Tone toneOf(BenchmarkRun::Output::Kind kind)
 double liveMetric(BenchmarkGroup group, const BenchmarkRun::Live& live)
 {
     switch (group) {
-    case BenchmarkGroup::Writing: return live.writePerSecond > 0 ? live.writePerSecond : -1.0;
+    case BenchmarkGroup::Writing:
+    case BenchmarkGroup::Prose: return live.writePerSecond > 0 ? live.writePerSecond : -1.0;
     case BenchmarkGroup::Reading: return live.readPerSecond > 0 ? live.readPerSecond : -1.0;
     case BenchmarkGroup::AtOnce: return live.together > 0 ? live.together : -1.0;
     }
@@ -203,7 +206,8 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
     m_rows.resize(tests.size());
     // A description under the name, where the name starts: after the mark.
     const int markIndent = controlStyle().checkBoxSize + controlStyle().toggleTextGap;
-    for (const BenchmarkGroup group : { BenchmarkGroup::Writing, BenchmarkGroup::Reading, BenchmarkGroup::AtOnce }) {
+    for (const BenchmarkGroup group : { BenchmarkGroup::Writing, BenchmarkGroup::Prose, BenchmarkGroup::Reading,
+                                     BenchmarkGroup::AtOnce }) {
         CardBuilder card(m_page);
         Group& g = m_groups[static_cast<size_t>(groupIndex(group))];
         // The header: the group's name, its speed now in red while it runs,
@@ -608,6 +612,7 @@ void BenchmarkPage::showResult(int index)
     std::string figure;
     switch (t.group) {
     case BenchmarkGroup::Writing:
+    case BenchmarkGroup::Prose:
         figure = tokS(r.writePerSecond, 1);
         detail = joined({ tokens(r.outputTokens),
                           r.accepted >= 0 ? benchmarkFigure(100.0 * r.accepted, 0) + "% of drafts taken" : "",
@@ -639,6 +644,7 @@ void BenchmarkPage::showLive()
     std::string detail;
     switch (t.group) {
     case BenchmarkGroup::Writing:
+    case BenchmarkGroup::Prose:
         if (l.writePerSecond > 0)
             figure = tokS(l.writePerSecond, 1);
         detail = joined({ l.outputTokens > 0 ? tokens(l.outputTokens) : "", seconds });
@@ -678,9 +684,10 @@ void BenchmarkPage::updateSummary()
     // Each group's average and peak: of its tests done, and of the one
     // under way as it goes, so they move as the speed now does.
     const std::vector<BenchmarkTest>& tests = benchmarkTests();
-    std::array<double, 3> sums {};
-    std::array<int, 3> counts {};
-    std::array<double, 3> peaks { -1.0, -1.0, -1.0 };
+    // Each group's own: the prose average does not join the coding one.
+    std::array<double, 4> sums {};
+    std::array<int, 4> counts {};
+    std::array<double, 4> peaks { -1.0, -1.0, -1.0, -1.0 };
     for (size_t i = 0; i < tests.size(); ++i) {
         if (!m_results[i] || m_results[i]->status != BenchmarkResult::Status::Ok)
             continue;
@@ -703,7 +710,9 @@ void BenchmarkPage::updateSummary()
         }
     }
     for (size_t g = 0; g < m_groups.size(); ++g) {
-        const int decimals = g == static_cast<size_t>(groupIndex(BenchmarkGroup::Writing)) ? 1 : 0;
+        const bool writes = g == static_cast<size_t>(groupIndex(BenchmarkGroup::Writing))
+                            || g == static_cast<size_t>(groupIndex(BenchmarkGroup::Prose));
+        const int decimals = writes ? 1 : 0;
         const double peak = std::max(peaks[g], m_groups[g].highest);
         showHeadFigure(m_groups[g].average, counts[g] ? sums[g] / counts[g] : -1.0, decimals);
         showHeadFigure(m_groups[g].peak, peak > 0 ? peak : -1.0, 0);

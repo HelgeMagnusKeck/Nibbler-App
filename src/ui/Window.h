@@ -90,6 +90,12 @@ public:
     // shown, before any frame is drawn into it: the moment to give it what
     // the system draws for it. Called by the application.
     virtual void platformWindowShown() {}
+    // Whether a popup's platform window takes the focus as it is shown or
+    // clicked; a drop-down's list does not, so the window it belongs to
+    // stays active (ImGui would otherwise focus it on a click, and the
+    // main window's loss of focus put the list away before the click
+    // counted).
+    virtual bool takesFocus() const { return true; }
 
     Signal<bool> activeChanged;
     Signal<> windowMoved;

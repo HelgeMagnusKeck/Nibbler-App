@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nibbler {
@@ -22,10 +23,12 @@ struct ServerStatus {
     // "Loading the model", "Getting ready" (LoadProgress), "Stopping".
     // Empty in the other states.
     std::string phase;
-    // Why it failed, in words, when Failed: what happened, then the last
-    // lines of the server's log. The server writes its own start errors
-    // for people ("update the NVIDIA driver to 616.41 or later"), so those
-    // lines are usually the explanation.
+    // Why it failed, in words, when Failed: the server's own reason where
+    // its log has one (serverStartReason()) as the first line, then what
+    // happened and the last lines of the server's log. The server writes
+    // its start errors for people ("update the NVIDIA driver to 616.41 or
+    // later", "not enough free memory ..."), so that line is usually the
+    // explanation.
     std::string error;
     // The server's process; 0 when none is known.
     int pid = 0;
@@ -39,6 +42,15 @@ struct ServerStatus {
 
     bool operator==(const ServerStatus&) const = default;
 };
+
+// The server's own words for why it did not start, from the end of its
+// log (`logText`): the reason in its last "nibbler: ... did not start:
+// <why>" line, else its last other "nibbler: <why>" line that is no note
+// of its progress ("nibbler: model files: ...", "nibbler: vision: ...",
+// which a log written at the end may put after the error). Begun with a
+// capital and ended with a full stop, to stand as the first line of
+// ServerStatus::error; "" where the log has none.
+std::string serverStartReason(std::string_view logText);
 
 // How far a start has come, as far as it can be seen from outside the
 // server: it prints nothing while it loads and answers /health only once
@@ -107,7 +119,10 @@ private:
 // prompt path), without a window, its output in
 // logs/nibbler-<port>.log as the server's own start script keeps it; it
 // adopts a nibbler.exe it finds already serving the port instead, and
-// refuses a port another program holds. stop() ends whichever nibbler.exe
+// refuses a port another program holds. A server that does not plan its
+// memory itself (no --plan) and would take more snapshots than the GPU
+// can map is given a conversation cache of a set size, which keeps them
+// to 32 (ServerMemory::legacyCacheGib()); the settings stay as they are. stop() ends whichever nibbler.exe
 // serves the port -- and never anything else. Once running, the server is
 // watched: one that ends without being asked to is Failed, with its log's
 // last lines.

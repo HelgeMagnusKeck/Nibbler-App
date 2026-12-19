@@ -76,6 +76,13 @@ struct ServerSettings {
     // models folder's. The server checks its sha256 against the files it
     // knows.
     std::string w4File;
+    // The folder the checkpoint's files are read from where it is not the
+    // models folder's own (models\qwen4-nvfp4, models.json's
+    // checkpoints.dir): a folder of the user's own choosing, as a full
+    // path, native as the file has it (modelDir, --model-dir). Empty: the
+    // models folder's. The drafter and the side file stay in the models
+    // folder either way.
+    std::string modelDir;
 
     // The model's name in the API (alias, --alias); empty: the server's,
     // qwen4-35b-a3b-nibbler.
@@ -125,6 +132,11 @@ struct ServerSettings {
     // streams in 16-bit rather than 32-bit (promptR16, --prompt-r16):
     // faster, the numbers slightly different.
     bool promptR16 = false;
+    // With promptR16: those prompts' hyper-connection reads run the faster
+    // kernels (promptHc2, --prompt-hc2): faster, the numbers slightly
+    // different. Without promptR16 the server does nothing with it, and it
+    // is not passed. Servers after 0.4.2.
+    bool promptHc2 = false;
     // Prompts read with the linear-attention (GDN) scan in chunked form on
     // the tensor cores, 16 tokens at a time (promptGdnc, --prompt-gdnc):
     // faster, the numbers slightly different.

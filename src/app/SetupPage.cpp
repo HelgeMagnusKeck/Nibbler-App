@@ -5,6 +5,7 @@
 #include "ServerController.h"
 #include "core/settings/ServerAppSettings.h"
 #include "core/utils/Paths.h"
+#include "core/utils/StringUtils.h"
 #include "platform/FolderDialog.h"
 #include "platform/ShellOpen.h"
 #include "theme/PlatformStyle.h"
@@ -59,9 +60,33 @@ StatusGlyph::Kind glyphFor(PcCheckItem::Status status)
     case PcCheckItem::Status::Failed:
         return StatusGlyph::Kind::Error;
     case PcCheckItem::Status::Unknown:
+    case PcCheckItem::Status::Warning:
         return StatusGlyph::Kind::Warning;
     }
     return StatusGlyph::Kind::None;
+}
+
+// "12.3 GB", as the PC check writes its figures.
+std::string gb(double bytes)
+{
+    return format("%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+}
+
+// 789504 -> "789,504".
+std::string grouped(int64_t value)
+{
+    std::string digits = std::to_string(std::max<int64_t>(0, value));
+    for (int at = static_cast<int>(digits.size()) - 3; at > 0; at -= 3)
+        digits.insert(static_cast<size_t>(at), ",");
+    return digits;
+}
+
+const PcCheckItem* findItem(const std::vector<PcCheckItem>& items, const char* id)
+{
+    for (const PcCheckItem& item : items)
+        if (item.id == id)
+            return &item;
+    return nullptr;
 }
 
 } // namespace
@@ -121,9 +146,33 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
     });
 
     m_controller->pcChecked.connect(this, [this] { refresh(); });
+    m_controller->memoryChecked.connect(this, [this] { refresh(); });
+    // The server's options arrive a moment after it is installed: only
+    // then does it say whether it has the dry run.
+    m_controller->serverOptionsChanged.connect(this, [this] {
+        if (m_step == DoneStep && !m_controller->memoryPlan())
+            m_controller->checkMemory();
+    });
     m_controller->releaseChanged.connect(this, [this] { refresh(); });
-    m_controller->installationChanged.connect(this, [this] { refresh(); });
-    m_controller->statusChanged.connect(this, [this](const ServerStatus&) { refresh(); });
+    m_controller->installationChanged.connect(this, [this] {
+        m_destination.known = false;
+        refresh();
+    });
+    m_controller->statusChanged.connect(this, [this](const ServerStatus& status) {
+        // The model job that waited for the model to be unloaded.
+        if (m_modelJobAfterUnload && status.state == ServerState::Stopped) {
+            m_modelJobAfterUnload = false;
+            startModelJob();
+            return;
+        }
+        if (m_modelJobAfterUnload && status.state != ServerState::Stopping) {
+            // It could not be stopped, and says why; or it is up again.
+            m_modelJobAfterUnload = false;
+            m_modelError = status.error.empty() ? std::string("The model could not be unloaded.")
+                                                : status.error;
+        }
+        refresh();
+    });
 
     m_controller->serverInstallProgress.connect(this, [this](const PackageProgress& progress) {
         const double fraction = DisplayText::packageFraction(progress);
@@ -146,23 +195,9 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
         this, [this](const std::string& folder, const ModelInstaller::SourceScan& scan) {
             if (folder != m_sourceFolder)
                 return;
-            const int files = scan.files;
-            if (scan.found == 0) {
-                m_scanResult->setText("No model files were found in this folder.");
-                m_scanResult->setTextRole(TextRole::Critical);
-            } else if (scan.found == files) {
-                m_scanResult->setText("Found all " + std::to_string(files) + " files ("
-                                      + DisplayText::bytes(scan.bytes)
-                                      + "). Each is checked as it is taken.");
-                m_scanResult->setTextRole(TextRole::Success);
-            } else {
-                m_scanResult->setText("Found " + std::to_string(scan.found) + " of "
-                                      + std::to_string(files) + " files ("
-                                      + DisplayText::bytes(scan.bytes)
-                                      + "). The others are downloaded.");
-                m_scanResult->setTextRole(TextRole::Secondary);
-            }
-            m_scanResult->show();
+            // Kept: what the line under the folder says of it depends on
+            // whether the files are used where they are or copied.
+            m_scan = scan;
             refresh();
         });
     m_controller->modelInstallProgress.connect(this, [this](const ModelInstallProgress& progress) {
@@ -177,9 +212,15 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
     m_controller->modelInstallFinished.connect(this, [this](const ModelInstallResult& result) {
         m_modelCancelled = result.cancelled;
         m_modelError = result.ok || result.cancelled ? std::string() : result.error;
-        // In place now: the choice follows the installation again.
-        if (result.ok)
+        // In place now: the choice follows the installation again, and
+        // what was picked for the job is done with.
+        if (result.ok) {
             m_checkpointId.clear();
+            m_changing = false;
+            m_downloadPicked.reset();
+            m_sourceFolder.clear();
+            m_scan.reset();
+        }
         refresh();
     });
 
@@ -212,7 +253,9 @@ void SetupPage::buildPcStep(Widget* page)
     page->layout()->addWidget(m_checking);
 
     m_checkCard = new Card(page);
-    m_checkList = PageKit::column(m_checkCard, 14);
+    // Eight rows and an info bar have to fit the setup's window, which
+    // does not scroll.
+    m_checkList = PageKit::column(m_checkCard, 10);
     m_checkCard->contentLayout()->addWidget(m_checkList);
     page->layout()->addWidget(m_checkCard);
 
@@ -317,8 +360,6 @@ void SetupPage::buildModelStep(Widget* page)
     m_checkpointCard = new Card(page);
     m_checkpointList = PageKit::column(m_checkpointCard, 8);
     m_checkpointCard->contentLayout()->addWidget(m_checkpointList);
-    m_switchNote = PageKit::label(m_checkpointCard, "", TextStyle::Caption, TextRole::Primary, true);
-    m_checkpointCard->contentLayout()->addWidget(m_switchNote);
     page->layout()->addWidget(m_checkpointCard);
     m_checkpoint->selectionChanged.connect(this, [this](int index) {
         if (m_syncingCheckpoint || index < 0 || index >= static_cast<int>(m_checkpointRows.size()))
@@ -326,8 +367,7 @@ void SetupPage::buildModelStep(Widget* page)
         m_checkpointId = m_checkpointRows[static_cast<size_t>(index)].id;
         // What the folder holds of this checkpoint's files.
         if (!m_sourceFolder.empty()) {
-            m_scanResult->setText("Looking through the folder");
-            m_scanResult->setTextRole(TextRole::Secondary);
+            m_scan.reset();
             m_controller->scanModelSource(m_sourceFolder, selectedCheckpoint());
         }
         refresh();
@@ -341,43 +381,66 @@ void SetupPage::buildModelStep(Widget* page)
     Widget* doneText = PageKit::column(doneRow, 2);
     doneText->layout()->addWidget(
         PageKit::label(doneText, "The model is in place", TextStyle::BodyStrong));
-    m_modelDoneDetail = PageKit::label(doneText, "", TextStyle::Caption, TextRole::Secondary);
+    // Which checkpoint, and where its files are: a path may take a
+    // second line.
+    m_modelDoneDetail = PageKit::label(doneText, "", TextStyle::Caption, TextRole::Secondary, true);
     doneText->layout()->addWidget(m_modelDoneDetail);
     doneRow->layout()->addWidget(doneText, 1, AlignVCenter);
+    m_modelDoneChange = new PushButton("Change", PushButton::Kind::Standard, doneRow);
+    doneRow->layout()->addWidget(m_modelDoneChange, 0, AlignVCenter);
     m_modelDoneCard->contentLayout()->addWidget(doneRow);
     page->layout()->addWidget(m_modelDoneCard);
 
     // Where the files come from. What each choice says stands under its
     // text, past the circle, as WinUI lines up a radio button's content.
+    // Only the choice taken shows what it says: both, with where the
+    // download goes and whether a folder's files are copied, do not fit
+    // the setup's window beside the checkpoints.
     m_modelChoice = new Card(page);
     m_download = new RadioButton("Download the model", m_modelChoice);
     m_modelChoice->contentLayout()->addWidget(m_download);
-    Widget* downloadBody = PageKit::column(m_modelChoice, 8);
-    downloadBody->layout()->setContentsMargins(indent, 0, 0, 0);
-    m_downloadDetail = PageKit::label(downloadBody, "", TextStyle::Caption, TextRole::Secondary, true);
-    downloadBody->layout()->addWidget(m_downloadDetail);
-    m_modelChoice->contentLayout()->addWidget(downloadBody);
-    m_modelChoice->contentLayout()->addWidget(PageKit::space(m_modelChoice, 0, 4));
+    m_downloadBody = PageKit::column(m_modelChoice, 8);
+    m_downloadBody->layout()->setContentsMargins(indent, 0, 0, 0);
+    m_downloadDetail =
+        PageKit::label(m_downloadBody, "", TextStyle::Caption, TextRole::Secondary, true);
+    m_downloadBody->layout()->addWidget(m_downloadDetail);
+    // Where it goes: Nibbler's own folder, or one the user picks.
+    m_downloadToRow = PageKit::row(m_downloadBody, 8);
+    m_downloadTo = PageKit::label(m_downloadToRow, "", TextStyle::Caption, TextRole::Primary);
+    m_downloadToRow->layout()->addWidget(m_downloadTo, 1, AlignVCenter);
+    m_downloadChange = new PushButton("Change", PushButton::Kind::Standard, m_downloadToRow);
+    m_downloadChange->setIcon(":/nibbler/icons/folder.svg");
+    m_downloadToRow->layout()->addWidget(m_downloadChange, 0, AlignVCenter);
+    m_downloadOwn = new PushButton("Nibbler's folder", PushButton::Kind::Standard, m_downloadToRow);
+    m_downloadToRow->layout()->addWidget(m_downloadOwn, 0, AlignVCenter);
+    m_downloadBody->layout()->addWidget(m_downloadToRow);
+    m_modelChoice->contentLayout()->addWidget(m_downloadBody);
     m_useFolder = new RadioButton("Use model files I already have", m_modelChoice);
     m_modelChoice->contentLayout()->addWidget(m_useFolder);
-    Widget* folderBody = PageKit::column(m_modelChoice, 8);
-    folderBody->layout()->setContentsMargins(indent, 0, 0, 0);
-    folderBody->layout()->addWidget(PageKit::label(
-        folderBody,
-        "From an earlier installation, or files you downloaded yourself. Every file is checked, "
-        "and whatever is missing is downloaded.",
-        TextStyle::Caption, TextRole::Secondary, true));
-    m_modelChoice->contentLayout()->addWidget(folderBody);
-    m_folderRow = PageKit::row(folderBody, 12);
+    m_folderBody = PageKit::column(m_modelChoice, 8);
+    m_folderBody->layout()->setContentsMargins(indent, 0, 0, 0);
+    m_folderHint = PageKit::label(m_folderBody, "", TextStyle::Caption, TextRole::Secondary, true);
+    m_folderBody->layout()->addWidget(m_folderHint);
+    m_modelChoice->contentLayout()->addWidget(m_folderBody);
+    m_folderRow = PageKit::row(m_folderBody, 12);
     m_chooseFolder = new PushButton("Choose folder", PushButton::Kind::Standard, m_folderRow);
     m_chooseFolder->setIcon(":/nibbler/icons/folder.svg");
     m_folderRow->layout()->addWidget(m_chooseFolder, 0, AlignVCenter);
     m_modelFolder = PageKit::label(m_folderRow, "No folder chosen", TextStyle::Caption,
                                    TextRole::Secondary);
     m_folderRow->layout()->addWidget(m_modelFolder, 1, AlignVCenter);
-    folderBody->layout()->addWidget(m_folderRow);
-    m_scanResult = PageKit::label(folderBody, "", TextStyle::Caption, TextRole::Secondary, true);
-    folderBody->layout()->addWidget(m_scanResult);
+    m_folderBody->layout()->addWidget(m_folderRow);
+    // What the folder holds, and beside it -- in the same row, for the
+    // room -- the way to have its files copied instead of used there.
+    m_scanRow = PageKit::row(m_folderBody, 12);
+    m_scanResult = PageKit::label(m_scanRow, "", TextStyle::Caption, TextRole::Secondary, true);
+    m_scanRow->layout()->addWidget(m_scanResult, 1, AlignVCenter);
+    m_copyInto = new CheckBox("Copy them into Nibbler's folder", m_scanRow);
+    m_scanRow->layout()->addWidget(m_copyInto, 0, AlignVCenter);
+    m_folderBody->layout()->addWidget(m_scanRow);
+    // What the job does to the files there now: under both choices.
+    m_switchNote = PageKit::label(m_modelChoice, "", TextStyle::Caption, TextRole::Primary, true);
+    m_modelChoice->contentLayout()->addWidget(m_switchNote);
     page->layout()->addWidget(m_modelChoice);
     m_source->addButton(m_download);
     m_source->addButton(m_useFolder);
@@ -402,17 +465,46 @@ void SetupPage::buildModelStep(Widget* page)
     m_modelAction = new PushButton("Download", PushButton::Kind::Accent, actions);
     m_modelAction->setIcon(":/nibbler/icons/download.svg");
     actions->layout()->addWidget(m_modelAction);
+    m_modelKeep = new PushButton("Keep it as it is", PushButton::Kind::Standard, actions);
+    actions->layout()->addWidget(m_modelKeep);
+    m_modelActionNote = PageKit::label(actions, "The model is loaded: it is unloaded first.",
+                                       TextStyle::Caption, TextRole::Caution);
+    actions->layout()->addWidget(m_modelActionNote, 0, AlignVCenter);
     actions->layout()->addWidget(PageKit::stretch(actions), 1);
     page->layout()->addWidget(actions);
     page->layout()->addWidget(PageKit::stretch(page), 1);
 
     m_source->selectionChanged.connect(this, [this](int) { refresh(); });
     m_chooseFolder->clicked.connect(this, [this] { chooseModelFolder(); });
+    m_copyInto->toggled.connect(this, [this](bool) { refresh(); });
+    m_downloadChange->clicked.connect(this, [this] { chooseDownloadFolder(); });
+    m_downloadOwn->clicked.connect(this, [this] { useDownloadFolder(std::string()); });
+    m_modelDoneChange->clicked.connect(this, [this] {
+        // The choice of where the files are, open again. Next waits until
+        // it is carried out, or closed with "Keep it as it is".
+        m_changing = true;
+        m_modelError.clear();
+        m_modelCancelled = false;
+        refresh();
+    });
+    m_modelKeep->clicked.connect(this, [this] {
+        m_changing = false;
+        m_downloadPicked.reset();
+        m_modelError.clear();
+        m_modelCancelled = false;
+        refresh();
+    });
     m_modelAction->clicked.connect(this, [this] {
-        if (m_controller->modelInstallRunning())
+        if (m_controller->modelInstallRunning()) {
             m_controller->cancelModelInstall();
-        else
+        } else if (m_modelJobAfterUnload) {
+            // Not begun yet: no file is touched. The model, on its way
+            // down, stays unloaded.
+            m_modelJobAfterUnload = false;
+            refresh();
+        } else {
             startModelJob();
+        }
     });
     m_modelInfo->actionClicked.connect(this, [this] { startModelJob(); });
 }
@@ -431,6 +523,29 @@ void SetupPage::buildDoneStep(Widget* page)
     row->layout()->addWidget(text, 1, AlignVCenter);
     card->contentLayout()->addWidget(row);
     page->layout()->addWidget(card);
+
+    // Whether the model fits this PC's memory as it is.
+    m_memoryCard = new Card(page);
+    Widget* memoryRow = PageKit::row(m_memoryCard, 12);
+    m_memoryGlyph = new StatusGlyph(memoryRow);
+    memoryRow->layout()->addWidget(m_memoryGlyph, 0, AlignTop);
+    Widget* memoryText = PageKit::column(memoryRow, 2);
+    m_memoryTitle = PageKit::label(memoryText, "", TextStyle::BodyStrong, TextRole::Primary, true);
+    m_memoryDetail = PageKit::label(memoryText, "", TextStyle::Caption, TextRole::Secondary, true);
+    memoryText->layout()->addWidget(m_memoryTitle);
+    memoryText->layout()->addWidget(m_memoryDetail);
+    memoryRow->layout()->addWidget(memoryText, 1, AlignVCenter);
+    m_memoryAgain = new PushButton("Check again", PushButton::Kind::Standard, memoryRow);
+    memoryRow->layout()->addWidget(m_memoryAgain, 0, AlignTop);
+    m_memoryCard->contentLayout()->addWidget(memoryRow);
+    page->layout()->addWidget(m_memoryCard);
+    // The server's dry run where it has one, the PC check otherwise.
+    m_memoryAgain->clicked.connect(this, [this] {
+        if (m_controller->serverOptions().supports("--plan"))
+            m_controller->checkMemory();
+        else
+            m_controller->checkPc();
+    });
 
     m_loadNow = new CheckBox("Load the model now", page);
     m_loadNow->setChecked(true);
@@ -454,6 +569,9 @@ void SetupPage::restart()
     m_serverError.clear();
     m_modelError.clear();
     m_checkpointId.clear();
+    m_changing = false;
+    m_downloadPicked.reset();
+    m_modelJobAfterUnload = false;
     m_controller->reinspect();
     if (m_settings)
         m_loadOnStart->setChecked(m_settings->startOnLaunch());
@@ -476,6 +594,10 @@ void SetupPage::showStep(Step step)
         m_controller->fetchRelease();
     if (step == ModelStep)
         m_controller->reinspect();
+    if (step == DoneStep) {
+        m_memoryVerdict = 0;
+        m_controller->checkMemory();
+    }
     refresh();
 }
 
@@ -509,6 +631,8 @@ void SetupPage::refresh()
         refreshModel();
         break;
     case DoneStep:
+        refreshDone();
+        break;
     case StepCount:
         break;
     }
@@ -522,6 +646,10 @@ void SetupPage::refreshPc()
     const std::vector<PcCheckItem>& items = m_controller->pcCheck();
     m_checking->setVisible(running);
     m_checkCard->setVisible(!items.empty());
+    // What blocks comes first: beside a failed check a warning keeps its
+    // mark but not its advice, which the window has no room for then and
+    // which a check after the fix shows.
+    const bool anyFailed = !PcCheck::allPassed(items);
     for (size_t i = 0; i < items.size(); ++i) {
         CheckRow& row = checkRow(i);
         const PcCheckItem& item = items[i];
@@ -531,12 +659,17 @@ void SetupPage::refreshPc()
         row.value->setText(item.value);
         row.value->setVisible(!item.value.empty());
         const bool failed = item.status == PcCheckItem::Status::Failed;
+        const bool warns = item.status == PcCheckItem::Status::Warning;
         row.fix->setText(item.fix);
-        row.fix->setVisible(failed && !item.fix.empty());
+        row.fix->setTextRole(warns ? TextRole::Caution : TextRole::Critical);
+        row.fix->setVisible((failed || (warns && !anyFailed)) && !item.fix.empty());
     }
     for (size_t i = items.size(); i < m_checkRows.size(); ++i)
         m_checkRows[i].row->hide();
-    m_pcInfo->setVisible(!running && !items.empty() && !PcCheck::allPassed(items));
+    // A warning passes: a setting, not the hardware, so the installation
+    // goes on, and its row says what to change -- no info bar, which the
+    // window has no room for beside the row's advice.
+    m_pcInfo->setVisible(!running && !items.empty() && anyFailed);
 }
 
 void SetupPage::refreshServer()
@@ -633,20 +766,53 @@ void SetupPage::refreshServer()
 void SetupPage::refreshModel()
 {
     const ServerController::Installation& installed = m_controller->installation();
-    const bool running = m_controller->modelInstallRunning();
+    // The job, or the model being unloaded for it: one thing under way.
+    const bool unloading = m_modelJobAfterUnload && !m_controller->modelInstallRunning();
+    const bool running = m_controller->modelInstallRunning() || unloading;
     const bool complete = installed.modelsComplete();
     const ModelCheckpoints* choices =
         installed.manifest && installed.manifest->checkpoints ? &*installed.manifest->checkpoints
                                                               : nullptr;
     const std::string selected = selectedCheckpoint();
-    // The files of the checkpoint picked, as against those of the one in
-    // place: picking the other one is a switch, with its own download.
-    const ModelInstaller::Status& chosen = installed.modelsFor(selected);
+    // Picking the checkpoint that is not in place is a switch, with its
+    // own download; "Change" opens the choice of where the files are for
+    // the one that is. Either way there is a choice to make.
     const bool switching = complete && selected != installed.checkpoint;
-    const int64_t total = chosen.bytesTotal;
+    const bool changing = complete && !switching && m_changing;
+    const bool choosing = !complete || switching || changing;
+    // A folder of the user's own for the checkpoint, where the server can
+    // be told of one; without, files go to Nibbler's folder as they did.
+    const bool folders = m_controller->modelFolderSupported() && !installed.checkpointDir.empty();
+    const bool useFolder = m_source->selectedIndex() == 1;
+    const bool inPlaceUse = useFolder && folders && !m_copyInto->isChecked();
+    const bool scanning = m_controller->modelSourceScanning();
+    const ModelInstaller::SourceScan* scan =
+        m_scan && !scanning && !m_sourceFolder.empty() ? &*m_scan : nullptr;
 
     refreshCheckpoints();
     m_checkpointCard->setVisible(choices && !running);
+
+    // Where the checkpoint's files are now, and where the job on offer
+    // would have them: "" is Nibbler's own folder. A folder to be used
+    // where it is has no place to name until it has been looked through.
+    const std::string current = installed.modelFolder;
+    const std::string target = !useFolder          ? downloadFolder()
+                             : inPlaceUse && scan ? scan->modelFolder
+                                                  : std::string();
+    const bool targetKnown = !inPlaceUse || (scan && !scan->modelFolder.empty());
+    const bool moves = targetKnown && !ModelFolder::same(current, target);
+    // The model is in place where the job would put it: nothing to do.
+    const bool there = targetKnown && !moves && complete && !switching;
+    // The folder chosen is the one the model is used from already.
+    const bool inUse = inPlaceUse && there;
+
+    // What the place the files go to holds of them: what is there is
+    // checked, not fetched again; a stopped file goes on.
+    const Destination& at = destinationFor(selected, useFolder ? std::string() : target);
+    const ModelInstaller::Status& chosen = at.status;
+    const int64_t total = chosen.bytesTotal;
+    const int64_t have = chosen.bytesPresent + chosen.bytesPartial;
+    const int64_t missing = std::max<int64_t>(0, total - have);
 
     // The installation's own checkpoint, all its files there (checked or
     // not): what a switch removes once the other one is in place.
@@ -654,67 +820,157 @@ void SetupPage::refreshModel()
     if (choices && installed.models.files > 0 && installed.models.present == installed.models.files)
         inPlace = choices->find(installed.checkpoint);
     const ModelCheckpoint* picked = choices ? choices->find(selected) : nullptr;
-    const bool useFolder = m_source->selectedIndex() == 1;
-    // What is there is checked, not fetched again; a stopped file goes on.
-    const int64_t have = chosen.bytesPresent + chosen.bytesPartial;
-    const int64_t missing = std::max<int64_t>(0, total - have);
     const bool otherInPlace = inPlace && picked && inPlace != picked;
-    if (otherInPlace) {
-        m_switchNote->setText(picked->name + "'s files (" + DisplayText::bytes(missing) + ") are "
-                              + (useFolder ? "taken from the folder you choose or downloaded"
-                                           : "downloaded")
-                              + ", and " + inPlace->name
-                              + "'s files are removed once they are all in place.");
-        m_switchNote->show();
-    } else {
-        m_switchNote->hide();
-    }
+    // The model in place, put elsewhere: its files are taken from where
+    // they are, and nothing is downloaded.
+    const bool moving = changing && !useFolder;
 
-    m_modelDoneCard->setVisible(complete && !switching && !running);
+    // One line on what the job does to the files that are there now.
+    std::string note;
+    if (choosing && otherInPlace) {
+        const std::string how = inPlaceUse  ? "used from the folder you choose"
+                              : useFolder   ? "taken from the folder you choose or downloaded"
+                                            : "downloaded";
+        const std::string size = inPlaceUse ? std::string() : " (" + DisplayText::bytes(missing) + ")";
+        // A model folder is the user's: the files in it stay.
+        note = picked->name + "'s files" + size + " are " + how
+             + (current.empty() ? ", and " + inPlace->name
+                                      + "'s files are removed once they are all in place."
+                                : ". " + inPlace->name + "'s files stay in "
+                                      + DisplayText::modelFolderName(current) + ".");
+    } else if (choosing && moves && !target.empty() && installed.ownCopyBytes > 0) {
+        note = DisplayText::modelCopyRemoved(installed.ownCopyBytes);
+    } else if (choosing && moves && !current.empty() && !installed.modelFolderMissing) {
+        note = DisplayText::modelFilesStay(current);
+    }
+    m_switchNote->setText(note);
+    m_switchNote->setVisible(!note.empty());
+
+    m_modelDoneCard->setVisible(complete && !switching && !changing && !running);
     const ModelCheckpoint* installedChoice = choices ? choices->find(installed.checkpoint) : nullptr;
-    m_modelDoneDetail->setText((installedChoice ? "The " + installedChoice->name + " checkpoint: "
-                                                : std::string())
-                               + DisplayText::bytes(installed.models.bytesTotal) + " in "
-                               + std::to_string(installed.models.files) + " files, checked.");
-    m_modelChoice->setVisible((!complete || switching) && !running);
+    m_modelDoneDetail->setText(DisplayText::modelInPlace(
+        installedChoice ? installedChoice->name : std::string(), current, installed.models.bytesTotal,
+        installed.models.files));
+    m_modelDoneChange->setEnabled(!m_controller->installing());
+    m_modelChoice->setVisible(choosing && !running);
     m_modelProgressCard->setVisible(running);
-
-    m_downloadDetail->setText(
-        have > 0
-            ? DisplayText::bytes(missing) + " still to get from Hugging Face, of "
-                + DisplayText::bytes(total) + ". What is there already is kept."
-            : DisplayText::bytes(total) + " from Hugging Face. A download that stops resumes "
-                                         "where it left off.");
-    // The switch's note says what the download is.
-    m_downloadDetail->setVisible(!otherInPlace);
-
-    m_folderRow->setEnabled(useFolder);
-    m_scanResult->setVisible(useFolder && !m_sourceFolder.empty()
-                             && !m_scanResult->text().empty());
-    if (m_controller->modelSourceScanning() && useFolder) {
-        m_scanResult->setText("Looking through the folder");
-        m_scanResult->setTextRole(TextRole::Secondary);
-        m_scanResult->show();
+    if (unloading) {
+        m_modelPhase->setText("Unloading the model");
+        m_modelProgress->setIndeterminate(true);
+        m_modelDetail->setText("Its files can't be changed while it is loaded.");
+        m_modelFile->setText({});
     }
 
+    // ---- Download, or for a model in place: move.
+    m_download->setText(moving ? "Move the model's files" : "Download the model");
+    m_downloadBody->setVisible(!useFolder);
+    std::string detail;
+    if (!at.foreign.empty())
+        detail = DisplayText::modelFolderRefused(at.foreign);
+    else if (moving)
+        detail = moves ? "Nothing is downloaded: the files are taken from "
+                             + DisplayText::modelFolderName(current) + " and checked."
+                       : "They are in " + DisplayText::modelFolderName(current)
+                             + " now. Choose another folder to move them to.";
+    else if (otherInPlace)
+        // The switch's note says what the download is.
+        detail.clear();
+    else
+        detail = have > 0 ? DisplayText::bytes(missing) + " still to get from Hugging Face, of "
+                                + DisplayText::bytes(total) + ". What is there already is kept."
+                          : DisplayText::bytes(total)
+                                + " from Hugging Face. A download that stops resumes where it left off.";
+    m_downloadDetail->setText(detail);
+    m_downloadDetail->setTextRole(at.foreign.empty() ? TextRole::Secondary : TextRole::Critical);
+    m_downloadDetail->setVisible(!detail.empty());
+    m_downloadToRow->setVisible(folders);
+    m_downloadTo->setText("To " + DisplayText::modelFolderName(target));
+    m_downloadOwn->setVisible(!target.empty());
+
+    // ---- A folder of files the user has.
+    m_folderBody->setVisible(useFolder);
+    m_folderHint->setText(folders ? "From an earlier installation, or files you downloaded yourself. "
+                                    "They are checked and used where they are; whatever is missing "
+                                    "is downloaded."
+                                  : "From an earlier installation, or files you downloaded yourself. "
+                                    "Every file is checked, and whatever is missing is downloaded.");
+    m_folderHint->setVisible(m_sourceFolder.empty());
+    if (m_sourceFolder.empty()) {
+        m_modelFolder->setText("No folder chosen");
+        m_modelFolder->setTextRole(TextRole::Secondary);
+    } else {
+        // The folder that would be used: the one under the folder chosen
+        // that holds the checkpoint's files.
+        m_modelFolder->setText(Paths::toNative(inPlaceUse && scan && !scan->modelFolder.empty()
+                                                   ? scan->modelFolder
+                                                   : m_sourceFolder));
+        m_modelFolder->setTextRole(TextRole::Primary);
+    }
+    m_scanRow->setVisible(!m_sourceFolder.empty());
+    m_copyInto->setVisible(folders);
+    if (scanning || !scan) {
+        m_scanResult->setText(scanning ? "Looking through the folder" : "");
+        m_scanResult->setTextRole(TextRole::Secondary);
+    } else if (inUse) {
+        m_scanResult->setText("The model is used from this folder already.");
+        m_scanResult->setTextRole(TextRole::Secondary);
+    } else if (inPlaceUse) {
+        m_scanResult->setText(DisplayText::modelFolderUse(scan->modelFiles, scan->modelFound,
+                                                          scan->modelBytes, scan->foreign));
+        m_scanResult->setTextRole(scan->modelFound <= 0 || !scan->foreign.empty() ? TextRole::Critical
+                                  : scan->modelFound >= scan->modelFiles          ? TextRole::Success
+                                                                                  : TextRole::Secondary);
+    } else {
+        // Of the files still to get: those in place already (after a
+        // switch of checkpoint, the drafter and the side file) are
+        // neither looked for nor downloaded.
+        const int needed = scan->files - scan->inPlace;
+        m_scanResult->setText(
+            DisplayText::modelSource(needed, scan->toTake, scan->bytesToTake, scan->inPlace > 0));
+        m_scanResult->setTextRole(needed > 0 && scan->toTake == 0        ? TextRole::Critical
+                                  : needed > 0 && scan->toTake == needed ? TextRole::Success
+                                                                         : TextRole::Secondary);
+    }
+
+    // A job to start with the model loaded: the click unloads it first,
+    // and the line beside the button says so.
+    m_modelActionNote->setVisible(!running && choosing && m_controller->serverActive());
+    m_modelKeep->setVisible(changing && !running);
     if (running) {
         m_modelAction->setText("Cancel");
         m_modelAction->setKind(PushButton::Kind::Standard);
         m_modelAction->setIcon(std::string());
         m_modelAction->show();
         m_modelAction->setEnabled(true);
-    } else if (complete && !switching) {
+    } else if (!choosing) {
         m_modelAction->hide();
     } else {
-        // The files a switch keeps (the drafter's, say) are no download
-        // stopped part way.
-        const bool resumes = chosen.bytesPartial > 0 || (have > 0 && !otherInPlace);
-        m_modelAction->setText(useFolder ? "Use these files" : resumes ? "Resume" : "Download");
+        std::string text;
+        bool enabled = true;
+        if (useFolder) {
+            // Used where they are: once the folder has been looked
+            // through, holds some of the files and nothing that rules it
+            // out. Copied: whatever it holds, the rest is downloaded.
+            text = inPlaceUse ? "Use this folder" : "Use these files";
+            enabled = !m_sourceFolder.empty() && !there
+                   && (!inPlaceUse || (targetKnown && scan->foreign.empty()));
+        } else if (moving) {
+            text = "Move the files";
+            enabled = moves && at.foreign.empty();
+        } else {
+            // The files a switch keeps (the drafter's, say) are no
+            // download stopped part way.
+            const bool resumes = chosen.bytesPartial > 0 || (have > 0 && !otherInPlace);
+            text = resumes ? "Resume" : "Download";
+            enabled = at.foreign.empty();
+        }
+        m_modelAction->setText(text);
         m_modelAction->setKind(PushButton::Kind::Accent);
-        m_modelAction->setIcon(useFolder ? std::string() : std::string(":/nibbler/icons/download.svg"));
+        m_modelAction->setIcon(useFolder || moving ? std::string()
+                                                   : std::string(":/nibbler/icons/download.svg"));
         m_modelAction->show();
-        m_modelAction->setEnabled(!m_controller->serverActive()
-                                  && (!useFolder || !m_sourceFolder.empty()));
+        // With the model loaded too: the click unloads it first.
+        m_modelAction->setEnabled(enabled);
     }
 
     if (!running && !m_modelError.empty()) {
@@ -723,21 +979,77 @@ void SetupPage::refreshModel()
         m_modelInfo->setMessage(m_modelError);
         m_modelInfo->setAction("Try again");
         m_modelInfo->show();
-    } else if (!running && m_modelCancelled && !complete) {
+    } else if (!running && m_modelCancelled && choosing) {
         m_modelInfo->setSeverity(InfoBar::Severity::Informational);
         m_modelInfo->setTitle("Paused");
         // The button below resumes it: no second one here.
         m_modelInfo->setMessage("What has arrived is kept. The download goes on from there.");
         m_modelInfo->setAction("");
         m_modelInfo->show();
-    } else if (!running && !complete && m_controller->serverActive()) {
+    } else if (!running && installed.modelFolderMissing) {
+        // settings.json names a folder that is gone: the configuration,
+        // said as it is, with the choice below to make another.
         m_modelInfo->setSeverity(InfoBar::Severity::Warning);
-        m_modelInfo->setTitle("The model is loaded");
-        m_modelInfo->setMessage("Unload it before its files are changed.");
+        m_modelInfo->setTitle("The model folder was not found");
+        m_modelInfo->setMessage(DisplayText::modelFolderName(current)
+                                + " is not there. Connect its drive and open the setup again, or "
+                                  "choose below where the model's files are.");
         m_modelInfo->setAction("");
         m_modelInfo->show();
     } else {
         m_modelInfo->hide();
+    }
+}
+
+void SetupPage::refreshDone()
+{
+    const std::optional<MemoryPlan>& plan = m_controller->memoryPlan();
+    const bool running = m_controller->memoryCheckRunning() || (!plan && m_controller->pcCheckRunning());
+    // Without the server's word, the PC check's, where it has something
+    // to say.
+    const PcCheckItem* windows = findItem(m_controller->pcCheck(), "windowsMemory");
+    const bool pcWarns = windows && (windows->status == PcCheckItem::Status::Warning
+                                     || windows->status == PcCheckItem::Status::Failed);
+    m_memoryAgain->setVisible(!running && (plan || pcWarns));
+    m_memoryAgain->setEnabled(!m_controller->serverActive());
+
+    if (running) {
+        m_memoryGlyph->setKind(StatusGlyph::Kind::Pending);
+        m_memoryTitle->setText("Checking the memory the model needs");
+        m_memoryDetail->setText("Looking at what the model would take of this PC's memory.");
+        m_memoryCard->show();
+    } else if (plan && plan->ok) {
+        m_memoryGlyph->setKind(StatusGlyph::Kind::Success);
+        m_memoryTitle->setText("The model fits this PC's memory");
+        m_memoryDetail->setText(format(
+            "It takes %s of the GPU's %s share and keeps %s of Windows' memory, which has %s free. "
+            "Its conversation cache holds %s tokens (%s%s).",
+            gb(plan->deviceBytes).c_str(), gb(plan->facts.gpuShareBytes).c_str(), gb(plan->pinnedBytes).c_str(),
+            gb(plan->facts.windowsFreeBytes).c_str(), grouped(plan->kvTokens).c_str(),
+            gb(plan->kvGib * 1024.0 * 1024.0 * 1024.0).c_str(),
+            plan->kvAuto ? ", sized by the server" : ", as set"));
+        m_memoryCard->show();
+    } else if (plan) {
+        m_memoryGlyph->setKind(StatusGlyph::Kind::Error);
+        m_memoryTitle->setText("The model won't load with this PC's memory as it is");
+        m_memoryDetail->setText(plan->error);
+        m_memoryCard->show();
+    } else if (pcWarns) {
+        m_memoryGlyph->setKind(StatusGlyph::Kind::Warning);
+        m_memoryTitle->setText("The model may not load with this PC's memory as it is");
+        m_memoryDetail->setText(windows->fix);
+        m_memoryCard->show();
+    } else {
+        m_memoryCard->hide();
+    }
+
+    // A verdict against loading unticks "Load the model now", once: the
+    // user may still tick it again.
+    const int verdict = running ? 0 : plan ? (plan->ok ? 1 : -1) : pcWarns ? -1 : 0;
+    if (verdict != m_memoryVerdict) {
+        if (verdict < 0)
+            m_loadNow->setChecked(false);
+        m_memoryVerdict = verdict;
     }
 }
 
@@ -828,7 +1140,7 @@ void SetupPage::refreshFooter()
 {
     const ServerController::Installation& installed = m_controller->installation();
     m_back->setVisible(m_step != PcStep);
-    m_back->setEnabled(!m_controller->installing());
+    m_back->setEnabled(!m_controller->installing() && !m_modelJobAfterUnload);
     m_next->setText(m_step == DoneStep ? "Finish" : "Next");
 
     bool canGoOn = false;
@@ -841,7 +1153,14 @@ void SetupPage::refreshFooter()
         canGoOn = installed.serverPresent() && !m_controller->serverInstallRunning();
         break;
     case ModelStep:
-        canGoOn = installed.modelsComplete() && !m_controller->modelInstallRunning();
+        // The checkpoint picked is the one in place: with the other one
+        // picked, the step is not through until its files are there, or
+        // the installed one is picked again. Going on regardless would end
+        // the setup with the choice on show not made. The same for the
+        // choice of where the files are, opened with "Change".
+        canGoOn = installed.modelsComplete() && !m_controller->modelInstallRunning()
+            && !m_modelJobAfterUnload && selectedCheckpoint() == installed.checkpoint
+            && !m_changing;
         break;
     case DoneStep:
         canGoOn = installed.ready();
@@ -877,28 +1196,110 @@ void SetupPage::chooseModelFolder()
         m_sourceFolder.empty() ? std::string() : m_sourceFolder);
     if (!picked)
         return;
-    m_sourceFolder = *picked;
-    m_modelFolder->setText(Paths::toNative(m_sourceFolder));
-    m_modelFolder->setTextRole(TextRole::Primary);
-    m_scanResult->setText("Looking through the folder");
-    m_scanResult->setTextRole(TextRole::Secondary);
+    useModelFolder(*picked);
+}
+
+void SetupPage::useModelFolder(const std::string& folder)
+{
+    m_sourceFolder = folder;
+    m_scan.reset();
     m_source->setSelectedIndex(1);
     m_controller->scanModelSource(m_sourceFolder, selectedCheckpoint());
     refresh();
 }
 
+void SetupPage::chooseDownloadFolder()
+{
+    const std::string now = downloadFolder();
+    const std::optional<std::string> picked = FolderDialog::pick(
+        m_owner, "Choose where the model's files go",
+        m_downloadPicked && !m_downloadPicked->empty() ? *m_downloadPicked : now);
+    if (!picked)
+        return;
+    useDownloadFolder(*picked);
+}
+
+void SetupPage::useDownloadFolder(const std::string& folder)
+{
+    m_downloadPicked = folder;
+    m_source->setSelectedIndex(0);
+    refresh();
+}
+
+std::string SetupPage::downloadFolder() const
+{
+    const ServerController::Installation& installed = m_controller->installation();
+    if (!m_controller->modelFolderSupported() || installed.checkpointDir.empty())
+        return {};
+    const std::string selected = selectedCheckpoint();
+    if (m_downloadPicked)
+        return m_downloadPicked->empty() ? std::string()
+                                         : m_controller->modelFolderFor(*m_downloadPicked, selected);
+    // None picked: the model folder settings.json names, while the model
+    // is not all there -- a download begun in it goes on in it -- unless
+    // it holds another checkpoint's weights. With a model in place, a
+    // download is another checkpoint's or a move, and goes to Nibbler's
+    // own folder until the user says otherwise.
+    if (!installed.modelFolder.empty() && !installed.modelFolderMissing && !installed.modelsComplete()
+        && m_controller->foreignWeights(installed.modelFolder, selected).empty())
+        return installed.modelFolder;
+    return {};
+}
+
+const SetupPage::Destination& SetupPage::destinationFor(const std::string& checkpoint,
+                                                        const std::string& folder)
+{
+    if (!m_destination.known || m_destination.checkpoint != checkpoint
+        || m_destination.folder != folder) {
+        const ServerController::Installation& installed = m_controller->installation();
+        m_destination.known = true;
+        m_destination.checkpoint = checkpoint;
+        m_destination.folder = folder;
+        // Nibbler's own folder, where that is the place in use, is what
+        // the installation was looked at with.
+        m_destination.status = folder.empty() && installed.modelFolder.empty()
+                                   ? installed.modelsFor(checkpoint)
+                                   : m_controller->inspectModels(checkpoint, folder);
+        m_destination.foreign = m_controller->foreignWeights(folder, checkpoint);
+    }
+    return m_destination;
+}
+
 void SetupPage::startModelJob()
 {
+    const ServerController::Installation& installed = m_controller->installation();
     const bool useFolder = m_source->selectedIndex() == 1;
     if (useFolder && m_sourceFolder.empty())
         return;
+    // A folder's files used where they are: the folder in it that holds
+    // them, which the look through it names.
+    const bool folders = m_controller->modelFolderSupported() && !installed.checkpointDir.empty();
+    const bool inPlaceUse = useFolder && folders && !m_copyInto->isChecked();
+    if (inPlaceUse && (!m_scan || m_scan->modelFolder.empty() || !m_scan->foreign.empty()))
+        return;
     m_modelError.clear();
     m_modelCancelled = false;
+    if (m_controller->serverActive()) {
+        // Windows does not let a running server's model files be
+        // replaced: the model is unloaded first, and the job starts when
+        // the server has stopped (statusChanged).
+        m_modelJobAfterUnload = true;
+        m_controller->stop();
+        refresh();
+        return;
+    }
     m_modelPhase->setText("Looking at the model's files");
     m_modelProgress->setIndeterminate(true);
     m_modelDetail->setText({});
     m_modelFile->setText({});
-    m_controller->installModels(useFolder ? m_sourceFolder : std::string(), selectedCheckpoint());
+    // Where the checkpoint's files are to be: the folder found, the place
+    // the download goes to, or -- copied from a folder -- Nibbler's own.
+    const std::string target = !useFolder ? downloadFolder()
+                             : inPlaceUse ? m_scan->modelFolder
+                                          : std::string();
+    if (!m_controller->installModels(useFolder ? m_sourceFolder : std::string(),
+                                     selectedCheckpoint(), target))
+        m_modelError = "The model's files could not be changed now. Try again in a moment.";
     refresh();
 }
 

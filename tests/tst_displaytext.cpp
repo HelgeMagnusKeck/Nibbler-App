@@ -169,6 +169,35 @@ NIBBLER_TEST_CASE(theModelJobInWords)
     NIBBLER_COMPARE(DisplayText::modelFraction(progress), 1.0);
 }
 
+// What a folder of the user's own model files holds, of what is still
+// to get.
+NIBBLER_TEST_CASE(aFolderOfModelFilesInWords)
+{
+    const int64_t gb = 1024LL * 1024 * 1024;
+    // A first installation: every file is to get.
+    NIBBLER_COMPARE(DisplayText::modelSource(17, 17, 45 * gb, false),
+                    std::string("Found all 17 files (45.0 GB). Each is checked as it is taken."));
+    NIBBLER_COMPARE(DisplayText::modelSource(17, 5, 12 * gb, false),
+                    std::string("Found 5 of 17 files (12.0 GB). The others are downloaded."));
+    NIBBLER_COMPARE(DisplayText::modelSource(17, 16, 44 * gb, false),
+                    std::string("Found 16 of 17 files (44.0 GB). The other one is downloaded."));
+    NIBBLER_COMPARE(DisplayText::modelSource(17, 0, 0, false),
+                    std::string("No model files were found in this folder."));
+    // A switch of checkpoint: the drafter and the side file are in place,
+    // and a folder with the checkpoint's own files has all there is to get.
+    NIBBLER_COMPARE(DisplayText::modelSource(7, 7, 43 * gb, true),
+                    std::string("Found all 7 files still needed (43.0 GB). Each is checked as it is taken."));
+    NIBBLER_COMPARE(DisplayText::modelSource(7, 4, 30 * gb, true),
+                    std::string("Found 4 of 7 files still needed (30.0 GB). The others are downloaded."));
+    NIBBLER_COMPARE(DisplayText::modelSource(7, 0, 0, true),
+                    std::string("This folder has none of the files still needed."));
+    NIBBLER_COMPARE(DisplayText::modelSource(1, 1, 3000, true),
+                    std::string("Found the one file still needed (2.93 KB). It is checked as it is taken."));
+    // Nothing to get: files there that the job only checks.
+    NIBBLER_COMPARE(DisplayText::modelSource(0, 0, 0, true),
+                    std::string("Every file is in place already: nothing is taken from this folder."));
+}
+
 NIBBLER_TEST_CASE(theServersInstallInWords)
 {
     PackageProgress progress;

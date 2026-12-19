@@ -350,4 +350,22 @@ export async function saveInventory(store, inventory, { signal } = {}) {
 })sample";
 }
 
+// The paragraph the prose tests rewrite and translate: the text of tools/prosebench.py in
+// the Nibbler server's repository, as it is there.
+const char* proseSource()
+{
+    return R"sample(The harbour town woke slowly that morning. Fog lay over the water like a sheet left on a bed, and the
+fishing boats, which should have been out an hour before, still knocked against the pier. Marta walked down the
+hill with her hands in her coat pockets, past the bakery where the windows were already steamed, past the closed
+chandlery and the bench where old Pieter sat every day unless it rained. He was not there. She noticed it the way
+you notice a clock that has stopped: not at once, but with a growing sense that something in the room is wrong.
+At the end of the pier the harbour master stood with a cup of coffee that had gone cold in his hand. He told her the
+radio had been silent since midnight, that the lighthouse on the point had not answered, and that nobody wanted
+to be the first to take a boat out into fog that thick. Marta looked at the water. She had grown up on it, and she
+knew its moods better than she knew most people's. This was not a storm fog. It was the still, patient kind that
+could sit for days. She asked who had the keys to the lighthouse launch. The harbour master looked at her for a
+long moment, then reached into his pocket. By the time the bakery opened its doors the launch was halfway across
+the bay, its small engine loud in the quiet, and the town had begun to gather on the pier to watch it go.)sample";
+}
+
 } // namespace nibbler::BenchmarkSamples

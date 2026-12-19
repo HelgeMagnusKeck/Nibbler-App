@@ -8,10 +8,12 @@
 #include "ui/Layout.h"
 #include "widgets/ThemedWidget.h"
 
+#include <memory>
 #include <vector>
 
 namespace nibbler {
 
+class ExpanderHeader;
 class Label;
 
 // A part of a card: the card's fill, the card's outer corners rounded.
@@ -31,12 +33,18 @@ public:
     double progress() const { return m_progress; }
     void setProgress(double progress);
 
+    // The expander header whose body it is, where it is one's: shown only
+    // while that header -- and any it is in itself -- is open.
+    ExpanderHeader* owner() const { return m_owner; }
+    void setOwner(ExpanderHeader* owner) { m_owner = owner; }
+
 protected:
     void paintEvent(Painter& painter) override;
 
 private:
     int m_corners = 0;
     double m_progress = -1.0;
+    ExpanderHeader* m_owner = nullptr;
 };
 
 // A card's header that opens and closes the card, as WinUI's Expander
@@ -65,6 +73,16 @@ public:
     // the card's bottom corners.
     void setPartShown(CardPart* part, bool shown);
     void addControl(Widget* control);
+    // Every part of its card, top to bottom (CardBuilder's): what an open
+    // or a close lays out again -- which parts show, and the corners of
+    // the first and the last shown -- for headers in headers too.
+    void setCardParts(std::shared_ptr<std::vector<CardPart*>> parts) { m_cardParts = std::move(parts); }
+    // Lays the card out again as the headers' states say.
+    void arrangeCard() { arrange(); }
+    // Open, and every header it is in open too.
+    bool isShownOpen() const;
+    // Whether `part` is left out by its header (setPartShown()).
+    bool leavesOut(const CardPart* part) const;
 
     // A click opened (true) or closed it.
     Signal<bool> toggled;
@@ -84,6 +102,7 @@ private:
     std::vector<CardPart*> m_body;
     std::vector<CardPart*> m_left;
     std::vector<Widget*> m_controls;
+    std::shared_ptr<std::vector<CardPart*>> m_cardParts;
     int m_edge;
     bool m_open = true;
     bool m_hovered = false;
@@ -111,6 +130,10 @@ public:
     // first part. Its margins are the content's; the chevron's room is
     // added at the right. The parts added after it are its body.
     ExpanderHeader* expander(const Margins& margins);
+    // Headers made from here on open and close the card (ExpanderHeader),
+    // their trailing widgets taking their own clicks; the parts after one
+    // are its body.
+    void setCollapsible(bool collapsible) { m_collapsible = collapsible; }
     // The card's title on a part of its own.
     void header(const char* title);
     // A header that carries a state and actions, as Windows 11 Settings'
@@ -141,7 +164,11 @@ private:
 
     Widget* m_card;
     std::vector<CardPart*> m_parts;
+    std::shared_ptr<std::vector<CardPart*>> m_shared = std::make_shared<std::vector<CardPart*>>();
     ExpanderHeader* m_expander = nullptr;
+    // The first expander of the card, which lays the whole card out.
+    ExpanderHeader* m_firstExpander = nullptr;
+    bool m_collapsible = false;
 };
 
 } // namespace nibbler

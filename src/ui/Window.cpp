@@ -375,6 +375,9 @@ void Window::frame()
         type.ViewportFlagsOverrideSet = ImGuiViewportFlags_TopMost | ImGuiViewportFlags_NoTaskBarIcon
                                       | ImGuiViewportFlags_NoDecoration
                                       | ImGuiViewportFlags_NoAutoMerge;
+        if (!takesFocus())
+            type.ViewportFlagsOverrideSet |= ImGuiViewportFlags_NoFocusOnAppearing
+                                           | ImGuiViewportFlags_NoFocusOnClick;
         ImGui::SetNextWindowClass(&type);
     } else {
         // Over the whole of the main viewport, which is the platform window.

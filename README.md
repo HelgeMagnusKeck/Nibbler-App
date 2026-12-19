@@ -1,4 +1,5 @@
-# Nibbler App
+<!-- The mark comes from the Nibbler server repo's docs/readme (mark.py): copy it again when it changes. -->
+<h1><img src="docs/readme/mark.svg" height="26" alt=""> Nibbler App</h1>
 
 **The remote control for the Nibbler server: the fastest Qwen4 inference engine for writing code on the
 RTX Spark.**
@@ -11,7 +12,7 @@ opening a config file.
 
 <!-- The two images come from the Nibbler server repo's docs/readme (stats.py, nvidia.svg): copy them again when they change. -->
 <p align="center">
-  <img src="docs/readme/stats.svg" alt="1,249 tok/s rewriting a C++ file, 575 tok/s editing a file, 264 tok/s writing new code, 572 tok/s with 8 requests at once, 8,047 tok/s prefill at its fastest, 411 tok/s mean speed of 15 writing tests" width="100%">
+  <img src="docs/readme/stats.svg" alt="1,249 tok/s rewriting a C++ file, 575 tok/s editing a file, 264 tok/s writing new code, 572 tok/s with 8 requests at once, 8,382 tok/s prefill at its fastest, 411 tok/s mean speed of 15 writing tests" width="100%">
 </p>
 
 - **One setup, then one click.** The setup checks your PC, installs the server and downloads the
@@ -80,7 +81,8 @@ control. The server also works without the app ([Good to know](#good-to-know)).
   short explanation. Mistakes are pointed out as you type, and *Reset to defaults* puts every
   setting back to its default.
 - **Has a built-in benchmark.** Run real coding tasks (new code, rewriting and editing files,
-  writing tests, in C++, C# and JavaScript), long prompts of up to 1M tokens (as long as the context you set), and up to 8
+  writing tests, in C++, C# and JavaScript), prose (a story, an essay, a letter, a rewrite, a
+  translation), long prompts of up to 1M tokens (as long as the context you set), and up to 8
   requests at once, and watch the speed as it happens.
 - **Keeps things up to date.** Check for a new server version, repair an installation or move
   the model to another drive, all from the Home page. The app updates itself too, from version
@@ -96,15 +98,19 @@ Nibbler is made for one kind of machine: a **Windows 11 on Arm laptop with the N
 - Windows 11 on Arm
 - The NVIDIA N1X chip, with driver 616.41 or newer
 - 128 GB of memory, with at least 32 GB of it given to the GPU
-  (*NVIDIA app → System → Advanced → GPU memory*)
+  (*NVIDIA app → System → Advanced → GPU memory*), but not much more than 80 GB: the server also
+  keeps about 23 GB in the memory Windows has left, and a 96 GB share leaves too little of it
 - About 50 GB of free disk space, and an internet connection for the downloads
 - For videos (optional): [FFmpeg](https://ffmpeg.org/download.html) on the PATH; the server reads
   pictures without it
 - For the *Model view*: Nibbler server 0.3.0 or newer (the setup installs the latest; with an
   older server the page says to update it)
 
-You don't have to check any of this yourself: the setup does, and tells you what's missing. The
-details are on the [server's page](https://github.com/HelgeMagnusKeck/Nibbler#requirements).
+You don't have to check any of this yourself: the setup does, and tells you what's missing. It
+also checks the memory the GPU's share leaves Windows, and at its end asks the server whether the
+model fits this PC's memory as it is (servers after 0.4.2); where not, it says which share to set.
+If the model still does not load, Home shows the server's own reason. The details are on the
+[server's page](https://github.com/HelgeMagnusKeck/Nibbler#requirements).
 
 ## Getting started
 
@@ -152,7 +158,9 @@ details are on the [server's page](https://github.com/HelgeMagnusKeck/Nibbler#re
 ## Against other engines
 
 The same coding tests, the same 4-bit model and the same laptop (the Surface Laptop Ultra), in tokens per second.
-All three were measured on 2026-12-17, Nibbler as server 0.4.2 with its speed options. The prose row is a second
+All three were measured on 2026-12-17, Nibbler as server 0.4.2 with its speed options; Nibbler's two prefill rows
+are of 2026-12-19, as server 0.4.3 with its new `--prompt-hc2` on as well (*Faster hyper-connections while reading*
+in the app's settings). The prose row is a second
 test by script: a short story, an essay, an explanation and a letter, and a passage translated into German.
 
 | Test (C++ / C# / JS) | Nibbler | Basalt 0.8.0 | llama.cpp b13358 |
@@ -163,12 +171,12 @@ test by script: a short story, an essay, an explanation and a letter, and a pass
 | Write tests | 235-289 | 161-206 | 51-66 |
 | Think, then code | 174-182 | 99-119 | 46-51 |
 | Write prose: story, essay, letter, translation | 128-160 | 77-91 | 40-48 |
-| Prefill: read a 32K-token prompt | 7,867 | 7,198 | 2,547 |
-| Prefill: read a 1M-token prompt | 5,093 | 4,051 | out of GPU memory |
+| Prefill: read a 32K-token prompt | 8,298 | 7,198 | 2,547 |
+| Prefill: read a 1M-token prompt | 5,582 | 4,051 | out of GPU memory |
 | 8 requests at once, all together | 572 | 481 | 134 |
 
-Nibbler writes faster than both in every test, prose too. In prefill (reading the prompt) Nibbler and Basalt are close, with
-Nibbler ahead at most lengths and a quarter faster at 1M tokens. Every number, the longer reads up to 1M tokens and charts for every test
+Nibbler writes faster than both in every test, prose too. In prefill (reading the prompt) Nibbler and Basalt are close up to 256K tokens, with
+Nibbler ahead at every length but 8K, and more than a third faster at 1M tokens. Every number, the longer reads up to 1M tokens and charts for every test
 are on the server's [Benchmarks](https://github.com/HelgeMagnusKeck/Nibbler/blob/HEAD/BENCHMARKS.md) page.
 
 ## Fast without shrinking the model

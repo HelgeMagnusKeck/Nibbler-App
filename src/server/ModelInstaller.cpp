@@ -172,6 +172,85 @@ std::string gigabytes(int64_t bytes)
     return format("%.1f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
 }
 
+bool sameName(const std::string& a, const std::string& b)
+{
+    return toLower(a) == toLower(b);
+}
+
+// Whether two folders are one on disk, whatever their paths say: a
+// junction, a mapped drive or a subst reach the same folder under another
+// name. False where either cannot be opened.
+bool sameDirectory(const std::string& a, const std::string& b)
+{
+    const auto identity = [](const std::string& path, BY_HANDLE_FILE_INFORMATION* info) {
+        HANDLE handle = CreateFileW(wide(path).c_str(), 0,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+            return false;
+        const BOOL ok = GetFileInformationByHandle(handle, info);
+        CloseHandle(handle);
+        return ok != FALSE;
+    };
+    BY_HANDLE_FILE_INFORMATION first {};
+    BY_HANDLE_FILE_INFORMATION second {};
+    return identity(a, &first) && identity(b, &second)
+        && first.dwVolumeSerialNumber == second.dwVolumeSerialNumber
+        && first.nFileIndexHigh == second.nFileIndexHigh
+        && first.nFileIndexLow == second.nFileIndexLow;
+}
+
+bool isWeightsName(const std::string& lowerName)
+{
+    return lowerName.size() > 12 && lowerName.ends_with(".safetensors");
+}
+
+bool isWeightsPartName(const std::string& lowerName)
+{
+    return lowerName.size() > 17 && lowerName.ends_with(".safetensors.part");
+}
+
+// The model folder a job or a look goes by: the one given, as a full
+// path. None where it stands for no folder of the manifest's, or names
+// the models folder's own -- the files are simply where they always are.
+ModelFolder effectiveFolder(const ServerLayout& layout, const ModelManifest& manifest,
+                            const ModelFolder& given)
+{
+    ModelFolder place;
+    if (!given.isSet())
+        return place;
+    const std::string folder = ModelFolder::normalized(given.folder);
+    const bool named = std::any_of(manifest.files.begin(), manifest.files.end(),
+                                   [&](const ModelFile& file) {
+                                       return sameName(file.dir, given.dir);
+                                   });
+    if (folder.empty() || !named
+        || ModelFolder::same(folder, layout.modelsDir() + "/" + given.dir))
+        return place;
+    place.dir = given.dir;
+    place.folder = folder;
+    return place;
+}
+
+// The files of a copy of the checkpoint in <models>\<dir> that go once a
+// model folder's files are right: `names` (lower case), every
+// *.safetensors, and the .part of either.
+bool isOwnCopyFile(const std::string& lowerName, const std::set<std::string>& names)
+{
+    if (isWeightsName(lowerName) || isWeightsPartName(lowerName) || names.count(lowerName))
+        return true;
+    return lowerName.size() > 5 && lowerName.ends_with(".part")
+        && names.count(lowerName.substr(0, lowerName.size() - 5));
+}
+
+std::set<std::string> lowerNames(const std::vector<std::string>& names)
+{
+    std::set<std::string> out;
+    for (const std::string& name : names)
+        out.insert(toLower(name));
+    return out;
+}
+
 // What a read through stream() came to.
 struct StreamResult {
     bool ok = false;
@@ -453,8 +532,10 @@ struct SourceIndex {
     bool cancelled = false;
 };
 
+// `targetVolumes`: for each manifest file, the volume it goes to.
 SourceIndex indexFolder(const std::string& folder, const ModelManifest& manifest,
-                        const std::string& modelsDir, const std::string& targetVolume,
+                        const std::string& modelsDir,
+                        const std::vector<std::string>& targetVolumes,
                         const std::function<bool()>& cancelled,
                         const std::function<void()>& onStep = {})
 {
@@ -502,7 +583,7 @@ SourceIndex indexFolder(const std::string& folder, const ModelManifest& manifest
                 continue;
             Candidate candidate { path, size, false };
             const std::string volume = volumeOfFolder(Paths::parentDir(path));
-            candidate.sameVolume = !volume.empty() && volume == targetVolume;
+            candidate.sameVolume = !volume.empty() && volume == targetVolumes[i];
             index.byFile[i].push_back(std::move(candidate));
         }
     }
@@ -888,7 +969,9 @@ std::string failureMessage(const std::vector<std::pair<std::string, std::string>
 // Removes from the manifest's folders every *.safetensors (and .part of
 // one) the manifest does not name: the server loads every .safetensors in
 // a folder, and an older version's file would be loaded with the new ones.
-void removeStaleFiles(const ModelInstallOptions& options)
+// Not from a model folder, which is the user's: a job there is refused
+// before it begins where such a file is (foreignWeights()).
+void removeStaleFiles(const ModelInstallOptions& options, const ModelFolder& place)
 {
     std::set<std::string> known;
     std::set<std::string> dirs;
@@ -897,6 +980,8 @@ void removeStaleFiles(const ModelInstallOptions& options)
         dirs.insert(file.dir);
     }
     for (const std::string& dir : dirs) {
+        if (place.isSet() && sameName(dir, place.dir))
+            continue;
         std::error_code ec;
         const std::string folder = options.layout.modelsDir() + "/" + dir;
         for (fs::directory_iterator it(Paths::toFsPath(folder), ec), end; !ec && it != end;
@@ -906,8 +991,8 @@ void removeStaleFiles(const ModelInstallOptions& options)
                 continue;
             const std::string name = Paths::fromFsPath(it->path().filename());
             const std::string lower = toLower(name);
-            const bool weights = lower.size() > 12 && lower.ends_with(".safetensors");
-            const bool part = lower.size() > 17 && lower.ends_with(".safetensors.part");
+            const bool weights = isWeightsName(lower);
+            const bool part = isWeightsPartName(lower);
             if (!weights && !part)
                 continue;
             const std::string rel = toLower(dir) + "/" + lower;
@@ -923,7 +1008,102 @@ void removeStaleFiles(const ModelInstallOptions& options)
     }
 }
 
+// The names a copy of the checkpoint in <models>\<dir> is made of, lower
+// case: the ones the job was given, else the manifest's own for `dir`.
+std::set<std::string> ownCopyNamesOf(const ModelInstallOptions& options, const std::string& dir)
+{
+    if (!options.ownCopyNames.empty())
+        return lowerNames(options.ownCopyNames);
+    std::set<std::string> names;
+    for (const ModelFile& file : options.manifest.files)
+        if (sameName(file.dir, dir))
+            names.insert(toLower(file.name));
+    return names;
+}
+
+// With the model folder's files all in place and checked: the copy of the
+// checkpoint in the models folder goes, and its folder with it where
+// nothing else is in it. Nothing is removed where that folder is the
+// model folder under another name (a junction): those are the very files
+// in use.
+void removeOwnCopy(const ModelInstallOptions& options, const ModelFolder& place)
+{
+    const std::string folder = options.layout.modelsDir() + "/" + place.dir;
+    if (!isDirectory(folder))
+        return;
+    if (sameDirectory(folder, place.folder)) {
+        logInfo(lcServer) << "model files: models/" + place.dir
+                          << "is the model folder itself; nothing is removed there";
+        return;
+    }
+    const std::set<std::string> names = ownCopyNamesOf(options, place.dir);
+    std::vector<std::string> doomed;
+    std::error_code ec;
+    for (fs::directory_iterator it(Paths::toFsPath(folder), ec), end; !ec && it != end;
+         it.increment(ec)) {
+        std::error_code entryError;
+        if (!it->is_regular_file(entryError))
+            continue;
+        const std::string name = Paths::fromFsPath(it->path().filename());
+        if (isOwnCopyFile(toLower(name), names))
+            doomed.push_back(name);
+    }
+    int removed = 0;
+    int64_t bytes = 0;
+    for (const std::string& name : doomed) {
+        const int64_t size = fileSize(folder + "/" + name);
+        std::string why;
+        if (removeFile(folder + "/" + name, &why)) {
+            ++removed;
+            bytes += std::max<int64_t>(size, 0);
+        } else {
+            logWarning(lcServer) << "could not remove" << place.dir + "/" + name
+                                 << "(" + why + ")";
+        }
+    }
+    // Only an empty folder goes; one that holds anything else stays.
+    RemoveDirectoryW(wide(folder).c_str());
+    if (removed > 0)
+        logInfo(lcServer) << "model files: removed the copy in models/" + place.dir
+                          << "(" + std::to_string(removed) + " files, " + gigabytes(bytes)
+                                 + "): the model folder's files are the ones in use";
+}
+
+std::string foreignMessage(const std::string& folder, const std::string& name)
+{
+    return "The folder " + Paths::toNative(folder) + " also holds " + name
+         + ", which is not one of this checkpoint's files: the server would load it with the "
+           "model. Choose a folder that holds only this checkpoint's files.";
+}
+
 } // namespace
+
+// ---------------------------------------------------------------------
+// ModelFolder
+// ---------------------------------------------------------------------
+
+std::string ModelFolder::folderOf(const ServerLayout& layout, const std::string& ofDir) const
+{
+    if (isSet() && sameName(ofDir, dir))
+        return folder;
+    return layout.modelsDir() + "/" + ofDir;
+}
+
+std::string ModelFolder::pathOf(const ServerLayout& layout, const ModelFile& file) const
+{
+    return folderOf(layout, file.dir) + "/" + file.name;
+}
+
+std::string ModelFolder::normalized(const std::string& path)
+{
+    const std::string text = trimmed(path);
+    return text.empty() ? std::string() : absolutePath(text);
+}
+
+bool ModelFolder::same(const std::string& a, const std::string& b)
+{
+    return toLower(normalized(a)) == toLower(normalized(b));
+}
 
 // ---------------------------------------------------------------------
 // ModelInstaller
@@ -1004,7 +1184,35 @@ ModelInstallResult ModelInstaller::run(
     if (!Paths::makePath(modelsDir))
         return stop("The folder for the model files could not be created: "
                     + Paths::toNative(modelsDir) + ".");
-    const std::string targetVolume = volumeOf(modelsDir);
+
+    // The checkpoint's files in a folder of the user's own, where the job
+    // names one. Refused before anything is touched where that folder
+    // holds weights that are not this checkpoint's: the server would load
+    // them, and they are not this job's to delete.
+    const ModelFolder place = effectiveFolder(options.layout, options.manifest,
+                                              options.modelFolder);
+    if (place.isSet()) {
+        if (!Paths::makePath(place.folder))
+            return stop("The folder " + Paths::toNative(place.folder)
+                        + " could not be created.");
+        const std::string foreign = foreignWeights(place.folder, options.manifest, place.dir);
+        if (!foreign.empty())
+            return stop(foreignMessage(place.folder, foreign));
+        logInfo(lcServer) << "model files:" << place.dir << "in the model folder"
+                          << loggablePath(place.folder);
+    }
+
+    // The volume each file goes to: what can be hard linked there.
+    std::map<std::string, std::string> volumeOfTarget;
+    std::vector<std::string> targetVolumes(files.size());
+    for (size_t i = 0; i < files.size(); ++i) {
+        const std::string folder = place.folderOf(options.layout, files[i].dir);
+        const auto known = volumeOfTarget.find(folder);
+        if (known == volumeOfTarget.end())
+            targetVolumes[i] = volumeOfTarget[folder] = volumeOf(folder);
+        else
+            targetVolumes[i] = known->second;
+    }
 
     VerifiedCache cache;
     if (!cache.load(options.layout.verifiedCacheFile()))
@@ -1020,24 +1228,38 @@ ModelInstallResult ModelInstaller::run(
                         + " could not be found.");
         logInfo(lcServer) << "model files: looking for them under"
                           << loggablePath(options.sourceFolder);
-        index = indexFolder(options.sourceFolder, options.manifest, modelsDir, targetVolume,
+        index = indexFolder(options.sourceFolder, options.manifest, modelsDir, targetVolumes,
                             cancelled, [&] { tracker.report(); });
         if (index.cancelled)
             return stopCancelled();
     }
 
     // The plan: what each file needs, from sizes and the cache alone.
+    // What each volume has to take, and gets back as wrong files go: the
+    // models folder's and the model folder's may be two.
+    struct Room {
+        // An existing folder on the volume, to ask it for its free space.
+        std::string probe;
+        int64_t needed = 0;
+        int64_t reclaimed = 0;
+        bool modelFolder = false;
+    };
+    std::map<std::string, Room> rooms;
+
     std::vector<Plan> plans(files.size());
-    int64_t needed = 0;
-    int64_t reclaimed = 0;
     for (size_t i = 0; i < files.size(); ++i) {
         const ModelFile& file = files[i];
+        const bool inModelFolder = place.isSet() && sameName(file.dir, place.dir);
         Plan& plan = plans[i];
         plan.file = &file;
         plan.key = file.key();
-        plan.dest = modelsDir + "/" + file.dir + "/" + file.name;
+        plan.dest = place.pathOf(options.layout, file);
         plan.part = plan.dest + ".part";
         plan.present = fileSize(plan.dest);
+        Room& room = rooms[targetVolumes[i]];
+        if (room.probe.empty() || inModelFolder)
+            room.probe = inModelFolder ? place.folder : modelsDir;
+        room.modelFolder = room.modelFolder || inModelFolder;
 
         if (plan.present == file.size) {
             const bool trusted = cache.isVerified(plan.key, plan.dest, file.sha256);
@@ -1046,20 +1268,34 @@ ModelInstallResult ModelInstaller::run(
         } else {
             plan.action = Action::Fetch;
             if (plan.present > 0)
-                reclaimed += plan.present;
+                room.reclaimed += plan.present;
         }
 
+        const auto onTargetVolume = [&](const std::string& path) {
+            const std::string volume = volumeOf(path);
+            return !volume.empty() && volume == targetVolumes[i];
+        };
         if (file.bundled && !options.bundleFolder.empty()) {
             const std::string bundled =
                 absolutePath(options.bundleFolder) + "/" + file.dir + "/" + file.name;
-            if (fileSize(bundled) == file.size && !isInside(bundled, modelsDir)) {
-                const std::string volume = volumeOf(bundled);
-                plan.candidates.push_back(
-                    { bundled, file.size, !volume.empty() && volume == targetVolume });
-            }
+            if (fileSize(bundled) == file.size && !isInside(bundled, modelsDir)
+                && !sameName(bundled, plan.dest))
+                plan.candidates.push_back({ bundled, file.size, onTargetVolume(bundled) });
         }
+        // The file itself, found where the source folder holds the model
+        // folder, is no candidate for its own place.
         for (const Candidate& candidate : index.byFile[i])
-            plan.candidates.push_back(candidate);
+            if (!sameName(candidate.path, plan.dest))
+                plan.candidates.push_back(candidate);
+        if (inModelFolder) {
+            // The copy in the models folder: there already, so nothing it
+            // has is downloaded again. Those that can be linked go first.
+            const std::string own = modelsDir + "/" + file.dir + "/" + file.name;
+            if (fileSize(own) == file.size)
+                plan.candidates.push_back({ own, file.size, onTargetVolume(own) });
+            std::stable_partition(plan.candidates.begin(), plan.candidates.end(),
+                                  [](const Candidate& c) { return c.sameVolume; });
+        }
 
         if (plan.action != Action::Fetch)
             continue;
@@ -1073,27 +1309,30 @@ ModelInstallResult ModelInstaller::run(
         } else {
             plan.weight = 0;
         }
-        needed += plan.needs;
+        room.needed += plan.needs;
     }
 
     // Enough room for what is still to come, before any of it comes.
-    ULARGE_INTEGER available {};
-    if (needed > 0
-        && GetDiskFreeSpaceExW(wide(modelsDir + "/").c_str(), &available, nullptr, nullptr)) {
+    for (const auto& [volume, room] : rooms) {
+        ULARGE_INTEGER available {};
+        if (room.needed <= 0
+            || !GetDiskFreeSpaceExW(wide(room.probe + "/").c_str(), &available, nullptr, nullptr))
+            continue;
         const int64_t free = static_cast<int64_t>(
             std::min<uint64_t>(available.QuadPart,
                                static_cast<uint64_t>(std::numeric_limits<int64_t>::max())));
-        if (needed > free + reclaimed) {
-            for (const Plan& plan : plans)
-                if (plan.action == Action::Fetch)
-                    result.failed.push_back(plan.key);
-            const std::string root = volumeRoot(modelsDir);
-            const std::string drive = Paths::toNative(root.empty() ? modelsDir : root);
-            return stop("There is not enough free space on " + drive
-                        + " for the model files: they need " + gigabytes(needed - reclaimed)
-                        + " more, and " + gigabytes(free)
-                        + " are free. Free some space, or install to another drive.");
-        }
+        if (room.needed <= free + room.reclaimed)
+            continue;
+        for (const Plan& plan : plans)
+            if (plan.action == Action::Fetch)
+                result.failed.push_back(plan.key);
+        const std::string root = volumeRoot(room.probe);
+        const std::string drive = Paths::toNative(root.empty() ? room.probe : root);
+        return stop("There is not enough free space on " + drive
+                    + " for the model files: they need " + gigabytes(room.needed - room.reclaimed)
+                    + " more, and " + gigabytes(free) + " are free. Free some space, or "
+                    + (room.modelFolder ? "choose a folder on another drive."
+                                        : "install to another drive."));
     }
 
     for (const Plan& plan : plans)
@@ -1158,8 +1397,12 @@ ModelInstallResult ModelInstaller::run(
 
     // Only once every file is in place: after a switch of checkpoint the
     // other one's shards go here, and a run that failed part way keeps
-    // them -- and the cache's word on them -- for a switch back.
-    removeStaleFiles(options);
+    // them -- and the cache's word on them -- for a switch back. With a
+    // model folder, the copy in the models folder goes here as well, and
+    // not a moment before: until now it was the one whole checkpoint.
+    removeStaleFiles(options, place);
+    if (place.isSet())
+        removeOwnCopy(options, place);
     std::vector<std::string> known;
     for (const ModelFile& file : files)
         known.push_back(file.key());
@@ -1178,15 +1421,17 @@ ModelInstallResult ModelInstaller::run(
 }
 
 ModelInstaller::Status ModelInstaller::inspect(const ServerLayout& layout,
-                                               const ModelManifest& manifest)
+                                               const ModelManifest& manifest,
+                                               const ModelFolder& modelFolder)
 {
     Status status;
     VerifiedCache cache;
     cache.load(layout.verifiedCacheFile());
+    const ModelFolder place = effectiveFolder(layout, manifest, modelFolder);
     for (const ModelFile& file : manifest.files) {
         ++status.files;
         status.bytesTotal += file.size;
-        const std::string dest = layout.modelsDir() + "/" + file.dir + "/" + file.name;
+        const std::string dest = place.pathOf(layout, file);
         if (fileSize(dest) != file.size) {
             // As planDownloads() resumes it: a .part no longer than the file.
             const int64_t part = fileSize(dest + ".part");
@@ -1205,16 +1450,20 @@ ModelInstaller::Status ModelInstaller::inspect(const ServerLayout& layout,
 }
 
 std::string ModelInstaller::checkpointInPlace(const ServerLayout& layout,
-                                              const ModelManifest& manifest)
+                                              const ModelManifest& manifest,
+                                              const std::string& modelFolder)
 {
     if (!manifest.checkpoints)
         return {};
+    ModelFolder place;
+    if (!trimmed(modelFolder).empty()) {
+        place.dir = manifest.checkpoints->dir;
+        place.folder = ModelFolder::normalized(modelFolder);
+    }
     for (const ModelCheckpoint& choice : manifest.checkpoints->choices) {
         const bool all = std::all_of(choice.files.begin(), choice.files.end(),
                                      [&](const ModelFile& file) {
-                                         return fileSize(layout.modelsDir() + "/" + file.dir + "/"
-                                                         + file.name)
-                                             == file.size;
+                                         return fileSize(place.pathOf(layout, file)) == file.size;
                                      });
         if (all)
             return choice.id;
@@ -1223,30 +1472,83 @@ std::string ModelInstaller::checkpointInPlace(const ServerLayout& layout,
 }
 
 std::string ModelInstaller::preferredCheckpoint(const ServerLayout& layout,
-                                                const ModelManifest& manifest)
+                                                const ModelManifest& manifest,
+                                                const std::string& modelFolder)
 {
     if (!manifest.checkpoints)
         return {};
-    const std::string there = checkpointInPlace(layout, manifest);
+    const std::string there = checkpointInPlace(layout, manifest, modelFolder);
     return there.empty() ? manifest.checkpoints->defaultId : there;
+}
+
+std::string ModelInstaller::foreignWeights(const std::string& folder,
+                                           const ModelManifest& manifest, const std::string& dir)
+{
+    std::set<std::string> known;
+    for (const ModelFile& file : manifest.files)
+        if (sameName(file.dir, dir))
+            known.insert(toLower(file.name));
+    // The first by name, so the same folder gives the same answer.
+    std::string foreign;
+    std::error_code ec;
+    for (fs::directory_iterator it(Paths::toFsPath(folder), ec), end; !ec && it != end;
+         it.increment(ec)) {
+        std::error_code entryError;
+        if (!it->is_regular_file(entryError))
+            continue;
+        const std::string name = Paths::fromFsPath(it->path().filename());
+        const std::string lower = toLower(name);
+        if (!isWeightsName(lower) || known.count(lower))
+            continue;
+        if (foreign.empty() || lower < toLower(foreign))
+            foreign = name;
+    }
+    return foreign;
+}
+
+int64_t ModelInstaller::ownCopyBytes(const ServerLayout& layout, const std::string& dir,
+                                     const std::vector<std::string>& names)
+{
+    const std::set<std::string> lower = lowerNames(names);
+    int64_t bytes = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(Paths::toFsPath(layout.modelsDir() + "/" + dir), ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code entryError;
+        if (!it->is_regular_file(entryError))
+            continue;
+        if (!isOwnCopyFile(toLower(Paths::fromFsPath(it->path().filename())), lower))
+            continue;
+        const auto size = it->file_size(entryError);
+        if (!entryError)
+            bytes += static_cast<int64_t>(size);
+    }
+    return bytes;
 }
 
 ModelInstaller::SourceScan ModelInstaller::scanSource(const std::string& folder,
                                                       const ModelManifest& manifest,
                                                       const ServerLayout& layout,
-                                                      const std::function<bool()>& cancelled)
+                                                      const std::function<bool()>& cancelled,
+                                                      const std::string& modelDir)
 {
     SourceScan scan;
     scan.files = static_cast<int>(manifest.files.size());
     SourceIndex index;
     if (isDirectory(folder))
-        index = indexFolder(folder, manifest, layout.modelsDir(), volumeOf(layout.modelsDir()),
+        index = indexFolder(folder, manifest, layout.modelsDir(),
+                            std::vector<std::string>(manifest.files.size(),
+                                                     volumeOf(layout.modelsDir())),
                             cancelled);
     else
         index.byFile.resize(manifest.files.size());
     for (size_t i = 0; i < manifest.files.size(); ++i) {
         const ModelFile& file = manifest.files[i];
         const std::vector<Candidate>& candidates = index.byFile[i];
+        const bool inPlace =
+            fileSize(layout.modelsDir() + "/" + file.dir + "/" + file.name) == file.size;
+        if (inPlace)
+            ++scan.inPlace;
         if (candidates.empty()) {
             scan.missing.push_back(file.key());
             continue;
@@ -1255,6 +1557,50 @@ ModelInstaller::SourceScan ModelInstaller::scanSource(const std::string& folder,
         scan.bytes += file.size;
         if (candidates.front().sameVolume)
             ++scan.sameVolume;
+        if (!inPlace) {
+            ++scan.toTake;
+            scan.bytesToTake += file.size;
+        }
+    }
+
+    if (modelDir.empty())
+        return scan;
+    // The model folder: of the folders that hold files of `modelDir`, the
+    // one with the most of them; of several with as many, the nearest to
+    // the folder chosen.
+    struct Holder {
+        std::string folder;
+        int found = 0;
+        int64_t bytes = 0;
+    };
+    std::map<std::string, Holder> holders;
+    for (size_t i = 0; i < manifest.files.size(); ++i) {
+        const ModelFile& file = manifest.files[i];
+        if (!sameName(file.dir, modelDir))
+            continue;
+        ++scan.modelFiles;
+        std::set<std::string> counted;
+        for (const Candidate& candidate : index.byFile[i]) {
+            const std::string parent = Paths::parentDir(candidate.path);
+            if (!counted.insert(toLower(parent)).second)
+                continue;
+            Holder& holder = holders[toLower(parent)];
+            holder.folder = parent;
+            ++holder.found;
+            holder.bytes += file.size;
+        }
+    }
+    const Holder* best = nullptr;
+    for (const auto& [key, holder] : holders) {
+        if (!best || holder.found > best->found
+            || (holder.found == best->found && holder.folder.size() < best->folder.size()))
+            best = &holder;
+    }
+    if (best) {
+        scan.modelFolder = absolutePath(best->folder);
+        scan.modelFound = best->found;
+        scan.modelBytes = best->bytes;
+        scan.foreign = foreignWeights(scan.modelFolder, manifest, modelDir);
     }
     return scan;
 }

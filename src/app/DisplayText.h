@@ -74,6 +74,48 @@ std::string modelFile(const ModelInstallProgress& progress);
 // The model job's progress, 0 to 1; -1 while it cannot say.
 double modelFraction(const ModelInstallProgress& progress);
 
+// What a folder of model files the user picked holds, for the line under
+// it: of the `needed` files not in place yet, `found` are in the folder,
+// `byteCount` in all. "Found all 17 files (45.3 GB). Each is checked as it is
+// taken."; "Found 5 of 7 files (30.1 GB). The others are downloaded.";
+// "No model files were found in this folder." With `othersInPlace` --
+// the installation has some of the model's files already, as after a
+// switch of checkpoint -- the files are those "still needed".
+std::string modelSource(int needed, int found, int64_t byteCount, bool othersInPlace);
+
+// Where the checkpoint's files are, by name: "Nibbler's folder" for the
+// installation's own (`folder` empty), else the folder as Windows writes
+// it ("D:\Models\nvidia-Qwen4-35B-NVFP4").
+std::string modelFolderName(const std::string& folder);
+
+// The Model step's line under "The model is in place": which checkpoint
+// (`checkpointName`; "" where the server offers no choice), where its
+// files are (`folder`; "" for the installation's own), and how much
+// there is. "The NVIDIA checkpoint in D:\Models\nvidia: 45.1 GB in 10
+// files, checked."; "In Nibbler's folder: 45.3 GB in 17 files, checked."
+std::string modelInPlace(const std::string& checkpointName, const std::string& folder,
+                         int64_t byteCount, int files);
+
+// A folder of the user's own to be used where it is, for the line under
+// it: of the checkpoint's `files`, `found` are in it, `byteCount` in
+// all. "Found all 7 files (43.7 GB). They are used where they are.";
+// "Found 3 of 7 files (20.1 GB). The others are downloaded to this
+// folder."; "None of the model's files were found in this folder."
+// `foreign` names a *.safetensors there that is not the checkpoint's:
+// the folder is refused (modelFolderRefused()).
+std::string modelFolderUse(int files, int found, int64_t byteCount, const std::string& foreign);
+// Why a folder that also holds `foreign`, a *.safetensors that is not the
+// checkpoint's, cannot be the model folder.
+std::string modelFolderRefused(const std::string& foreign);
+
+// What a job that takes a folder of the user's into use does to the copy
+// in the installation's own folder: "The copy in Nibbler's folder (43.7
+// GB) is removed once the folder's files are checked."
+std::string modelCopyRemoved(int64_t byteCount);
+// What a job that leaves `folder` for another place does to its files:
+// "The files in D:\Models\nvidia stay where they are."
+std::string modelFilesStay(const std::string& folder);
+
 // The same for installing the server's program: "Downloading the server",
 // "Checking the download", "Unpacking", "Installing", "Installed"; the
 // bytes of the download, the files of the install.

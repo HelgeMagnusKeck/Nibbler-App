@@ -173,6 +173,7 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.largePromptChunks = s.promptChunk == L::kPromptChunkLarge;
     form.kv8 = s.kv8;
     form.promptR16 = s.promptR16;
+    form.promptHc2 = s.promptHc2;
     form.promptGdnc = s.promptGdnc;
     form.promptK4x2 = s.promptK4x2;
     form.promptA16 = s.promptA16;
@@ -215,6 +216,7 @@ bool SettingsForm::isDefault(SettingsField field) const
     case SettingsField::PromptChunk: return largePromptChunks == d.largePromptChunks;
     case SettingsField::Kv8: return kv8 == d.kv8;
     case SettingsField::PromptR16: return promptR16 == d.promptR16;
+    case SettingsField::PromptHc2: return promptHc2 == d.promptHc2;
     case SettingsField::PromptGdnc: return promptGdnc == d.promptGdnc;
     case SettingsField::PromptK4x2: return promptK4x2 == d.promptK4x2;
     case SettingsField::PromptA16: return promptA16 == d.promptA16;
@@ -260,6 +262,7 @@ void SettingsForm::resetField(SettingsField field)
     case SettingsField::PromptChunk: largePromptChunks = d.largePromptChunks; break;
     case SettingsField::Kv8: kv8 = d.kv8; break;
     case SettingsField::PromptR16: promptR16 = d.promptR16; break;
+    case SettingsField::PromptHc2: promptHc2 = d.promptHc2; break;
     case SettingsField::PromptGdnc: promptGdnc = d.promptGdnc; break;
     case SettingsField::PromptK4x2: promptK4x2 = d.promptK4x2; break;
     case SettingsField::PromptA16: promptA16 = d.promptA16; break;
@@ -377,6 +380,7 @@ std::string SettingsForm::problem(SettingsField field,
     case SettingsField::PromptChunk:
     case SettingsField::Kv8:
     case SettingsField::PromptR16:
+    case SettingsField::PromptHc2:
     case SettingsField::PromptGdnc:
     case SettingsField::PromptK4x2:
     case SettingsField::PromptA16:
@@ -451,6 +455,7 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     s.promptChunk = largePromptChunks ? L::kPromptChunkLarge : 0;
     s.kv8 = kv8;
     s.promptR16 = promptR16;
+    s.promptHc2 = promptHc2;
     s.promptGdnc = promptGdnc;
     s.promptK4x2 = promptK4x2;
     s.promptA16 = promptA16;
@@ -480,6 +485,7 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::PromptChunk: return "--prompt-chunk";
     case SettingsField::Kv8: return "--kv8";
     case SettingsField::PromptR16: return "--prompt-r16";
+    case SettingsField::PromptHc2: return "--prompt-hc2";
     case SettingsField::PromptGdnc: return "--prompt-gdnc";
     case SettingsField::PromptK4x2: return "--prompt-k4x2";
     case SettingsField::PromptA16: return "--prompt-a16";
@@ -499,14 +505,112 @@ const std::vector<SettingsField>& SettingsForm::allFields()
         SettingsField::AllowedHosts,   SettingsField::TrustedOrigins, SettingsField::Ctx,
         SettingsField::Slots,          SettingsField::KvGib,        SettingsField::W4File,
         SettingsField::PromptK8,       SettingsField::PromptChunk,  SettingsField::Kv8,
-        SettingsField::PromptR16,      SettingsField::PromptGdnc,   SettingsField::PromptK4x2,
-        SettingsField::PromptA16,      SettingsField::PromptK8Min,  SettingsField::CopyWide,
-        SettingsField::SnapStride,     SettingsField::HostCacheGib, SettingsField::QsaKey16,
-        SettingsField::Images,         SettingsField::ImageFetch,   SettingsField::ImageMaxPixels,
-        SettingsField::ImageCacheMib,  SettingsField::ThinkingLoop, SettingsField::AnswerRoom,
-        SettingsField::Alias,          SettingsField::BuildInfo,    SettingsField::LateSystemAsUser,
+        SettingsField::PromptR16,      SettingsField::PromptHc2,    SettingsField::PromptGdnc,
+        SettingsField::PromptK4x2,     SettingsField::PromptA16,    SettingsField::PromptK8Min,
+        SettingsField::CopyWide,       SettingsField::SnapStride,   SettingsField::HostCacheGib,
+        SettingsField::QsaKey16,       SettingsField::Images,       SettingsField::ImageFetch,
+        SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib, SettingsField::ThinkingLoop,
+        SettingsField::AnswerRoom,     SettingsField::Alias,        SettingsField::BuildInfo,
+        SettingsField::LateSystemAsUser,
     };
     return fields;
+}
+
+namespace {
+
+// The Performance card's switches, as one value to compare and to set.
+struct PerformanceSwitches {
+    bool promptK8, largePromptChunks, kv8, promptR16, promptHc2, promptGdnc, promptK4x2, promptA16,
+        shortPromptsK8, copyWide, snapStride, qsaKey16;
+    bool operator==(const PerformanceSwitches&) const = default;
+};
+
+PerformanceSwitches switchesOf(const SettingsForm& f)
+{
+    return { f.promptK8 != "off", f.largePromptChunks, f.kv8, f.promptR16, f.promptHc2,
+             f.promptGdnc, f.promptK4x2, f.promptA16, f.shortPromptsK8, f.copyWide,
+             f.snapStride, f.qsaKey16 };
+}
+
+PerformanceSwitches switchesFor(PerformancePreset preset)
+{
+    const PerformanceSwitches d = switchesOf(SettingsForm::defaults());
+    PerformanceSwitches s = d;
+    switch (preset) {
+    case PerformancePreset::Reading:
+        // Everything that reads prompts faster; the 8-bit path for short
+        // prompts too is for testing, so it stays off.
+        s.promptK8 = s.largePromptChunks = s.kv8 = s.promptR16 = s.promptHc2 = s.promptGdnc =
+            s.promptK4x2 = s.promptA16 = s.snapStride = true;
+        break;
+    case PerformancePreset::Writing:
+        s.qsaKey16 = true;
+        break;
+    case PerformancePreset::Editing:
+        s.copyWide = s.qsaKey16 = true;
+        break;
+    case PerformancePreset::Everything:
+        s = { true, true, true, true, true, true, true, true, true, true, true, true };
+        break;
+    case PerformancePreset::Default:
+    case PerformancePreset::Custom:
+        break;
+    }
+    return s;
+}
+
+} // namespace
+
+PerformancePreset SettingsForm::performancePreset() const
+{
+    const PerformanceSwitches now = switchesOf(*this);
+    for (const PerformancePreset preset : performancePresets())
+        if (preset != PerformancePreset::Custom && switchesFor(preset) == now)
+            return preset;
+    return PerformancePreset::Custom;
+}
+
+void SettingsForm::applyPerformancePreset(PerformancePreset preset)
+{
+    if (preset == PerformancePreset::Custom)
+        return;
+    const PerformanceSwitches s = switchesFor(preset);
+    // On is the server's own default for the 8-bit prompt path: its key
+    // left out of settings.json, as the page's switch does it.
+    promptK8 = s.promptK8 ? std::string() : std::string("off");
+    largePromptChunks = s.largePromptChunks;
+    kv8 = s.kv8;
+    promptR16 = s.promptR16;
+    promptHc2 = s.promptHc2;
+    promptGdnc = s.promptGdnc;
+    promptK4x2 = s.promptK4x2;
+    promptA16 = s.promptA16;
+    shortPromptsK8 = s.shortPromptsK8;
+    copyWide = s.copyWide;
+    snapStride = s.snapStride;
+    qsaKey16 = s.qsaKey16;
+}
+
+const std::vector<PerformancePreset>& SettingsForm::performancePresets()
+{
+    static const std::vector<PerformancePreset> all = {
+        PerformancePreset::Default, PerformancePreset::Reading, PerformancePreset::Writing,
+        PerformancePreset::Editing, PerformancePreset::Everything, PerformancePreset::Custom,
+    };
+    return all;
+}
+
+const char* SettingsForm::presetName(PerformancePreset preset)
+{
+    switch (preset) {
+    case PerformancePreset::Default: return "Default";
+    case PerformancePreset::Reading: return "Faster reading";
+    case PerformancePreset::Writing: return "Faster writing";
+    case PerformancePreset::Editing: return "Faster editing";
+    case PerformancePreset::Everything: return "Everything on";
+    case PerformancePreset::Custom: return "Custom";
+    }
+    return "";
 }
 
 } // namespace nibbler
