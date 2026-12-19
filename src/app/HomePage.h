@@ -69,6 +69,8 @@ public:
     // Run the setup again: to repair the installation, update the model or
     // move it.
     Signal<> setupRequested;
+    // "Update to <version>": the server's new release, installed now.
+    Signal<> serverUpdateRequested;
 
 protected:
     void showEvent() override;

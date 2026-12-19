@@ -1127,3 +1127,139 @@ NIBBLER_TEST_CASE(theNetworkWithoutAKeyIsSaidToBeOpen)
     NIBBLER_COMPARE(saved.listen, std::string("0.0.0.0"));
     NIBBLER_COMPARE(saved.apiKey, std::string("secret"));
 }
+
+// ---------------------------------------------------------------------
+// The server's update from Home
+// ---------------------------------------------------------------------
+
+// "Update to <version>" on Home updates the server: it asks for the update
+// itself, not for the setup's first step (where the user had to find the
+// Server step and its button). The setup's Server step then starts the job
+// at once; a loaded model is unloaded first. GitHub is a loopback server
+// whose package is missing, so the job fails: the step says so, and Home is
+// not brought back as after a good update.
+NIBBLER_TEST_CASE(updateOnHomeUpdatesTheServerAndUnloadsTheModelFirst)
+{
+    TempDir dir("nibbler-update");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    Paths::makePath(root + "/bin");
+    std::error_code copied;
+    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(root + "/bin/nibbler.exe"),
+                               copied);
+    NIBBLER_VERIFY(!copied);
+    writeText(root + "/package.json", R"({"version": "0.4.3", "commit": "abc1234"})");
+    writeText(root + "/settings.json", "{\"port\": " + std::to_string(freePort()) + "}");
+    writeManifest(root, true);
+    const std::string earlier = dir.path() + "/Earlier";
+    writeText(earlier + "/model-00001-of-00011.safetensors", kRadixShard);
+    writeText(earlier + "/model.safetensors", kDrafter);
+
+    // The newest release on the loopback GitHub: 0.4.4, whose zip is not there.
+    int downloads = 0;
+    LoopbackHttpServer github([&downloads](const LoopbackHttpServer::Request& request) {
+        LoopbackHttpServer::Reply reply;
+        if (request.path.rfind("/download/", 0) == 0) {
+            ++downloads;
+            reply.status = 404;
+            reply.body = "no such file";
+            return reply;
+        }
+        reply.contentType = "application/json";
+        return reply;
+    });
+    const std::string releaseJson
+        = "{\"tag_name\":\"v0.4.4\",\"name\":\"Nibbler 0.4.4\",\"html_url\":\"https://github.com/HelgeMagnusKeck/"
+          "Nibbler/releases/tag/v0.4.4\",\"published_at\":\"2026-12-19T13:58:11Z\",\"assets\":[{\"name\":"
+          "\"Nibbler-0.4.4-win-arm64.zip\",\"size\":1000,\"browser_download_url\":\""
+          + github.url("/download/Nibbler-0.4.4-win-arm64.zip") + "\",\"digest\":\"sha256:" + std::string(64, 'a')
+          + "\"}]}";
+    LoopbackHttpServer api([&releaseJson](const LoopbackHttpServer::Request&) {
+        LoopbackHttpServer::Reply reply;
+        reply.contentType = "application/json";
+        reply.body = releaseJson;
+        return reply;
+    });
+
+    ServerController controller(settings.server());
+    StopAtEnd stopAtEnd { controller };
+    int installs = 0;
+    PackageResult installed;
+    ScopedConnection installedConnection = controller.serverInstallFinished.connect([&](const PackageResult& r) {
+        installed = r;
+        ++installs;
+    });
+    int models = 0;
+    ScopedConnection modelConnection = controller.modelInstallFinished.connect([&](const ModelInstallResult&) {
+        ++models;
+    });
+    NIBBLER_VERIFY(controller.installModels(earlier, "radixark"));
+    NIBBLER_VERIFY(waitFor([&models] { return models == 1; }));
+    NIBBLER_VERIFY(controller.installation().ready());
+    controller.setReleaseUrl(api.url("/latest"));
+    controller.fetchRelease();
+    NIBBLER_VERIFY(waitFor([&] { return !controller.releaseFetching(); }));
+    NIBBLER_VERIFY(controller.updateAvailable());
+
+    // Home: the button asks for the update, not for the setup.
+    HomePage home(&controller, settings.server(), nullptr, nullptr);
+    home.setGeometry(Rect(0, 0, 900, 900));
+    home.activateLayout();
+    int setupAsked = 0, updateAsked = 0;
+    ScopedConnection setupConnection = home.setupRequested.connect([&setupAsked] { ++setupAsked; });
+    ScopedConnection updateConnection = home.serverUpdateRequested.connect([&updateAsked] { ++updateAsked; });
+    PushButton* update = button(&home, "Update to 0.4.4");
+    NIBBLER_VERIFY(update && update->isEnabled());
+    update->clicked.emit();
+    NIBBLER_COMPARE(updateAsked, 1);
+    NIBBLER_COMPARE(setupAsked, 0);
+
+    // The model loaded: Home's info bar offers the update anyway, and says
+    // the model is unloaded for it.
+    controller.start();
+    NIBBLER_VERIFY(waitFor([&] { return controller.status().state == ServerState::Running; }, 30));
+    home.activateLayout();
+    {
+        std::vector<InfoBar*> bars;
+        collect(static_cast<Widget*>(&home), bars);
+        bool said = false;
+        for (const InfoBar* bar : bars)
+            said = said || (bar->message() == "Nibbler server 0.4.4 is out. The update unloads the model and loads "
+                                               "it again."
+                            && bar->action() == "Update");
+        NIBBLER_VERIFY(said);
+    }
+
+    // The setup's Server step, the update started at once: the model is
+    // unloaded first, then the package is fetched.
+    SetupPage setup(&controller, settings.server(), nullptr);
+    setup.setGeometry(Rect(0, 0, 900, 680));
+    int updated = 0;
+    ScopedConnection updatedConnection = setup.serverUpdated.connect([&updated](bool) { ++updated; });
+    setup.updateServer();
+    setup.activateLayout();
+    NIBBLER_VERIFY(setup.currentStep() == SetupPage::ServerStep);
+    NIBBLER_VERIFY(controller.status().state == ServerState::Stopping);
+    NIBBLER_VERIFY(shown(labelSaying(&setup, "Unloading the model for the update to 0.4.4"), &setup));
+    NIBBLER_VERIFY(!button(&setup, "Next")->isEnabled());
+    NIBBLER_VERIFY(waitFor([&installs] { return installs == 1; }, 30));
+    NIBBLER_VERIFY(controller.status().state == ServerState::Stopped);
+    NIBBLER_VERIFY(downloads >= 1);
+    // It failed (no package): the step says so, and Home is not brought back.
+    NIBBLER_VERIFY(!installed.ok && !installed.cancelled);
+    setup.activateLayout();
+    NIBBLER_COMPARE(updated, 0);
+    NIBBLER_VERIFY(setup.currentStep() == SetupPage::ServerStep);
+    NIBBLER_VERIFY(shownInfoBar(&setup) != nullptr);
+
+    // With the model unloaded the job starts at once, and the Server step's
+    // own Update button is there to try again.
+    setup.updateServer();
+    NIBBLER_VERIFY(controller.serverInstallRunning() || installs == 2);
+    NIBBLER_VERIFY(waitFor([&installs] { return installs == 2; }, 30));
+    NIBBLER_COMPARE(updated, 0);
+    setup.activateLayout();
+    PushButton* again = button(&setup, "Update");
+    NIBBLER_VERIFY(again && shown(again, &setup) && again->isEnabled());
+}

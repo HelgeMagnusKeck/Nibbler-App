@@ -85,6 +85,19 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
             m_controller->start();
     });
     m_home->setupRequested.connect(this, [this] { showSetup(); });
+    m_home->serverUpdateRequested.connect(this, [this] {
+        // The setup's window and its Server step, the update running in it.
+        m_nav->hide();
+        m_setup->show();
+        m_window->setFixedWindowSize(kSetupWindowSize);
+        m_window->present();
+        m_setup->updateServer();
+    });
+    m_setup->serverUpdated.connect(this, [this](bool reload) {
+        showHome();
+        if (reload)
+            m_controller->start();
+    });
 
     // The tray icon's flyout.
     m_flyout = std::make_unique<TrayFlyout>();

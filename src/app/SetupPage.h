@@ -69,6 +69,11 @@ public:
 
     // Starts over at the first step.
     void restart();
+    // Home's "Update to <version>": the Server step, and the update started
+    // at once. A loaded model is unloaded first (Windows does not let a
+    // running server's files be replaced) and loaded again afterwards;
+    // `serverUpdated` says when it is through.
+    void updateServer();
     Step currentStep() const { return m_step; }
     // Shows `step` as Next and Back do, whatever the steps before it say:
     // for the tests.
@@ -84,6 +89,9 @@ public:
 
     // Finish: the setup is through. `loadNow`: the model is to be loaded.
     Signal<bool> finished;
+    // The update updateServer() began is installed. `reload`: the model was
+    // loaded before it and is to be loaded again.
+    Signal<bool> serverUpdated;
 
 protected:
     void resizeEvent(const Size& oldSize, const Size& newSize) override;
@@ -122,6 +130,9 @@ private:
     void chooseModelFolder();
     void chooseDownloadFolder();
     void startModelJob();
+    // Installs the release on offer, the model unloaded first where it is
+    // loaded.
+    void startServerJob();
     CheckRow& checkRow(size_t index);
 
     // Where the download on offer puts the checkpoint's files: the folder
@@ -173,6 +184,13 @@ private:
     InfoBar* m_serverInfo;
     std::string m_serverError;
     bool m_serverCancelled = false;
+    // The model is being unloaded for the server's update, which starts
+    // once the server has stopped.
+    bool m_serverJobAfterUnload = false;
+    // The update came from Home (updateServer): when it is through, back
+    // there; `m_reloadAfterUpdate`: with the model loaded again.
+    bool m_updateFromHome = false;
+    bool m_reloadAfterUpdate = false;
 
     // Model: the choice of checkpoint, where the manifest offers one.
     struct CheckpointRow {

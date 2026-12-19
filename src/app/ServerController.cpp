@@ -420,9 +420,9 @@ void ServerController::fetchRelease()
     m_releaseFetching = true;
     m_releaseError.clear();
     releaseChanged.emit();
-    m_releaseTask.start([this](const std::atomic<bool>&) {
+    m_releaseTask.start([this, url = m_releaseUrl](const std::atomic<bool>&) {
         std::string error;
-        std::optional<ServerReleaseInfo> found = ServerRelease::fetchLatest(&error);
+        std::optional<ServerReleaseInfo> found = ServerRelease::fetchLatest(&error, url);
         postSelf([this, found = std::move(found), error = std::move(error)] {
             m_releaseFetching = false;
             if (found) {

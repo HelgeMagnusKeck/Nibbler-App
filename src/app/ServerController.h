@@ -135,6 +135,9 @@ public:
     // ---- the server's release ----
     // Asks GitHub for the latest release.
     void fetchRelease();
+    // Where fetchRelease asks (GitHub's API by default): the tests' own
+    // loopback server.
+    void setReleaseUrl(std::string url) { m_releaseUrl = std::move(url); }
     bool releaseFetching() const { return m_releaseFetching; }
     const std::optional<ServerReleaseInfo>& release() const { return m_release; }
     const std::string& releaseError() const { return m_releaseError; }
@@ -286,6 +289,7 @@ private:
 
     BackgroundTask m_releaseTask;
     bool m_releaseFetching = false;
+    std::string m_releaseUrl = ServerRelease::kLatestUrl;
     std::optional<ServerReleaseInfo> m_release;
     std::string m_releaseError;
 

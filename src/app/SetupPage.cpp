@@ -159,6 +159,18 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
         refresh();
     });
     m_controller->statusChanged.connect(this, [this](const ServerStatus& status) {
+        // The server's update that waited for the model to be unloaded.
+        if (m_serverJobAfterUnload && status.state == ServerState::Stopped) {
+            m_serverJobAfterUnload = false;
+            startServerJob();
+            return;
+        }
+        if (m_serverJobAfterUnload && status.state != ServerState::Stopping) {
+            m_serverJobAfterUnload = false;
+            m_reloadAfterUpdate = false;
+            m_serverError = status.error.empty() ? std::string("The model could not be unloaded.")
+                                                 : status.error;
+        }
         // The model job that waited for the model to be unloaded.
         if (m_modelJobAfterUnload && status.state == ServerState::Stopped) {
             m_modelJobAfterUnload = false;
@@ -189,6 +201,15 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
         m_serverCancelled = result.cancelled;
         m_serverError = result.ok || result.cancelled ? std::string() : result.error;
         refresh();
+        // Begun on Home: back there once it is in. A failure or a cancel
+        // stays here, where the step says what happened.
+        if (m_updateFromHome) {
+            m_updateFromHome = false;
+            const bool reload = m_reloadAfterUpdate;
+            m_reloadAfterUpdate = false;
+            if (result.ok)
+                serverUpdated.emit(reload);
+        }
     });
 
     m_controller->modelSourceScanned.connect(
@@ -333,12 +354,7 @@ void SetupPage::buildServerStep(Widget* page)
         } else if (!m_controller->release()) {
             m_controller->fetchRelease();
         } else {
-            m_serverError.clear();
-            m_serverCancelled = false;
-            m_serverProgress->setIndeterminate(true);
-            m_serverProgressText->setText("Starting");
-            if (m_controller->installServer())
-                refresh();
+            startServerJob();
         }
     });
     m_serverInfo->actionClicked.connect(this, [this] {
@@ -572,12 +588,51 @@ void SetupPage::restart()
     m_changing = false;
     m_downloadPicked.reset();
     m_modelJobAfterUnload = false;
+    m_serverJobAfterUnload = false;
+    m_updateFromHome = false;
+    m_reloadAfterUpdate = false;
     m_controller->reinspect();
     if (m_settings)
         m_loadOnStart->setChecked(m_settings->startOnLaunch());
     showStep(PcStep);
     if (!m_controller->pcCheckRunning())
         m_controller->checkPc();
+}
+
+void SetupPage::updateServer()
+{
+    m_serverError.clear();
+    m_serverCancelled = false;
+    m_serverJobAfterUnload = false;
+    m_controller->reinspect();
+    showStep(ServerStep);
+    if (m_controller->serverInstallRunning() || !m_controller->updateAvailable())
+        return;   // running already, or nothing to update to: the step says which
+    m_updateFromHome = true;
+    m_reloadAfterUpdate = m_controller->serverActive();
+    startServerJob();
+}
+
+void SetupPage::startServerJob()
+{
+    m_serverError.clear();
+    m_serverCancelled = false;
+    if (m_controller->serverActive()) {
+        // As for the model's files: Windows does not let a running server's
+        // program be replaced. Unloaded first; the job starts when the
+        // server has stopped (statusChanged).
+        m_serverJobAfterUnload = true;
+        m_controller->stop();
+        refresh();
+        return;
+    }
+    m_serverProgress->setIndeterminate(true);
+    m_serverProgressText->setText("Starting");
+    if (!m_controller->installServer()) {
+        m_updateFromHome = false;
+        m_reloadAfterUpdate = false;
+    }
+    refresh();
 }
 
 void SetupPage::showStep(Step step)
@@ -702,15 +757,19 @@ void SetupPage::refreshServer()
             : "Nibbler server " + installed.server.version;
         m_serverGlyph->setKind(StatusGlyph::Kind::Success);
         m_serverTitle->setText(version + " is installed");
-        if (m_controller->updateAvailable()) {
+        if (m_serverJobAfterUnload) {
+            m_serverDetail->setText(release ? "Unloading the model for the update to " + release->version
+                                            : std::string("Unloading the model for the update"));
+            m_serverAction->hide();
+        } else if (m_controller->updateAvailable()) {
             m_serverDetail->setText("Version " + release->version + " is available.");
             m_serverAction->setText("Update");
             m_serverAction->setKind(PushButton::Kind::Standard);
             m_serverAction->show();
-            m_serverAction->setEnabled(!m_controller->serverActive());
+            m_serverAction->setEnabled(true);
             if (m_controller->serverActive())
                 m_serverDetail->setText("Version " + release->version
-                                        + " is available. Unload the model to update.");
+                                        + " is available. Updating unloads the model first.");
         } else {
             m_serverDetail->setText(fetching ? std::string("Looking for updates")
                                              : std::string("This is the latest version."));
@@ -1140,7 +1199,7 @@ void SetupPage::refreshFooter()
 {
     const ServerController::Installation& installed = m_controller->installation();
     m_back->setVisible(m_step != PcStep);
-    m_back->setEnabled(!m_controller->installing() && !m_modelJobAfterUnload);
+    m_back->setEnabled(!m_controller->installing() && !m_modelJobAfterUnload && !m_serverJobAfterUnload);
     m_next->setText(m_step == DoneStep ? "Finish" : "Next");
 
     bool canGoOn = false;
@@ -1150,7 +1209,7 @@ void SetupPage::refreshFooter()
             && PcCheck::allPassed(m_controller->pcCheck());
         break;
     case ServerStep:
-        canGoOn = installed.serverPresent() && !m_controller->serverInstallRunning();
+        canGoOn = installed.serverPresent() && !m_controller->serverInstallRunning() && !m_serverJobAfterUnload;
         break;
     case ModelStep:
         // The checkpoint picked is the one in place: with the other one

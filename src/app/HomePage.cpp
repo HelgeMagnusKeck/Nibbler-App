@@ -213,9 +213,11 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
 
     m_toggle->clicked.connect(this, [this] { m_controller->toggle(); });
     m_checkUpdates->clicked.connect(this, [this] {
-        // A new server out: the setup brings it; else look again.
+        // A new server out: installed now (the setup's Server step shows
+        // it, and the model is unloaded for it and loaded again); else look
+        // again.
         if (m_controller->updateAvailable())
-            setupRequested.emit();
+            serverUpdateRequested.emit();
         else
             m_controller->fetchRelease();
     });
@@ -227,8 +229,8 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
     });
     setup->clicked.connect(this, [this] { setupRequested.emit(); });
     m_info->actionClicked.connect(this, [this] {
-        if (m_controller->updateAvailable() && !m_controller->serverActive())
-            setupRequested.emit();
+        if (m_controller->updateAvailable() && m_controller->installation().ready())
+            serverUpdateRequested.emit();
         else if (!m_controller->installation().ready())
             setupRequested.emit();
         else
@@ -504,9 +506,9 @@ void HomePage::refresh(const ServerStatus& status)
         m_info->setTitle("An update is available");
         m_info->setMessage(m_controller->serverActive()
                                ? "Nibbler server " + m_controller->release()->version
-                                   + " is out. Unload the model to update."
+                                   + " is out. The update unloads the model and loads it again."
                                : "Nibbler server " + m_controller->release()->version + " is out.");
-        m_info->setAction(m_controller->serverActive() ? "" : "Update");
+        m_info->setAction("Update");
         m_info->show();
     } else {
         m_info->hide();
