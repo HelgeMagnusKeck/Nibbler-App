@@ -10,9 +10,18 @@
 #include <imgui_internal.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+#ifndef _WIN32
+#define GLFW_EXPOSE_NATIVE_X11
+#include <GLFW/glfw3native.h>
+#undef Status
+#undef None
+#undef Bool
+#undef CursorShape
+#endif
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 
 namespace nibbler {
@@ -283,6 +292,16 @@ void* Window::platformHandle() const
 
 void* Window::platformHandleRaw() const
 {
+#ifndef _WIN32
+    // ImGui's GLFW backend names no X11 window for a viewport; the X11
+    // window's id, which is what the platform code on Linux takes.
+    void* glfw = platformHandle();
+    if (!glfw || !ImGui::GetCurrentContext())
+        return nullptr;
+    if (!isPopup() && !ImGui::GetMainViewport()->PlatformHandle)
+        return nullptr;
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(glfwGetX11Window(static_cast<GLFWwindow*>(glfw))));
+#else
     if (isPopup())
         return m_viewport && m_viewport->PlatformHandle ? m_viewport->PlatformHandleRaw : nullptr;
     // None before the backend has given the main viewport its window:
@@ -293,6 +312,7 @@ void* Window::platformHandleRaw() const
     if (!viewport || !viewport->PlatformHandle)
         return nullptr;
     return viewport->PlatformHandleRaw;
+#endif
 }
 
 void Window::forgetWidget(Widget* widget)

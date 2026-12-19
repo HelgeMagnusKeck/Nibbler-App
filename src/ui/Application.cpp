@@ -13,7 +13,11 @@
 #include "icons/IconEngine.h"
 #include "platform/Renderer.h"
 #include "platform/NativeWindow.h"
+#ifdef _WIN32
 #include "platform/NativeWindowWin.h"
+#else
+#include "platform/NativeAppIconLinux.h"
+#endif
 #include "platform/DisplayScale.h"
 #include "ui/ScreenMap.h"
 #define GLFW_INCLUDE_NONE
@@ -24,6 +28,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <utility>
+#include <vector>
 
 namespace nibbler {
 
@@ -117,9 +122,17 @@ void showWindowHook(ImGuiViewport* viewport)
 // null, and nothing of either left, where one of them would not start.
 GLFWwindow* openMainWindow(const std::string& title, const Size& size)
 {
+#ifdef _WIN32
     // No client API: Direct3D draws into a swap chain of its own
     // (D3D11Renderer), and GLFW is left to do nothing but carry the window.
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+#else
+    // The window's class names its desktop entry (nibbler-app.desktop,
+    // StartupWMClass), so the dock shows the entry's name and icon for it;
+    // the hint holds for the popups GLFW creates after it as well.
+    glfwWindowHintString(GLFW_X11_CLASS_NAME, "nibbler-app");
+    glfwWindowHintString(GLFW_X11_INSTANCE_NAME, "nibbler-app");
+#endif
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     // Frameless: the application draws its own title bar (MainWindow), and
     // NativeWindow keeps it a normal application window to the shell.
@@ -132,9 +145,28 @@ GLFWwindow* openMainWindow(const std::string& title, const Size& size)
         return nullptr;
     }
 
+#ifdef _WIN32
     // InitForOther: the window carries no GLFW context for the backend to
     // make current and swap.
     ImGui_ImplGlfw_InitForOther(window, true);
+#else
+    // OpenGL (GlRenderer): the backend makes each popup's window with a
+    // context that shares the main window's, and makes it current and swaps
+    // it as it draws.
+    ImGui_ImplGlfw_InitForOpenGL(window, true);
+    // The window's icon, for the dock and the window switcher: no
+    // executable carries one here, so the mark is drawn at the sizes they
+    // ask for.
+    {
+        std::vector<NibblerLinux::IconPixels> icons;
+        for (const int size : { 16, 24, 32, 48, 64, 128, 256 })
+            icons.push_back(NibblerLinux::applicationIcon(size));
+        std::vector<GLFWimage> images;
+        for (NibblerLinux::IconPixels& icon : icons)
+            images.push_back(GLFWimage { icon.width, icon.height, icon.rgba.data() });
+        glfwSetWindowIcon(window, static_cast<int>(images.size()), images.data());
+    }
+#endif
     // Logical units from here on: see DisplayScale.h.
     DisplayScale::install(window);
     ImGuiPlatformIO& io = ImGui::GetPlatformIO();
@@ -168,8 +200,10 @@ Application::Application(const std::string& title, const Size& initialSize)
         logCritical(lcApp) << "GLFW failed to initialise";
         std::abort();
     }
+#ifdef _WIN32
     // The loop's waits are only as fine as the system timer.
     NativeWindow::beginFineTimer();
+#endif
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -229,7 +263,9 @@ Application::~Application()
     FontManager::instance().shutdown();
     glfwDestroyWindow(m_glfwWindow);
     glfwTerminate();
+#ifdef _WIN32
     NativeWindow::endFineTimer();
+#endif
     s_instance = nullptr;
 }
 

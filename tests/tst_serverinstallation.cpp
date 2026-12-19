@@ -23,6 +23,14 @@ std::string rootIn(const TempDir& dir)
     return Paths::fromFsPath(std::filesystem::path(dir.path())) + "/Nibbler J\xc3\xb6rg";
 }
 
+// The line end settings.json is written with: Windows' as install.ps1
+// writes it, Linux's as install.sh does.
+#ifdef _WIN32
+const std::string kEol = "\r\n";
+#else
+const std::string kEol = "\n";
+#endif
+
 std::string fileText(const std::string& path)
 {
     std::string out;
@@ -100,6 +108,28 @@ NIBBLER_TEST_CASE(inspectReadsPackageJsonWithBom)
     NIBBLER_COMPARE(server.version, std::string("0.2.0"));
     NIBBLER_COMPARE(server.vcRuntime, std::string("14.44"));
 }
+
+#ifndef _WIN32
+// The Linux package's package.json, as tools/release/package.sh writes it:
+// the C library and the CUDA version the server needs; the program is
+// bin/nibbler.
+NIBBLER_TEST_CASE(inspectReadsTheLinuxPackageJson)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+    NIBBLER_VERIFY(layout.exe().ends_with("/bin/nibbler"));
+    NIBBLER_VERIFY(writeText(layout.exe(), "\x7f" "ELF"));
+    NIBBLER_VERIFY(writeText(layout.packageFile(),
+                             "{\n  \"name\": \"Nibbler\",\n  \"version\": \"0.4.4\",\n  \"glibc\": \"2.39\",\n"
+                             "  \"cuda\": \"13.5\",\n  \"bin\": [\"nibbler\"]\n}\n"));
+    const InstalledServer server = ServerInstallation::inspect(layout);
+    NIBBLER_VERIFY(server.present);
+    NIBBLER_COMPARE(server.version, std::string("0.4.4"));
+    NIBBLER_COMPARE(server.glibc, std::string("2.39"));
+    NIBBLER_COMPARE(server.cuda, std::string("13.5"));
+}
+#endif
 
 NIBBLER_TEST_CASE(inspectIgnoresBrokenPackageJson)
 {
@@ -233,16 +263,22 @@ NIBBLER_TEST_CASE(writeNewSettings)
     const std::string text = fileText(layout.settingsFile());
     NIBBLER_COMPARE(keysOf(text),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
-    NIBBLER_VERIFY(text.rfind("{\r\n", 0) == 0);
-    NIBBLER_VERIFY(text.size() >= 4 && text.substr(text.size() - 3) == "}\r\n");
+    NIBBLER_VERIFY(text.rfind("{" + kEol, 0) == 0);
+    NIBBLER_VERIFY(text.size() >= 4 && text.substr(text.size() - 1 - kEol.size()) == "}" + kEol);
+#ifdef _WIN32
     NIBBLER_VERIFY(text.find("\r\n") != std::string::npos);
     NIBBLER_VERIFY(text.find('\n') == text.find("\r\n") + 1);
+#else
+    NIBBLER_VERIFY(text.find('\r') == std::string::npos);
+#endif
     NIBBLER_VERIFY(text.find("\"port\": 8085") != std::string::npos);
     NIBBLER_VERIFY(text.find("\"listen\": \"127.0.0.1\"") != std::string::npos);
 
+#ifdef _WIN32
     // Every line break is a Windows one.
     for (size_t at = text.find('\n'); at != std::string::npos; at = text.find('\n', at + 1))
         NIBBLER_VERIFY(at > 0 && text[at - 1] == '\r');
+#endif
 
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == ServerSettings());
 }
@@ -264,7 +300,7 @@ NIBBLER_TEST_CASE(writtenSettingsReadBack)
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == settings);
     // kvGib, not 0, is written, and as a whole number.
     const std::string text = fileText(layout.settingsFile());
-    NIBBLER_VERIFY(text.find("\"kvGib\": 6\r\n") != std::string::npos);
+    NIBBLER_VERIFY(text.find("\"kvGib\": 6" + kEol) != std::string::npos);
     const std::vector<std::string> keys = keysOf(text);
     NIBBLER_VERIFY(!keys.empty());
     NIBBLER_COMPARE(keys.back(), std::string("kvGib"));

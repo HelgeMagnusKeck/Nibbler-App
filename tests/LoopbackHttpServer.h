@@ -24,11 +24,18 @@
 //     });
 //     auto response = Http::get(server.url("/x"));
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -44,12 +51,21 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
 #pragma comment(lib, "ws2_32.lib")
+#endif
 
 namespace nibbler::test {
 
 class LoopbackHttpServer
 {
+#ifndef _WIN32
+    // A socket is a file descriptor here.
+    using SOCKET = int;
+    static constexpr int INVALID_SOCKET = -1;
+    static void closesocket(int s) { ::close(s); }
+#endif
+
 public:
     struct Request {
         std::string method;
@@ -80,9 +96,13 @@ public:
 
     explicit LoopbackHttpServer(Handler handler) : m_handler(std::move(handler))
     {
+#ifdef _WIN32
         WSADATA data;
         WSAStartup(MAKEWORD(2, 2), &data);
         m_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+#else
+        m_listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+#endif
         sockaddr_in address = {};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -91,7 +111,11 @@ public:
             || bind(m_listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0
             || listen(m_listener, SOMAXCONN) != 0)
             return;
+#ifdef _WIN32
         int length = sizeof(address);
+#else
+        socklen_t length = sizeof(address);
+#endif
         getsockname(m_listener, reinterpret_cast<sockaddr*>(&address), &length);
         m_port = ntohs(address.sin_port);
         m_acceptor = std::thread([this] { acceptLoop(); });
@@ -100,6 +124,11 @@ public:
     ~LoopbackHttpServer()
     {
         m_stopping = true;
+#ifndef _WIN32
+        // Wakes the accept() that waits on it, which closing alone does not.
+        if (m_listener != INVALID_SOCKET)
+            shutdown(m_listener, SHUT_RDWR);
+#endif
         if (m_listener != INVALID_SOCKET)
             closesocket(m_listener);
         if (m_acceptor.joinable())
@@ -111,7 +140,9 @@ public:
         }
         for (std::thread& t : workers)
             t.join();
+#ifdef _WIN32
         WSACleanup();
+#endif
     }
 
     LoopbackHttpServer(const LoopbackHttpServer&) = delete;
@@ -151,7 +182,12 @@ private:
     static bool sendAll(SOCKET s, const char* data, size_t size)
     {
         while (size > 0) {
+#ifdef _WIN32
             const int sent = send(s, data, static_cast<int>(std::min<size_t>(size, 1 << 20)), 0);
+#else
+            // A peer that has gone is an error here, not a SIGPIPE.
+            const ssize_t sent = send(s, data, std::min<size_t>(size, 1 << 20), MSG_NOSIGNAL);
+#endif
             if (sent <= 0)
                 return false;
             data += sent;
@@ -165,7 +201,7 @@ private:
         std::string head;
         char buffer[4096];
         while (head.find("\r\n\r\n") == std::string::npos && head.size() < 65536) {
-            const int got = recv(client, buffer, sizeof(buffer), 0);
+            const auto got = recv(client, buffer, sizeof(buffer), 0);
             if (got <= 0)
                 break;
             head.append(buffer, static_cast<size_t>(got));
@@ -249,7 +285,11 @@ private:
                     std::this_thread::sleep_for(std::chrono::milliseconds(reply.delayMs));
             }
         }
+#ifdef _WIN32
         shutdown(client, SD_BOTH);
+#else
+        shutdown(client, SHUT_RDWR);
+#endif
         closesocket(client);
     }
 

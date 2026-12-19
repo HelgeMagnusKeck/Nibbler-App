@@ -1,0 +1,552 @@
+// What the server's settings cost in memory, from its dry run: the bars
+// and the plans run for them in the background.
+#include "MemoryPreview.h"
+
+#include "core/utils/StringUtils.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+
+namespace nibbler {
+
+namespace {
+
+using MemoryView::kGiB;
+
+// Under this a difference is no difference: the figures have one decimal.
+constexpr double kNoChangeBytes = 0.05 * kGiB;
+
+// The server's rule for a cache it sizes itself (src/engine/memplan.h):
+// 4 GiB at least, 16 at most, what the share leaves above the engine's
+// block and a 6 GiB reserve; 1 GiB where even 4 do not fit.
+constexpr double kKvAutoMinGiB = 4.0;
+constexpr double kKvAutoMaxGiB = 16.0;
+constexpr double kKvAutoReserveGiB = 6.0;
+constexpr double kKvAutoFloorGiB = 1.0;
+constexpr double kKvAutoHeadroomGiB = 1.0;
+// Its resume points where it sizes them: 64 where the cache grew past 4
+// GiB and the pinned room has 4 GiB to spare, else 32 (fewer, halved,
+// where those do not fit, down to 8).
+constexpr int kSnapAuto = 32;
+constexpr int kSnapAutoLarge = 64;
+constexpr int kSnapAutoMin = 8;
+constexpr double kPinnedGrowRoomGiB = 4.0;
+// What the display and the driver keep of the share, and the margins the
+// server keeps beside the pinned memory (src/engine/memplan.cpp).
+constexpr double kShareOverheadBytes = 2.5 * kGiB;
+constexpr double kSegmentMarginBytes = 1.0 * kGiB;
+constexpr double kUnifiedMarginBytes = 2.0 * kGiB;
+
+// The pinned memory's name: Windows' on Windows; on Linux the system's.
+#ifdef _WIN32
+constexpr const char* kPinnedMemory = "Windows memory";
+constexpr const char* kPinnedShort = "RAM";
+#else
+constexpr const char* kPinnedMemory = "pinned system memory";
+constexpr const char* kPinnedShort = "RAM";
+#endif
+
+std::string signedGb(double bytes)
+{
+    // The minus sign, not the hyphen: U+2212.
+    return format("%s%.1f GB", bytes < 0 ? "\xe2\x88\x92" : "+", std::fabs(bytes) / kGiB);
+}
+
+bool changes(double bytes)
+{
+    return std::fabs(bytes) >= kNoChangeBytes;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------
+// The bars
+// ---------------------------------------------------------------------
+
+double MemoryBarModel::needBytes() const
+{
+    double sum = 0;
+    for (const MemorySegment& part : parts)
+        sum += part.bytes;
+    return sum;
+}
+
+double MemoryBarModel::freeBytes() const
+{
+    return capacityBytes - othersBytes - needBytes();
+}
+
+namespace MemoryView {
+
+std::string gb(double bytes)
+{
+    return format("%.1f GB", bytes / kGiB);
+}
+
+namespace {
+
+// The cache an automatic plan would have had with nothing loaded, by the
+// server's rule, and the sums that follow from it.
+MemoryPlan resizedCache(const MemoryPlan& plan)
+{
+    MemoryPlan out = plan;
+    const double kvBytes = plan.kvGib * kGiB;
+    // The engine's block without the cache: its buffers.
+    const double engineRest = std::max(0.0, plan.deviceEngineBytes - kvBytes);
+    const double fixed = plan.deviceWeightsBytes + engineRest + plan.deviceVisionBytes;
+    // What is free of the share with nothing loaded: the share less the
+    // display's part; on unified memory less the pinned memory too, which
+    // comes out of the same memory first.
+    double free = plan.facts.gpuShareBytes - kShareOverheadBytes;
+    if (plan.unified)
+        free -= plan.pinnedBytes;
+    const double blockMin = fixed + kKvAutoMinGiB * kGiB;
+    const double spare = free - blockMin - kKvAutoReserveGiB * kGiB;
+    const double shortBy = blockMin + kKvAutoHeadroomGiB * kGiB - free;
+    double kv = kKvAutoMinGiB;
+    if (spare > 0)
+        kv = std::min(kKvAutoMaxGiB, kKvAutoMinGiB + spare / kGiB);
+    else if (shortBy > 0)
+        kv = std::max(kKvAutoFloorGiB, kKvAutoMinGiB - shortBy / kGiB);
+    if (plan.kvGib > 0)
+        out.kvTokens = static_cast<int64_t>(std::llround(static_cast<double>(plan.kvTokens) * kv / plan.kvGib));
+    out.kvGib = kv;
+    out.deviceEngineBytes = engineRest + kv * kGiB;
+    if (out.engineKvPoolBytes >= 0)
+        out.engineKvPoolBytes = kv * kGiB;
+    out.deviceBytes = plan.deviceBytes + (kv - plan.kvGib) * kGiB;
+    return out;
+}
+
+} // namespace
+
+MemoryPlan asIfUnloaded(const MemoryPlan& plan)
+{
+    MemoryPlan out = plan;
+    if (!plan.hasParts || plan.facts.gpuShareBytes <= 0)
+        return out;
+    // A cache passed as the one of a plan made with nothing loaded stands;
+    // one the server sized from the little that was free is sized again.
+    if (plan.kvAuto && !plan.kvFromUnloaded)
+        out = resizedCache(plan);
+    const double kv = out.kvGib;
+
+    // The resume points the server would take with that cache, where it
+    // chooses them: by the room the GPU can map (or the memory, without
+    // that figure), as with nothing loaded.
+    if (plan.snapshotsAuto && plan.snapshots > 0) {
+        const double each = plan.pinnedSnapshotsBytes / plan.snapshots;
+        const double rest = plan.pinnedBytes - plan.pinnedSnapshotsBytes;
+        double room = plan.facts.sharedGpuBytes > 0 ? plan.facts.sharedGpuBytes - kSegmentMarginBytes
+                                                    : plan.facts.windowsBytes - kUnifiedMarginBytes;
+        if (plan.unified)
+            room -= out.deviceBytes;
+        int n = kSnapAuto;
+        if (plan.kvAuto && kv > kKvAutoMinGiB && rest + kSnapAutoLarge * each + kPinnedGrowRoomGiB * kGiB <= room)
+            n = kSnapAutoLarge;
+        while (n > kSnapAutoMin && rest + n * each > room)
+            n /= 2;
+        out.snapshots = n;
+        out.pinnedSnapshotsBytes = n * each;
+        out.pinnedBytes = rest + n * each;
+    }
+    return out;
+}
+
+MemoryPicture picture(const MemoryPlan& source, bool loaded)
+{
+    const MemoryPlan plan = loaded ? asIfUnloaded(source) : source;
+    MemoryPicture out;
+    out.loaded = loaded;
+    out.unified = plan.unified;
+    out.deviceBytes = plan.deviceBytes;
+    out.pinnedBytes = plan.pinnedBytes;
+    out.kvGib = plan.kvGib;
+    out.kvTokens = plan.kvTokens;
+    out.kvAuto = plan.kvAuto;
+    out.snapshots = plan.snapshots;
+    out.snapshotsBytes = plan.pinnedSnapshotsBytes;
+
+    std::vector<MemorySegment> device;
+    std::vector<MemorySegment> pinned;
+    if (plan.hasParts) {
+        // The cache as the server names it, where it does; else its size.
+        const double kv = plan.engineKvPoolBytes >= 0 ? plan.engineKvPoolBytes : plan.kvGib * kGiB;
+        device = {
+            { "Model", plan.deviceWeightsBytes, MemoryColour::First },
+            { "Conversation cache", std::min(kv, plan.deviceEngineBytes), MemoryColour::Second },
+            { "Working memory", std::max(0.0, plan.deviceEngineBytes - kv), MemoryColour::Third },
+        };
+        // The lookup tables, where they are kept on the GPU (--tables-gpu).
+        if (plan.deviceTablesBytes > 0)
+            device.insert(device.begin() + 1, { "Model tables", plan.deviceTablesBytes, MemoryColour::First });
+        if (plan.deviceVisionBytes > 0)
+            device.push_back({ "Pictures and videos", plan.deviceVisionBytes, MemoryColour::Fourth });
+        pinned = { { "Model tables", plan.pinnedTablesBytes, MemoryColour::First } };
+        if (plan.pinnedSnapshotsBytes > 0)
+            pinned.push_back({ "Resume points", plan.pinnedSnapshotsBytes, MemoryColour::Second });
+        if (plan.pinnedHostTierBytes > 0)
+            pinned.push_back({ "Evicted conversations", plan.pinnedHostTierBytes, MemoryColour::Fourth });
+        pinned.push_back({ "Buffers", plan.pinnedBuffersBytes, MemoryColour::Third });
+    } else {
+        device = { { "Model and conversation cache", plan.deviceBytes, MemoryColour::First } };
+        pinned = { { "Model tables and more", plan.pinnedBytes, MemoryColour::Second } };
+    }
+
+    const MemoryFacts& facts = plan.facts;
+    if (plan.unified) {
+        // One memory: one bar, the GPU's parts and the pinned ones in it.
+        MemoryBarModel bar;
+        bar.title = "Memory (GPU and system together)";
+        bar.capacityBytes = facts.gpuShareBytes > 0 ? facts.gpuShareBytes : facts.windowsBytes;
+        bar.othersBytes = loaded ? 0.0 : plan.gpuShareUsedBytes;
+        bar.parts = device;
+        // The pinned parts after the GPU's, in colours of their own where
+        // they can be told apart: the tables as the model, the rest as
+        // they come.
+        for (MemorySegment part : pinned) {
+            if (part.name == "Model tables")
+                part.colour = MemoryColour::First;
+            bar.parts.push_back(part);
+        }
+        out.bars.push_back(bar);
+    } else {
+        MemoryBarModel gpu;
+        gpu.title = "GPU memory";
+        gpu.capacityBytes = facts.gpuShareBytes;
+        gpu.othersBytes = loaded ? 0.0 : plan.gpuShareUsedBytes;
+        gpu.parts = device;
+        out.bars.push_back(gpu);
+        MemoryBarModel ram;
+#ifdef _WIN32
+        ram.title = "Windows memory, pinned";
+#else
+        ram.title = "System memory, pinned";
+#endif
+        if (facts.sharedGpuBytes > 0) {
+            ram.capacityBytes = facts.sharedGpuBytes;
+            ram.othersBytes = loaded ? 0.0 : plan.sharedGpuUsedBytes;
+        } else {
+            ram.capacityBytes = facts.windowsBytes;
+            ram.othersBytes = loaded || facts.windowsFreeBytes <= 0
+                ? 0.0
+                : std::max(0.0, facts.windowsBytes - facts.windowsFreeBytes);
+        }
+        ram.parts = pinned;
+        out.bars.push_back(ram);
+    }
+
+    if (!loaded) {
+        out.fits = plan.ok;
+    } else {
+        // The share is partly the running server's: the needs against the
+        // whole of it, less what the display and the margins take.
+        if (plan.unified) {
+            out.fits = plan.deviceBytes + plan.pinnedBytes + kUnifiedMarginBytes <= out.bars[0].capacityBytes;
+        } else {
+            out.fits = plan.deviceBytes + kShareOverheadBytes <= facts.gpuShareBytes
+                && (facts.sharedGpuBytes <= 0 || plan.pinnedBytes + kSegmentMarginBytes <= facts.sharedGpuBytes);
+        }
+    }
+
+    if (loaded && out.fits) {
+        // The running server counts as another program to the dry run: its
+        // own verdict and advice are not shown, only the needs against the
+        // whole of the memory there is.
+        out.verdict = "With the model loaded";
+        out.detail = plan.unified
+            ? format("These settings need %s of this machine's %s",
+                     gb(plan.deviceBytes + plan.pinnedBytes).c_str(), gb(out.bars[0].capacityBytes).c_str())
+            : format("These settings need %s of the GPU's %s share and %s of the %s %s the GPU can map",
+                     gb(plan.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(), gb(plan.pinnedBytes).c_str(),
+                     gb(out.bars[1].capacityBytes).c_str(), kPinnedMemory);
+        out.detail += ", compared with the whole of it, not with what is free now (the running model holds part of "
+                      "it)";
+        out.detail += plan.kvAuto && !plan.kvFromUnloaded ? ", the cache the server sizes estimated." : ".";
+        out.detail += " The server checks again when it loads the model.";
+    } else if (out.fits) {
+        out.verdict = "Fits this PC's memory";
+        if (plan.unified) {
+            out.detail = format("Left free after loading: %s.", gb(std::max(0.0, out.bars[0].freeBytes())).c_str());
+        } else {
+            out.detail = format("Left free after loading: %s of GPU memory and %s of the %s the GPU can map.",
+                                gb(std::max(0.0, out.bars[0].freeBytes())).c_str(),
+                                gb(std::max(0.0, out.bars[1].freeBytes())).c_str(), kPinnedMemory);
+        }
+    } else {
+        out.verdict = "Does not fit this PC's memory";
+        if (!loaded) {
+            out.detail = plan.error;
+        } else if (plan.unified) {
+            out.detail = format("It needs %s of this machine's %s (estimated with the model loaded).",
+                                gb(plan.deviceBytes + plan.pinnedBytes).c_str(),
+                                gb(out.bars[0].capacityBytes).c_str());
+        } else {
+            out.detail = format("It needs %s of the GPU's %s share and %s of the %s %s the GPU can map "
+                                "(estimated with the model loaded).",
+                                gb(plan.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(),
+                                gb(plan.pinnedBytes).c_str(), gb(facts.sharedGpuBytes).c_str(), kPinnedMemory);
+        }
+    }
+    return out;
+}
+
+Delta difference(const MemoryPicture& from, const MemoryPicture& to)
+{
+    Delta delta;
+    delta.deviceBytes = to.deviceBytes - from.deviceBytes;
+    delta.pinnedBytes = to.pinnedBytes - from.pinnedBytes;
+    return delta;
+}
+
+std::string deltaText(const Delta& delta)
+{
+    std::string out;
+    if (changes(delta.deviceBytes))
+        out = signedGb(delta.deviceBytes) + " GPU";
+    if (changes(delta.pinnedBytes))
+        out += (out.empty() ? "" : ", ") + signedGb(delta.pinnedBytes) + " " + kPinnedShort;
+    return out;
+}
+
+} // namespace MemoryView
+
+// ---------------------------------------------------------------------
+// The plans, in the background
+// ---------------------------------------------------------------------
+
+namespace {
+
+// Kept plans are asked again after this: the free memory moves.
+constexpr auto kKeepFor = std::chrono::seconds(60);
+
+// Every option an application may pass, for the plans' keys.
+const ServerOptions& everyOption()
+{
+    static const ServerOptions options = [] {
+        ServerOptions all;
+        all.known = true;
+        for (const char* flag :
+             { "--alias", "--allowed-host", "--answer-room", "--api-key", "--build-info", "--copy-wide", "--ctx",
+               "--host", "--host-cache-gib", "--image-cache-mib", "--image-max-pixels", "--kv-gib", "--kv8",
+               "--late-system-as-user", "--model-dir", "--models", "--no-image-fetch", "--no-prompt-k4x2",
+               "--no-vision", "--port", "--prompt-a16", "--prompt-chunk", "--prompt-gdnc", "--prompt-hc2",
+               "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16", "--qsa-key16", "--slots", "--snap-stride",
+               "--thinking-loop", "--trusted-origin", "--w4-file" })
+            all.flags.push_back(flag);
+        std::sort(all.flags.begin(), all.flags.end());
+        return all;
+    }();
+    return options;
+}
+
+} // namespace
+
+MemoryPreview::MemoryPreview()
+{
+    m_timer.setSingleShot(true);
+    m_timer.timeout.connect(this, [this] { fire(); });
+}
+
+MemoryPreview::~MemoryPreview()
+{
+    // The work's posts are dropped once this is gone (postSelf); the
+    // thread is waited for here, its plan in progress cancelled.
+    m_task.stop();
+}
+
+void MemoryPreview::request(Request request)
+{
+    m_pending = std::move(request);
+    // Not started again while it runs: a drag goes on firing changes, and
+    // a wait begun anew by each would ask nothing until it stops.
+    if (!m_timer.isActive())
+        m_timer.start(m_delayMs);
+}
+
+void MemoryPreview::clear()
+{
+    m_timer.stop();
+    m_pending.reset();
+    m_queued.reset();
+    ++m_generation;
+    m_task.cancel();
+    m_kept.clear();
+    m_savedPlan.reset();
+    m_formPlan.reset();
+    m_formCurrent = false;
+    m_error.clear();
+    changed.emit();
+}
+
+std::string MemoryPreview::keyOf(const ServerSettings& settings) const
+{
+    // The command line the plan is run with, the server's options and
+    // whether the model was loaded: a plan of the same is the same plan.
+    // The network's settings are no part of what it costs.
+    ServerSettings memory = settings;
+    memory.port = 0;
+    memory.listen.clear();
+    memory.apiKey.clear();
+    memory.allowedHosts.clear();
+    memory.trustedOrigins.clear();
+    return (m_loaded ? "loaded\n" : "\n") + m_options.toText() + "\n"
+        + ServerCommand::commandLine(ServerLayout(), memory, everyOption(), true);
+}
+
+const MemoryPlan* MemoryPreview::kept(const std::string& key)
+{
+    const auto it = m_kept.find(key);
+    if (it == m_kept.end())
+        return nullptr;
+    if (std::chrono::steady_clock::now() - it->second.when > kKeepFor) {
+        m_kept.erase(it);
+        return nullptr;
+    }
+    return &it->second.plan;
+}
+
+void MemoryPreview::fire()
+{
+    if (!m_pending)
+        return;
+    Request request = std::move(*m_pending);
+    m_pending.reset();
+    // Plans of another server, or of another state of it, are no use.
+    if (!(request.options == m_options) || request.loaded != m_loaded)
+        m_kept.clear();
+    m_options = request.options;
+    m_loaded = request.loaded;
+
+    Job job;
+    job.generation = ++m_generation;
+    job.run = std::move(request.run);
+    m_error.clear();
+
+    // What is kept is shown at once; the rest is asked for, the form's
+    // first (it is what the page shows), each key once.
+    std::vector<std::string> asked;
+    const auto want = [&](Slot slot, const ServerSettings& settings) {
+        const std::string key = keyOf(settings);
+        if (slot == Slot::Form)
+            m_formKey = key;
+        if (const MemoryPlan* plan = kept(key)) {
+            if (slot == Slot::Saved) {
+                m_savedPlan = *plan;
+            } else {
+                m_formPlan = *plan;
+                m_formCurrent = true;
+            }
+            return;
+        }
+        if (slot == Slot::Form)
+            m_formCurrent = false;
+        job.items.push_back({ slot, key, settings });
+        if (std::find(asked.begin(), asked.end(), key) == asked.end())
+            asked.push_back(key);
+    };
+    want(Slot::Form, request.form);
+    want(Slot::Saved, request.saved);
+    changed.emit();
+    if (job.items.empty()) {
+        // Nothing left to ask: a job waiting is of older settings.
+        m_queued.reset();
+        return;
+    }
+    if (m_running) {
+        // One at a time: the one running finishes -- stopped, a drag would
+        // see no plan until it ends -- and the latest waits for it,
+        // replacing one that waited.
+        m_queued = std::move(job);
+        return;
+    }
+    start(std::move(job));
+}
+
+void MemoryPreview::start(Job job)
+{
+    m_running = true;
+    m_task.start([this, job = std::move(job)](const std::atomic<bool>& cancelled) {
+        // Each key is run once; an item of a key already run takes its
+        // plan.
+        std::map<std::string, std::pair<std::optional<MemoryPlan>, std::string>> done;
+        for (const Item& item : job.items) {
+            if (cancelled.load())
+                break;
+            auto it = done.find(item.key);
+            if (it == done.end()) {
+                std::string error;
+                std::optional<MemoryPlan> plan;
+                if (job.run)
+                    plan = job.run(item.settings, &error, [&cancelled] { return cancelled.load(); });
+                else
+                    error = "no way to ask the server";
+                if (cancelled.load())
+                    break;
+                it = done.emplace(item.key, std::make_pair(std::move(plan), std::move(error))).first;
+                postSelf([this] { ++m_runs; });
+            }
+            postSelf([this, generation = job.generation, item, plan = it->second.first, error = it->second.second] {
+                take(generation, item, plan, error);
+            });
+        }
+        postSelf([this] { finished(); });
+    });
+}
+
+void MemoryPreview::take(uint64_t generation, const Item& item, std::optional<MemoryPlan> plan,
+                         const std::string& error)
+{
+    // A plan is a plan of its settings whichever request asked: kept.
+    if (plan)
+        m_kept[item.key] = Kept { *plan, std::chrono::steady_clock::now() };
+    if (generation != m_generation) {
+        // An older request's form, while the newer one's plan is still to
+        // come: shown meanwhile, nearer the form than what was there.
+        if (plan && item.slot == Slot::Form && !m_formCurrent) {
+            m_formPlan = std::move(plan);
+            changed.emit();
+        }
+        return;
+    }
+    if (!plan) {
+        m_error = error;
+        changed.emit();
+        return;
+    }
+    if (item.slot == Slot::Saved) {
+        m_savedPlan = std::move(plan);
+    } else {
+        m_formPlan = std::move(plan);
+        m_formCurrent = true;
+    }
+    changed.emit();
+}
+
+void MemoryPreview::finished()
+{
+    m_running = false;
+    if (m_queued) {
+        Job job = std::move(*m_queued);
+        m_queued.reset();
+        // Asked again what was kept meanwhile.
+        std::vector<Item> left;
+        for (Item& item : job.items) {
+            if (const MemoryPlan* plan = kept(item.key)) {
+                take(job.generation, item, *plan, {});
+                continue;
+            }
+            left.push_back(std::move(item));
+        }
+        job.items = std::move(left);
+        if (!job.items.empty()) {
+            start(std::move(job));
+            return;
+        }
+    }
+    changed.emit();
+}
+
+} // namespace nibbler

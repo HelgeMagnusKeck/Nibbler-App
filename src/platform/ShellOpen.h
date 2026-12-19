@@ -7,6 +7,10 @@ namespace nibbler {
 // Hands something to Windows to open as it opens it from Explorer: a web
 // page in the default browser, a folder in Explorer; and a text file in
 // Notepad.
+//
+// On Linux each is handed to xdg-open, which opens it in what the desktop
+// has chosen for it -- the text file too, as there is no Notepad
+// (ShellOpenLinux.cpp).
 namespace ShellOpen {
 
 // Whether `url` is one to hand to the browser: http or https, and nothing

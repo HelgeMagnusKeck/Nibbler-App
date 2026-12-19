@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MemoryPreview.h"
 #include "SettingsForm.h"
 #include "ui/Widget.h"
 
@@ -14,8 +15,10 @@ namespace nibbler {
 class CardBuilder;
 class CardPart;
 class ComboBox;
+class ExpanderHeader;
 class InfoBar;
 class Label;
+class MemoryBar;
 class PushButton;
 class ScrollArea;
 class ServerController;
@@ -58,6 +61,18 @@ class Window;
 //
 // A row whose option the installed server does not take, as its --help
 // says (ServerController::serverOptions()), is disabled, and says so.
+//
+// Above the rows, the Memory card: what a start with the settings would
+// take of this PC's memory, from the installed server's dry run
+// (`nibbler --plan`, servers from 0.4.3) -- a bar of the GPU's memory and
+// one of the pinned memory the GPU maps (one bar on unified memory), the
+// verdict, and the resume points. A change in the form asks the dry run
+// again in the background (MemoryPreview) and shows the bars as they would
+// be after Save, with the difference from the settings saved, as soon as
+// a plan comes -- while a slider is still being dragged. Once the card's
+// bars have scrolled out of sight (or the card is closed), smaller copies
+// of them stay under the page's heading, so a setting far down the page
+// shows what it does as it changes.
 class SettingsPage : public Widget
 {
 public:
@@ -104,6 +119,26 @@ public:
     ComboBox* presetBox() const { return m_preset; }
     InfoBar* infoBar() const { return m_info; }
     ScrollArea* scrollArea() const { return m_scroll; }
+    // The Memory card: its header's state, verdict, detail, note and the
+    // resume points' line; its bars (0 the GPU's or the one of unified
+    // memory, 1 the pinned memory's), shown or not.
+    Widget* memoryCard() const { return m_memoryCardWidget; }
+    ExpanderHeader* memoryCardHeader() const { return m_memoryHeader; }
+    std::string memoryStatus() const;
+    // The bars kept under the page's heading as the rows scroll: shown or
+    // not, their line ("Memory · After Save: +0.3 GB GPU") and the bars
+    // (as memoryBar()).
+    bool memoryStripShown() const;
+    std::string memoryStripLine() const;
+    MemoryBar* memoryStripBar(int index) const;
+    std::string memoryVerdict() const;
+    std::string memoryDetail() const;
+    std::string memoryNote() const;
+    std::string resumePoints() const;
+    MemoryBar* memoryBar(int index) const;
+    MemoryPreview& memoryPreview() { return m_preview; }
+    // Plans from `runner` instead of the installed server's dry run.
+    void setPlanRunner(MemoryPreview::Runner runner);
 
 protected:
     void showEvent() override;
@@ -158,6 +193,14 @@ private:
     void refreshInfo();
     void browseW4File();
     bool fileExists(const std::string& path) const;
+    // The Memory card, at the top of `section`.
+    void addMemoryCard(Widget* section);
+    // Asks the plans for the form as it is (where the page is on show).
+    void requestMemory();
+    // The plans onto the card and the bars under the heading.
+    void refreshMemory();
+    // The bars under the heading shown where the card's are out of sight.
+    void updateMemoryStrip();
 
     ServerController* m_controller;
     Window* m_owner;
@@ -192,6 +235,32 @@ private:
     // The Performance card's presets.
     ComboBox* m_preset = nullptr;
     Label* m_portNote = nullptr;
+
+    // ---- the Memory card ----
+    MemoryPreview m_preview;
+    MemoryPreview::Runner m_planRunner;
+    // Whether the last request was made with the model loaded, and the
+    // automatic cache's size and resume points of the last plan made with
+    // nothing loaded (0: not known), passed to plans made while it is.
+    bool m_planLoaded = false;
+    double m_unloadedKvGib = 0;
+    int m_unloadedSnapshots = 0;
+    bool m_kvPassed = false;
+    Widget* m_memoryCardWidget = nullptr;
+    ExpanderHeader* m_memoryHeader = nullptr;
+    Label* m_memoryStatus = nullptr;
+    // The bars under the heading, and whether the card's have bars to show.
+    Widget* m_memoryStrip = nullptr;
+    Label* m_stripLine = nullptr;
+    MemoryBar* m_stripBars[2] = { nullptr, nullptr };
+    bool m_barsShown = false;
+    Label* m_memoryVerdict = nullptr;
+    Label* m_memoryDetail = nullptr;
+    CardPart* m_barsPart = nullptr;
+    MemoryBar* m_bars[2] = { nullptr, nullptr };
+    CardPart* m_resumePart = nullptr;
+    Label* m_resume = nullptr;
+    Label* m_memoryNote = nullptr;
 };
 
 } // namespace nibbler

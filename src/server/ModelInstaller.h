@@ -33,7 +33,8 @@ struct ModelFolder {
     // `path` as the folders here are written: absolute, forward slashes,
     // no trailing one. "" stays "".
     static std::string normalized(const std::string& path);
-    // Whether two such paths name one folder, as Windows compares them.
+    // Whether two such paths name one folder, as Windows compares them
+    // (case ignored); on Linux, case kept.
     static bool same(const std::string& a, const std::string& b);
 };
 

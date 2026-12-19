@@ -7,6 +7,13 @@
 
 namespace nibbler {
 
+// The server program's file name, as messages name it.
+#ifdef _WIN32
+inline constexpr const char* kServerExeName = "nibbler.exe";
+#else
+inline constexpr const char* kServerExeName = "nibbler";
+#endif
+
 // The Nibbler server as it is installed on this PC: a folder of its own,
 // laid out exactly as the server's own installer lays it out, so that an
 // installation made by either is one the other can repair, update, start
@@ -24,6 +31,10 @@ namespace nibbler {
 //
 // The server finds its model files itself as <exe dir>\..\models, but is
 // started here with --models all the same.
+//
+// On Linux the layout is the server's install.sh's, the same but for the
+// program and the scripts: bin/nibbler (no libraries beside it),
+// start-nibbler.sh, stop-nibbler.sh, uninstall.sh.
 struct ServerLayout {
     // The installation's folder, absolute, forward slashes, no trailing
     // separator.
@@ -33,7 +44,11 @@ struct ServerLayout {
     explicit ServerLayout(std::string folder);
 
     std::string binDir() const { return root + "/bin"; }
+#ifdef _WIN32
     std::string exe() const { return root + "/bin/nibbler.exe"; }
+#else
+    std::string exe() const { return root + "/bin/nibbler"; }
+#endif
     std::string modelsDir() const { return root + "/models"; }
     std::string verifiedCacheFile() const { return root + "/models/.verified.json"; }
     std::string manifestFile() const { return root + "/models.json"; }
@@ -44,7 +59,8 @@ struct ServerLayout {
 
     // Where an installation goes unless the user picks another folder:
     // %LOCALAPPDATA%\Nibbler, as the server's own installer has it. No
-    // administrator rights are needed there.
+    // administrator rights are needed there. On Linux
+    // ${XDG_DATA_HOME:-~/.local/share}/nibbler, as install.sh has it.
     //
     // NIBBLER_SERVER_ROOT, an absolute path where the environment sets one,
     // is used instead: the tests set it to a folder of their own.

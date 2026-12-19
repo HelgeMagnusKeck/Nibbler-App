@@ -1,6 +1,7 @@
-// Native code for Windows on ARM only, as CMakeLists.txt also insists.
-#if !defined(_WIN32) || !defined(_M_ARM64)
-#error "Nibbler is built for Windows on ARM (ARM64) only."
+// Native code for Windows on ARM and Linux on ARM only, as CMakeLists.txt
+// also insists.
+#if !((defined(_WIN32) && defined(_M_ARM64)) || (defined(__linux__) && defined(__aarch64__)))
+#error "Nibbler is built for Windows on ARM and Linux on ARM (ARM64) only."
 #endif
 
 #include "app/MainWindow.h"
@@ -76,6 +77,7 @@ int main()
         } else {
             nibbler::UiInterfaceSettings* ui = services.settings()->uiInterface();
             if (!ui->trayNoticeShown()) {
+#ifdef _WIN32
                 // Windows 11 keeps a new icon under the arrow beside the
                 // clock, where a first start could look like nothing at all.
                 if (tray.notify("Nibbler is in the notification area",
@@ -83,6 +85,14 @@ int main()
                                 "open Nibbler. Windows may keep the icon under the arrow beside "
                                 "the clock."))
                     ui->setTrayNoticeShown(true);
+#else
+                // GNOME shows the icon at the right of the top bar, where
+                // a start with no window could look like nothing at all.
+                if (tray.notify("Nibbler is in the top bar",
+                                "Click its icon to load or unload the model; its menu opens "
+                                "Nibbler."))
+                    ui->setTrayNoticeShown(true);
+#endif
             }
         }
         nibblerApp.start();

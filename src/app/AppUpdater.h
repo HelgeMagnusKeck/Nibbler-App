@@ -147,7 +147,11 @@ public:
         Launcher launch;
     };
 
-    explicit AppUpdater(Config config = {});
+    // Two constructors rather than a default argument: GCC does not take a
+    // nested struct's member initializers in a default argument of the
+    // class that encloses it.
+    AppUpdater();
+    explicit AppUpdater(Config config);
     // Breaks off what runs and waits for its thread; an installer started
     // goes on.
     ~AppUpdater() override;

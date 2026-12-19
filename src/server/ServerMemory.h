@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace nibbler {
 
@@ -30,6 +31,15 @@ struct MemoryFacts {
     // DXGI's shared system memory of the NVIDIA adapter: how much of
     // Windows' memory the GPU can map. 0 where unknown.
     double sharedGpuBytes = 0;
+#ifndef _WIN32
+    // Linux (the DGX Spark): one memory for the system and the GPU, with
+    // no share set aside, so the share and the mappable part stay 0; the
+    // "Windows" fields hold the system's memory (/proc/meminfo's MemTotal)
+    // and what of it is available now (MemAvailable). A running server,
+    // which holds much of that memory itself, by its process id; 0 for
+    // none.
+    int serverPid = 0;
+#endif
 };
 
 // What the server keeps: pinned Windows memory, and the GPU's memory at
@@ -74,6 +84,54 @@ struct MemoryPlan {
     std::string advice;
     // What the server saw of this PC.
     MemoryFacts facts;
+
+    // The parts of the two sums, where the server names them (0.4.4 does;
+    // `hasParts` false where it does not). On the GPU: the weights, the
+    // engine (its buffers and the conversation cache, kvGib of it) and the
+    // vision tower with its picture cache. In pinned memory: the tables,
+    // the conversation snapshots ("resume points"), the host cache tier
+    // (hostCacheGib) and the read buffers. Bytes.
+    bool hasParts = false;
+    double deviceWeightsBytes = 0;
+    double deviceEngineBytes = 0;
+    double deviceVisionBytes = 0;
+    double pinnedTablesBytes = 0;
+    double pinnedSnapshotsBytes = 0;
+    double pinnedHostTierBytes = 0;
+    double pinnedBuffersBytes = 0;
+    // Finer parts newer servers name (all of the old ones unchanged): the
+    // lookup tables where they are kept on the GPU (--tables-gpu), and
+    // the engine's block by what it is for -- the requests at once, the
+    // prompt's buffers, the drafter, the conversation cache, the 16-bit
+    // index copy (--qsa-key16), the token rows and the rest. Below zero
+    // where the server does not name it.
+    double deviceTablesBytes = -1;
+    double engineRowsBytes = -1;
+    double enginePromptBytes = -1;
+    double engineSlotsBytes = -1;
+    double engineDrafterBytes = -1;
+    double engineKvPoolBytes = -1;
+    double engineKey16Bytes = -1;
+    double engineOtherBytes = -1;
+    // Set by the application, not the server: the cache's size was passed
+    // as the one an automatic cache had with the model not loaded (a plan
+    // made while it is), so it stands as the server's own choice.
+    bool kvFromUnloaded = false;
+    // What of the share, and of the part of Windows' memory the GPU can
+    // map, other programs held as the server looked -- a server running
+    // with its model among them. Bytes.
+    double gpuShareUsedBytes = 0;
+    double sharedGpuUsedBytes = 0;
+    // The snapshots' number chosen by the server rather than set.
+    bool snapshotsAuto = false;
+    // The context and requests at once the plan was made for (0 where the
+    // server did not say).
+    int64_t contextTokens = 0;
+    int slots = 0;
+    // One memory for the GPU and the system (the DGX Spark under Linux):
+    // the share is then the whole memory, and the GPU's part and the
+    // pinned part come out of it together. Only Linux servers say it.
+    bool unified = false;
 };
 
 namespace ServerMemory {
@@ -86,7 +144,13 @@ namespace ServerMemory {
 ServerNeed need(const ServerSettings& settings = {}, int snapshots = 32);
 
 // Reads the facts: DXGI, GlobalMemoryStatusEx. Quick, nothing started.
+// On Linux /proc/meminfo, and whether a nibbler runs.
 MemoryFacts read();
+#ifndef _WIN32
+// The memory /proc/meminfo's text (`meminfo`) gives: MemTotal and
+// MemAvailable, in bytes. Text in, so it is tested without the system's.
+MemoryFacts fromMeminfo(std::string_view meminfo);
+#endif
 // The facts a PC check gathered.
 MemoryFacts fromPc(const PcFacts& facts);
 
@@ -108,6 +172,13 @@ std::string shareAdvice(const MemoryFacts& facts, const ShareRange& range);
 // memory for both sides (which the check of the memory installed fails
 // already), Unknown without the figures. It never fails itself: what it
 // asks for is a setting.
+//
+// On Linux the check is "Memory free now" ("memoryFree"), as the server's
+// install.sh makes it: the model on the GPU and the server's pinned
+// tables both come out of the one memory, so what is available now has to
+// hold both (need(), about 50 GB at the defaults); less warns, with what
+// to do. Not judged while a server runs (MemoryFacts::serverPid): it
+// holds that memory itself, and checks again at its start.
 PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings = {});
 
 // For a server that does not plan its memory itself (no --plan: 0.4.2 and
@@ -128,9 +199,13 @@ std::optional<MemoryPlan> parsePlan(std::string_view json, std::string* error = 
 // and opens nothing on the GPU, so it runs beside anything. Nothing,
 // `error` saying why, where it does not take --plan, does not start or
 // does not answer. Blocking: for a worker thread.
+// `extra`: arguments after the settings' own (a plan made while the model
+// is loaded passes the resume points' number so, --snapshots N, where the
+// server takes it).
 std::optional<MemoryPlan> runPlan(const ServerLayout& layout, const ServerSettings& settings,
                                   const ServerOptions& options, std::string* error = nullptr,
-                                  std::function<bool()> cancelled = {});
+                                  std::function<bool()> cancelled = {},
+                                  const std::vector<std::string>& extra = {});
 
 } // namespace ServerMemory
 } // namespace nibbler

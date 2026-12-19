@@ -11,10 +11,21 @@
 #include "ui/Layout.h"
 #include "ui/Painter.h"
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+#define GLFW_EXPOSE_NATIVE_X11
+#include <GLFW/glfw3native.h>
+#undef Status
+#undef None
+#undef Bool
+#undef CursorShape
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -26,11 +37,29 @@ namespace {
 // The least the flyout is high, before its content has said.
 constexpr int kMinimumHeight = 120;
 
+#ifdef _WIN32
 RectF toRectF(const RECT& r)
 {
     return RectF(static_cast<float>(r.left), static_cast<float>(r.top),
                  static_cast<float>(r.right - r.left), static_cast<float>(r.bottom - r.top));
 }
+#else
+// Where the pointer is on the desktop, in native pixels; (0, 0) where X11
+// does not say.
+PointF pointerPosition()
+{
+    Display* display = glfwGetPlatform() == GLFW_PLATFORM_X11 ? glfwGetX11Display() : nullptr;
+    if (!display)
+        return PointF(0, 0);
+    ::Window root = 0, child = 0;
+    int rootX = 0, rootY = 0, x = 0, y = 0;
+    unsigned int mask = 0;
+    if (!XQueryPointer(display, DefaultRootWindow(display), &root, &child, &rootX, &rootY, &x, &y,
+                       &mask))
+        return PointF(0, 0);
+    return PointF(static_cast<float>(rootX), static_cast<float>(rootY));
+}
+#endif
 
 } // namespace
 
@@ -119,6 +148,64 @@ int TrayFlyout::contentHeight() const
     return std::max(kMinimumHeight, height);
 }
 
+#ifndef _WIN32
+Rect TrayFlyout::placementFor(const int* iconRect) const
+{
+    // As on Windows, in the native pixels of the desktop: the point the
+    // panel reported the click at (StatusNotifierItem's Activate), or the
+    // pointer, on the monitor it is on -- the flyout at the panel's edge
+    // nearest to it (FlyoutPlacement), GNOME's top bar as Windows' taskbar.
+    RectF anchorRect;
+    if (iconRect) {
+        anchorRect = RectF(static_cast<float>(iconRect[0]), static_cast<float>(iconRect[1]),
+                           static_cast<float>(std::max(1, iconRect[2] - iconRect[0])),
+                           static_cast<float>(std::max(1, iconRect[3] - iconRect[1])));
+    } else {
+        const PointF pointer = pointerPosition();
+        anchorRect = RectF(pointer.x, pointer.y, 1, 1);
+    }
+
+    RectF monitorRect(0, 0, 1920, 1080);
+    RectF workRect = monitorRect;
+    int count = 0;
+    GLFWmonitor** monitors = glfwGetMonitors(&count);
+    float nearest = -1;
+    for (int i = 0; i < count; ++i) {
+        const GLFWvidmode* mode = glfwGetVideoMode(monitors[i]);
+        if (!mode)
+            continue;
+        int x = 0, y = 0;
+        glfwGetMonitorPos(monitors[i], &x, &y);
+        const RectF whole(static_cast<float>(x), static_cast<float>(y), static_cast<float>(mode->width),
+                          static_cast<float>(mode->height));
+        const PointF c = anchorRect.center();
+        const float dx = std::max({ whole.x - c.x, 0.0f, c.x - whole.right() });
+        const float dy = std::max({ whole.y - c.y, 0.0f, c.y - whole.bottom() });
+        const float distance = dx * dx + dy * dy;
+        if (nearest >= 0 && distance >= nearest)
+            continue;
+        nearest = distance;
+        monitorRect = whole;
+        int wx = 0, wy = 0, ww = 0, wh = 0;
+        glfwGetMonitorWorkarea(monitors[i], &wx, &wy, &ww, &wh);
+        workRect = ww > 0 && wh > 0 ? RectF(static_cast<float>(wx), static_cast<float>(wy),
+                                            static_cast<float>(ww), static_cast<float>(wh))
+                                    : whole;
+    }
+
+    const float scale = DisplayScale::scaleAtNative(anchorRect.center());
+    const Size logical(Width, contentHeight());
+    const float nativeWidth = std::ceil(static_cast<float>(logical.width) * scale);
+    const float nativeHeight = std::ceil(static_cast<float>(logical.height) * scale);
+    const PointF corner = FlyoutPlacement::place(anchorRect, monitorRect, workRect, nativeWidth,
+                                                 nativeHeight,
+                                                 std::round(static_cast<float>(Margin) * scale));
+    const PointF logicalCorner = DisplayScale::toLogical(corner);
+    return Rect(Point(static_cast<int>(std::lround(logicalCorner.x)),
+                      static_cast<int>(std::lround(logicalCorner.y))),
+                logical);
+}
+#else
 Rect TrayFlyout::placementFor(const int* iconRect) const
 {
     // Everything in the physical pixels Windows reports the icon and the
@@ -154,6 +241,7 @@ Rect TrayFlyout::placementFor(const int* iconRect) const
                       static_cast<int>(std::lround(logicalCorner.y))),
                 logical);
 }
+#endif
 
 void TrayFlyout::paintEvent(Painter& painter)
 {

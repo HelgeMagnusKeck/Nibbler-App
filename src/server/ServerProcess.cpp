@@ -22,6 +22,7 @@
 #include <thread>
 #include <utility>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -29,6 +30,24 @@
 #include <ws2ipdef.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#else
+#include "server/ProcessTableLinux.h"
+#include "server/UserServiceLinux.h"
+
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
+#include <poll.h>
+#include <spawn.h>
+#include <sys/eventfd.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char** environ;
+#endif
 
 namespace nibbler {
 
@@ -57,9 +76,18 @@ constexpr double kStallSeconds = 3.0;
 
 // Between two looks at a starting server: its progress and whether it
 // listens yet.
-constexpr DWORD kStartPollMs = 200;
+constexpr int kStartPollMs = 200;
 // For one request of /health or /slots on this PC.
 constexpr int kRequestTimeoutMs = 2000;
+#ifndef _WIN32
+// After SIGKILL, how long the system may take to end the server.
+constexpr int kKillWaitMs = 5000;
+// After systemctl --user start, how long systemd may take to name the
+// service's main process.
+constexpr int kServiceStartWaitMs = 5000;
+// The service's journal lines read for a start that failed.
+constexpr size_t kJournalLines = 40;
+#endif
 
 const char* const kPhaseStarting = "Starting the server";
 const char* const kPhaseLoading = "Loading the model";
@@ -74,6 +102,13 @@ double secondsSince(Clock::time_point then)
 // ---------------------------------------------------------------------
 // Windows
 // ---------------------------------------------------------------------
+
+#ifdef _WIN32
+using Pid = DWORD;
+using ExitCode = DWORD;
+// A process as the worker holds it, and the event that wakes the worker.
+using ProcessRef = HANDLE;
+using Wake = HANDLE;
 
 // A kernel handle, closed with the object.
 struct Handle {
@@ -247,6 +282,371 @@ PortOwners portOwners(int port)
     return owners;
 }
 
+std::string lastSystemMessage()
+{
+    return systemMessage(GetLastError());
+}
+
+Wake makeWake()
+{
+    // Auto-reset: every wait below checks for a command after it wakes,
+    // so a signal one of them takes is never lost to the others.
+    return CreateEventW(nullptr, FALSE, FALSE, nullptr);
+}
+
+void closeWake(Wake wake)
+{
+    CloseHandle(wake);
+}
+
+void signalWake(Wake wake)
+{
+    SetEvent(wake);
+}
+
+// Until the wake is signalled, or `ms` have passed (-1: no limit).
+void waitWake(Wake wake, int ms)
+{
+    WaitForSingleObject(wake, ms < 0 ? INFINITE : static_cast<DWORD>(ms));
+}
+
+enum class Woke { Process, Wake, Timeout, Failed };
+
+// Until `process` ends, the wake is signalled, or `ms` have passed (-1: no
+// limit).
+Woke waitProcessOrWake(ProcessRef process, Wake wake, int ms)
+{
+    HANDLE handles[] = { process, wake };
+    const DWORD woke = WaitForMultipleObjects(2, handles, FALSE, ms < 0 ? INFINITE : static_cast<DWORD>(ms));
+    if (woke == WAIT_OBJECT_0)
+        return Woke::Process;
+    if (woke == WAIT_OBJECT_0 + 1)
+        return Woke::Wake;
+    return woke == WAIT_TIMEOUT ? Woke::Timeout : Woke::Failed;
+}
+
+bool hasEnded(ProcessRef process)
+{
+    return WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+}
+
+bool exitCodeOf(ProcessRef process, ExitCode* code)
+{
+    return GetExitCodeProcess(process, code) != FALSE;
+}
+
+// What the process has read so far, in bytes; -1 where it cannot be told.
+int64_t bytesRead(ProcessRef process)
+{
+    IO_COUNTERS io = {};
+    return GetProcessIoCounters(process, &io) ? static_cast<int64_t>(io.ReadTransferCount) : -1;
+}
+
+// Ends it at once.
+bool killProcess(ProcessRef process)
+{
+    return TerminateProcess(process, 1) != FALSE;
+}
+
+// A handle to watch a process by (`toStop`: to end it as well); empty
+// where it cannot be opened.
+Handle openProcess(Pid pid, bool toStop)
+{
+    return Handle(OpenProcess((toStop ? PROCESS_TERMINATE : 0) | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                              FALSE, pid));
+}
+#else
+// ---------------------------------------------------------------------
+// Linux
+// ---------------------------------------------------------------------
+
+using Pid = int;
+// What waitpid says: the exit status, or minus the signal that ended it.
+using ExitCode = int;
+// The eventfd that wakes the worker.
+using Wake = int;
+
+// The pid of a listener of another user's, which /proc does not name.
+constexpr Pid kForeignPid = -1;
+
+// A process as the worker holds it: a pidfd, which stays this process
+// whatever pid the system hands out later, and its pid; `child` for the
+// server this application started, whose exit status is its to collect.
+struct ProcessRef {
+    int fd = -1;
+    Pid pid = 0;
+    bool child = false;
+
+    ProcessRef() = default;
+    ProcessRef(std::nullptr_t) {}
+    ProcessRef(int f, Pid p, bool c) : fd(f), pid(p), child(c) {}
+    explicit operator bool() const { return fd >= 0; }
+};
+
+// A pidfd, closed with the object. A child that has ended is collected
+// then, so it does not linger as a zombie.
+struct Handle {
+    ProcessRef h;
+
+    Handle() = default;
+    explicit Handle(ProcessRef process) : h(process) {}
+    ~Handle() { reset(); }
+    Handle(Handle&& other) noexcept : h(std::exchange(other.h, ProcessRef())) {}
+    Handle& operator=(Handle&& other) noexcept
+    {
+        if (this != &other) {
+            reset();
+            h = std::exchange(other.h, ProcessRef());
+        }
+        return *this;
+    }
+    Handle(const Handle&) = delete;
+    Handle& operator=(const Handle&) = delete;
+
+    void reset()
+    {
+        if (h.child && h.pid > 0) {
+            int status = 0;
+            waitpid(h.pid, &status, WNOHANG);
+        }
+        if (h.fd >= 0)
+            close(h.fd);
+        h = ProcessRef();
+    }
+    explicit operator bool() const { return h.fd >= 0; }
+};
+
+std::string systemMessage(int code)
+{
+    const std::string message = std::strerror(code);
+    return format("%s (errno %d)", message.c_str(), code);
+}
+
+std::string lastSystemMessage()
+{
+    return systemMessage(errno);
+}
+
+std::string exitCodeText(ExitCode code)
+{
+    if (code < 0) {
+        const char* name = strsignal(-code);
+        return name ? format("signal %d, %s", -code, name) : format("signal %d", -code);
+    }
+    return format("exit code %d", code);
+}
+
+std::string imageName(const std::string& path)
+{
+    const size_t slash = path.find_last_of('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+// The server is told by its program's name, as the server's own scripts
+// tell it.
+bool isServerImage(const std::string& path)
+{
+    return imageName(path) == "nibbler";
+}
+
+std::string imagePathOf(Pid pid)
+{
+    return pid > 0 ? ProcessTable::executable(pid) : std::string();
+}
+
+bool hasEnded(ProcessRef process)
+{
+    pollfd entry = { process.fd, POLLIN, 0 };
+    return poll(&entry, 1, 0) > 0 && (entry.revents & (POLLIN | POLLHUP | POLLERR)) != 0;
+}
+
+std::string imagePath(ProcessRef process)
+{
+    // A process that has ended may have left its pid to another.
+    return process && !hasEnded(process) ? imagePathOf(process.pid) : std::string();
+}
+
+// A program as a message names it: "python3 (PID 1234)".
+std::string describeProcess(Pid pid)
+{
+    if (pid == kForeignPid)
+        return "a program of another user";
+    std::string name = imageName(imagePathOf(pid));
+    if (name.empty() && Paths::readFile(format("/proc/%d/comm", pid), &name))
+        name = trimmed(name);
+    if (name.empty())
+        return format("another program (PID %d)", pid);
+    return format("%s (PID %d)", name.c_str(), pid);
+}
+
+// Who listens on a port, on any of this machine's addresses, IPv4 or IPv6.
+struct PortOwners {
+    // Every nibbler listening on it.
+    std::vector<Pid> servers;
+    // The first other program listening on it; 0 for none, kForeignPid
+    // for another user's.
+    Pid other = 0;
+    // False when /proc's tables could not be read.
+    bool known = true;
+
+    bool serves(Pid pid) const
+    {
+        return std::find(servers.begin(), servers.end(), pid) != servers.end();
+    }
+};
+
+PortOwners portOwners(int port)
+{
+    PortOwners owners;
+    std::vector<int> pids = ProcessTable::listeners(port, &owners.known);
+    std::sort(pids.begin(), pids.end());
+    pids.erase(std::unique(pids.begin(), pids.end()), pids.end());
+    for (const int pid : pids) {
+        if (pid > 0 && isServerImage(imagePathOf(pid)))
+            owners.servers.push_back(pid);
+        else if (owners.other == 0)
+            owners.other = pid > 0 ? pid : kForeignPid;
+    }
+    return owners;
+}
+
+// The last lines of the server's log, read from the end.
+std::string logTail(const std::string& path, size_t maxLines = 8)
+{
+    const int file = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (file < 0)
+        return {};
+    constexpr int64_t kMaxBytes = 8192;
+    const off_t size = lseek(file, 0, SEEK_END);
+    const int64_t start = size > 0 ? std::max<int64_t>(0, size - kMaxBytes) : 0;
+    std::string text;
+    if (size > 0 && lseek(file, start, SEEK_SET) == start) {
+        text.resize(static_cast<size_t>(size - start));
+        const ssize_t got = read(file, text.data(), text.size());
+        text.resize(got > 0 ? static_cast<size_t>(got) : 0);
+    }
+    close(file);
+    // A piece from the middle begins part-way through a line: it goes.
+    if (start > 0) {
+        const size_t newline = text.find('\n');
+        text.erase(0, newline == std::string::npos ? text.size() : newline + 1);
+    }
+    text = Paths::asUtf8(std::move(text));
+
+    std::vector<std::string> lines;
+    for (const std::string& line : split(text, '\n')) {
+        std::string clean = trimmed(line);
+        if (!clean.empty())
+            lines.push_back(std::move(clean));
+    }
+    if (lines.size() > maxLines)
+        lines.erase(lines.begin(), lines.end() - static_cast<ptrdiff_t>(maxLines));
+    std::string out;
+    for (const std::string& line : lines)
+        out += (out.empty() ? "" : "\n") + line;
+    return out;
+}
+
+Wake makeWake()
+{
+    // A counter that one read empties: every wait below checks for a
+    // command after it wakes, so a signal one of them takes is never lost.
+    return eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+}
+
+void closeWake(Wake wake)
+{
+    if (wake >= 0)
+        close(wake);
+}
+
+void signalWake(Wake wake)
+{
+    const uint64_t one = 1;
+    [[maybe_unused]] const ssize_t written = write(wake, &one, sizeof(one));
+}
+
+void drainWake(Wake wake)
+{
+    uint64_t count = 0;
+    [[maybe_unused]] const ssize_t got = read(wake, &count, sizeof(count));
+}
+
+void waitWake(Wake wake, int ms)
+{
+    pollfd entry = { wake, POLLIN, 0 };
+    if (poll(&entry, 1, ms) > 0)
+        drainWake(wake);
+}
+
+enum class Woke { Process, Wake, Timeout, Failed };
+
+Woke waitProcessOrWake(ProcessRef process, Wake wake, int ms)
+{
+    pollfd entries[2] = { { process.fd, POLLIN, 0 }, { wake, POLLIN, 0 } };
+    int ready = 0;
+    do {
+        ready = poll(entries, 2, ms);
+    } while (ready < 0 && errno == EINTR);
+    if (ready < 0)
+        return Woke::Failed;
+    if (ready == 0)
+        return Woke::Timeout;
+    if (entries[0].revents & (POLLIN | POLLHUP))
+        return Woke::Process;
+    if (entries[1].revents & POLLIN) {
+        drainWake(wake);
+        return Woke::Wake;
+    }
+    return Woke::Failed;
+}
+
+// The exit status of the server this application started; another
+// process's is not this one's to read.
+bool exitCodeOf(ProcessRef process, ExitCode* code)
+{
+    if (!process.child)
+        return false;
+    int status = 0;
+    if (waitpid(process.pid, &status, WNOHANG) != process.pid)
+        return false;
+    *code = WIFSIGNALED(status) ? -WTERMSIG(status) : WIFEXITED(status) ? WEXITSTATUS(status) : 0;
+    return true;
+}
+
+// What the process has read so far ("rchar" of /proc/<pid>/io, which this
+// user can read of its own processes); -1 where it cannot be told.
+int64_t bytesRead(ProcessRef process)
+{
+    std::string io;
+    if (!process || !Paths::readFile(format("/proc/%d/io", process.pid), &io))
+        return -1;
+    const size_t at = io.find("rchar:");
+    if (at == std::string::npos)
+        return -1;
+    return std::strtoll(io.c_str() + at + 6, nullptr, 10);
+}
+
+bool sendSignal(ProcessRef process, int signal)
+{
+    return syscall(SYS_pidfd_send_signal, process.fd, signal, nullptr, 0) == 0;
+}
+
+bool killProcess(ProcessRef process)
+{
+    return sendSignal(process, SIGKILL);
+}
+
+Handle openProcess(Pid pid, bool toStop)
+{
+    // A pidfd may both watch and signal.
+    (void)toStop;
+    const long fd = pid > 0 ? syscall(SYS_pidfd_open, pid, 0) : -1;
+    return fd >= 0 ? Handle(ProcessRef(static_cast<int>(fd), pid, false)) : Handle();
+}
+#endif
+
+#ifdef _WIN32
 // The last lines of the server's log: where it says, for people, why it
 // did not start. Read from the end, as a log can be long.
 std::string logTail(const std::string& path, size_t maxLines = 8)
@@ -290,23 +690,43 @@ std::string logTail(const std::string& path, size_t maxLines = 8)
         out += (out.empty() ? "" : "\n") + line;
     return out;
 }
+#endif
 
-std::string withLogTail(std::string what, const std::string& logPath)
+// The last `count` lines of `text`.
+std::string lastLines(const std::string& text, size_t count)
 {
-    const std::string tail = logTail(logPath);
+    size_t at = text.size();
+    for (size_t found = 0; found < count && at > 0; ++found) {
+        const size_t newline = text.rfind('\n', at - 1);
+        if (newline == std::string::npos) {
+            at = 0;
+            break;
+        }
+        at = newline;
+    }
+    return at == 0 ? text : text.substr(at + 1);
+}
+
+std::string withTail(std::string what, const std::string& tail)
+{
     if (!tail.empty())
         what += "\n\nThe server's log ends with:\n" + tail;
     return what;
 }
 
+std::string withLogTail(std::string what, const std::string& logPath)
+{
+    return withTail(std::move(what), logTail(logPath));
+}
+
 // A start that ended: the server's own reason first, where its log has
 // one -- looked for further up than the tail shown, as the notes a log
 // written at the end may come after it -- then what was seen and the
-// log's last lines.
-std::string startFailure(const std::string& what, const std::string& logPath)
+// log's last lines. `log` is the log's last 40 lines.
+std::string startFailureFrom(const std::string& what, const std::string& log)
 {
-    std::string reason = serverStartReason(logTail(logPath, 40));
-    const std::string text = withLogTail(what, logPath);
+    std::string reason = serverStartReason(log);
+    const std::string text = withTail(what, lastLines(log, 8));
     if (reason.empty())
         return text;
     // A CUDA error's words, said plainly, with what the application can
@@ -318,10 +738,16 @@ std::string startFailure(const std::string& what, const std::string& logPath)
     return reason + "\n\n" + text;
 }
 
+std::string startFailure(const std::string& what, const std::string& logPath)
+{
+    return startFailureFrom(what, logTail(logPath, 40));
+}
+
 // The environment the server starts with: the application's own, with
 // NIBBLER_PROMPT_K8 set where the settings choose the prompt path
 // (ServerCommand::promptK8Value()). Empty where nothing changes, for the
 // application's own to be inherited as it is.
+#ifdef _WIN32
 std::wstring environmentFor(const ServerSettings& settings)
 {
     const std::string value = ServerCommand::promptK8Value(settings);
@@ -346,6 +772,24 @@ std::wstring environmentFor(const ServerSettings& settings)
     block += L'\0';
     return block;
 }
+#else
+// The application's environment with NIBBLER_PROMPT_K8 set where the
+// settings choose the prompt path, else as it is.
+std::vector<std::string> environmentFor(const ServerSettings& settings)
+{
+    const std::string value = ServerCommand::promptK8Value(settings);
+    const std::string prefix = "NIBBLER_PROMPT_K8=";
+    std::vector<std::string> entries;
+    for (char** entry = environ; entry && *entry; ++entry) {
+        if (!value.empty() && std::strncmp(*entry, prefix.c_str(), prefix.size()) == 0)
+            continue;
+        entries.emplace_back(*entry);
+    }
+    if (!value.empty())
+        entries.push_back(prefix + value);
+    return entries;
+}
+#endif
 
 // Where the server answers from this PC: the loopback address when it
 // listens on every address or on that one, else the address it listens
@@ -363,12 +807,13 @@ std::string localHost(const std::string& listen)
 
 struct Launched {
     Handle process;
-    DWORD pid = 0;
+    Pid pid = 0;
     std::string error;
 };
 
 // Starts the server without a window, its output and errors both in its
 // log, emptied first as the server's start script does per start.
+#ifdef _WIN32
 Launched launch(const ServerLayout& layout, const ServerSettings& settings,
                 const ServerOptions& options)
 {
@@ -449,6 +894,85 @@ Launched launch(const ServerLayout& layout, const ServerSettings& settings,
     out.pid = info.dwProcessId;
     return out;
 }
+#else
+// Starts the server in a session of its own -- it outlives the
+// application, and a terminal's hang-up or Ctrl+C does not reach it --
+// with its output and errors both in its log, emptied first as the
+// server's start script does per start, and none of the application's
+// other open files.
+Launched launch(const ServerLayout& layout, const ServerSettings& settings,
+                const ServerOptions& options)
+{
+    Launched out;
+    const std::string logPath = layout.logFile(settings.port);
+    Paths::makePath(layout.logsDir());
+    int log = open(logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (log < 0) {
+        logWarning(lcServer) << "the server's log could not be written:" << loggablePath(logPath)
+                             << systemMessage(errno);
+        log = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    }
+    if (log < 0) {
+        out.error = "The server could not be started: " + systemMessage(errno) + ".";
+        return out;
+    }
+
+    const std::string exe = layout.exe();
+    std::vector<std::string> arguments = ServerCommand::arguments(layout, settings, options, false);
+    arguments.insert(arguments.begin(), exe);
+    std::vector<char*> argv;
+    for (std::string& argument : arguments)
+        argv.push_back(argument.data());
+    argv.push_back(nullptr);
+    std::vector<std::string> environment = environmentFor(settings);
+    std::vector<char*> envp;
+    for (std::string& entry : environment)
+        envp.push_back(entry.data());
+    envp.push_back(nullptr);
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, log, 1);
+    posix_spawn_file_actions_adddup2(&actions, log, 2);
+    const std::string folder = layout.binDir();
+    posix_spawn_file_actions_addchdir_np(&actions, folder.c_str());
+    posix_spawn_file_actions_addclosefrom_np(&actions, 3);
+
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    sigset_t none;
+    sigemptyset(&none);
+    sigset_t all;
+    sigfillset(&all);
+    posix_spawnattr_setsigmask(&attributes, &none);
+    posix_spawnattr_setsigdefault(&attributes, &all);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+
+    pid_t pid = 0;
+    const int error = posix_spawn(&pid, exe.c_str(), &actions, &attributes, argv.data(), envp.data());
+    posix_spawnattr_destroy(&attributes);
+    posix_spawn_file_actions_destroy(&actions);
+    close(log);
+    if (error != 0) {
+        out.error = "The server could not be started: " + systemMessage(error) + ".";
+        return out;
+    }
+    // Our child, not yet collected: its pid cannot be anyone else's yet.
+    const long fd = syscall(SYS_pidfd_open, pid, 0);
+    if (fd < 0) {
+        const int code = errno;
+        kill(pid, SIGKILL);
+        int status = 0;
+        waitpid(pid, &status, 0);
+        out.error = "The server could not be watched: " + systemMessage(code) + ".";
+        return out;
+    }
+    out.process = Handle(ProcessRef(static_cast<int>(fd), pid, true));
+    out.pid = pid;
+    return out;
+}
+#endif
 
 // The status of a server that is not running; how long the last start
 // took is kept.
@@ -623,19 +1147,17 @@ class ServerProcess::Worker
 public:
     explicit Worker(ServerProcess* owner) : m_owner(owner)
     {
-        // Auto-reset: every wait below checks for a command after it wakes,
-        // so a signal one of them takes is never lost to the others.
-        m_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        m_wake = makeWake();
         m_thread = std::thread([this] { run(); });
     }
 
     ~Worker()
     {
         m_quit = true;
-        SetEvent(m_wake);
+        signalWake(m_wake);
         if (m_thread.joinable())
             m_thread.join();
-        CloseHandle(m_wake);
+        closeWake(m_wake);
         // m_child closes with the object: the server goes on without us.
     }
 
@@ -649,7 +1171,7 @@ public:
             m_queue.push_back(std::move(command));
             ++m_pending;
         }
-        SetEvent(m_wake);
+        signalWake(m_wake);
     }
 
 private:
@@ -661,7 +1183,7 @@ private:
                 std::unique_lock lock(m_mutex);
                 if (m_queue.empty()) {
                     lock.unlock();
-                    WaitForSingleObject(m_wake, INFINITE);
+                    waitWake(m_wake, -1);
                     continue;
                 }
                 command = std::move(m_queue.front());
@@ -682,11 +1204,11 @@ private:
 
     // Waits `ms`, or less when a task arrives. True when the task at hand
     // should give way.
-    bool pause(DWORD ms)
+    bool pause(int ms)
     {
         if (interrupted())
             return true;
-        WaitForSingleObject(m_wake, ms);
+        waitWake(m_wake, ms);
         return interrupted();
     }
 
@@ -696,7 +1218,7 @@ private:
         owner->postSelf([owner, id, change = std::move(change)] { owner->applyStatus(id, change); });
     }
 
-    void fail(uint64_t id, const std::string& error, DWORD pid = 0)
+    void fail(uint64_t id, const std::string& error, Pid pid = 0)
     {
         publish(id, [error, pid](ServerStatus& s) {
             makeStopped(s);
@@ -708,7 +1230,7 @@ private:
 
     void forgetChildIfEnded()
     {
-        if (m_child && WaitForSingleObject(m_child.h, 0) == WAIT_OBJECT_0) {
+        if (m_child && hasEnded(m_child.h)) {
             m_child.reset();
             m_childPid = 0;
         }
@@ -719,8 +1241,8 @@ private:
         const int port = c.settings.port;
         if (c.layout.root.empty() || !Paths::isFile(c.layout.exe())) {
             logWarning(lcServer) << "no server to start:" << loggablePath(c.layout.exe()) << "is missing";
-            fail(c.id, format("The Nibbler server is not installed: there is no nibbler.exe in %s.",
-                              Paths::toNative(c.layout.binDir()).c_str()));
+            fail(c.id, format("The Nibbler server is not installed: there is no %s in %s.",
+                              imageName(c.layout.exe()).c_str(), Paths::toNative(c.layout.binDir()).c_str()));
             return;
         }
         forgetChildIfEnded();
@@ -743,6 +1265,10 @@ private:
                               port, who.c_str()));
             return;
         }
+#ifndef _WIN32
+        if (startThroughService(c))
+            return;
+#endif
 
         if (!c.settings.w4File.empty() && !Paths::isFile(c.settings.w4File))
             logWarning(lcServer) << "the W4 file settings.json names is missing:" << loggablePath(c.settings.w4File)
@@ -788,6 +1314,9 @@ private:
         }
         m_child = std::move(launched.process);
         m_childPid = launched.pid;
+#ifndef _WIN32
+        m_childService = false;
+#endif
         m_childPort = port;
         m_childListen = c.settings.listen;
         m_childLaunched = Clock::now();
@@ -806,7 +1335,7 @@ private:
             adopt(c, owners, m_childPort);
             return;
         }
-        const DWORD pid = m_childPid;
+        const Pid pid = m_childPid;
         logInfo(lcServer) << format("the server started earlier (PID %lu) is still loading",
                                     static_cast<unsigned long>(pid));
         publish(c.id, [pid](ServerStatus& s) {
@@ -826,7 +1355,7 @@ private:
     void awaitReady(const Command& c, bool fresh)
     {
         const int port = m_childPort;
-        const DWORD pid = m_childPid;
+        const Pid pid = m_childPid;
         const std::string logPath = c.layout.logFile(port);
         const std::string host = localHost(m_childListen);
         LoadProgress progress(c.expectedBytes, c.previousSeconds);
@@ -840,35 +1369,42 @@ private:
                 return;
             const double seconds = secondsSince(m_childLaunched);
 
-            if (WaitForSingleObject(m_child.h, 0) == WAIT_OBJECT_0) {
-                DWORD code = 0;
-                GetExitCodeProcess(m_child.h, &code);
+            if (hasEnded(m_child.h)) {
+                ExitCode code = 0;
+#ifdef _WIN32
+                exitCodeOf(m_child.h, &code);
+                const std::string how = exitCodeText(code);
+#else
+                const bool known = exitCodeOf(m_child.h, &code) || (m_childService && serviceExit(pid, &code));
+                const std::string how = known ? exitCodeText(code) : std::string("its exit code is in the journal");
+#endif
                 m_child.reset();
                 m_childPid = 0;
-                logWarning(lcServer) << "the server ended while starting," << exitCodeText(code);
-                fail(c.id, startFailure(format("The server stopped while it was starting (%s).",
-                                               exitCodeText(code).c_str()),
-                                        logPath));
+                logWarning(lcServer) << "the server ended while starting," << how;
+                fail(c.id, startFailureOf(format("The server stopped while it was starting (%s).", how.c_str()),
+                                          logPath));
                 return;
             }
             if (seconds >= kStartTimeoutSeconds) {
                 // Whatever it is doing, it holds the GPU's memory.
                 logWarning(lcServer) << "the server did not answer within" << kStartTimeoutSeconds
                                      << "s; ending it";
-                TerminateProcess(m_child.h, 1);
+#ifndef _WIN32
+                // The service's server through systemd, which would start it
+                // again after a kill.
+                if (!m_childService || !UserService::stop(nullptr))
+#endif
+                killProcess(m_child.h);
                 waitForEnd(m_child.h, kStopTimeoutSeconds * 1000);
                 m_child.reset();
                 m_childPid = 0;
-                fail(c.id, withLogTail(format("The server did not answer within %d s, and has been stopped.",
-                                              kStartTimeoutSeconds),
-                                       logPath));
+                fail(c.id, withLogTailOf(format("The server did not answer within %d s, and has been stopped.",
+                                                kStartTimeoutSeconds),
+                                         logPath));
                 return;
             }
 
-            IO_COUNTERS io = {};
-            const int64_t read = GetProcessIoCounters(m_child.h, &io)
-                ? static_cast<int64_t>(io.ReadTransferCount)
-                : -1;
+            const int64_t read = bytesRead(m_child.h);
             const bool wasByTime = progress.byTime();
             const LoadProgress::Estimate estimate = progress.update(seconds, read);
             if (!wasByTime && progress.byTime())
@@ -926,7 +1462,7 @@ private:
     {
         // This object's own, where it is one of them.
         const bool ours = m_child && owners.serves(m_childPid);
-        const DWORD pid = ours ? m_childPid : owners.servers.front();
+        const Pid pid = ours ? m_childPid : owners.servers.front();
         logInfo(lcServer) << format("the server is running on port %d (PID %lu, started %s)", port,
                                     static_cast<unsigned long>(pid), ours ? "here" : "elsewhere");
         publish(c.id, [pid, ours](ServerStatus& s) {
@@ -941,30 +1477,51 @@ private:
             watch(c, m_child.h, pid, port);
             return;
         }
+#ifndef _WIN32
+        // The service's server, started with the session: watched as this
+        // object's own, so its end is told from the journal and a stop goes
+        // through systemd.
+        if (UserService::isFor(c.layout)) {
+            const UserService::State service = UserService::query();
+            if (service.running() && service.mainPid == pid) {
+                if (Handle process = openProcess(pid, false)) {
+                    logInfo(lcServer) << "it is nibbler.service's server";
+                    m_child = std::move(process);
+                    m_childPid = pid;
+                    m_childService = true;
+                    m_childSince = std::time(nullptr);
+                    m_childPort = port;
+                    m_childListen = c.settings.listen;
+                    m_childLaunched = Clock::now();
+                    watch(c, m_child.h, pid, port);
+                    return;
+                }
+            }
+        }
+#endif
         // Without a handle -- another account's server -- the port is
         // watched instead.
-        const Handle process(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+        const Handle process = openProcess(pid, false);
         watch(c, process.h, pid, port);
     }
 
     // Until the server ends or another task comes. One that ends without
     // being asked to has failed: crashed, run out of memory, or been ended
     // by something else.
-    void watch(const Command& c, HANDLE process, DWORD pid, int port)
+    void watch(const Command& c, ProcessRef process, Pid pid, int port)
     {
         while (true) {
             if (interrupted())
                 return;
             bool ended = false;
-            DWORD code = 0;
+            ExitCode code = 0;
             bool codeKnown = false;
             if (process) {
-                HANDLE handles[] = { process, m_wake };
-                const DWORD woke = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-                if (woke == WAIT_OBJECT_0) {
+                const Woke woke = waitProcessOrWake(process, m_wake, -1);
+                if (woke == Woke::Process) {
                     ended = true;
-                    codeKnown = GetExitCodeProcess(process, &code) != FALSE;
-                } else if (woke != WAIT_OBJECT_0 + 1) {
+                    codeKnown = exitCodeOf(process, &code);
+                } else if (woke != Woke::Wake) {
                     // A wait that cannot be made: the port tells instead.
                     process = nullptr;
                 }
@@ -977,34 +1534,44 @@ private:
             if (!ended)
                 continue;
 
+#ifndef _WIN32
+            const bool service = m_child && pid == m_childPid && m_childService;
+            if (!codeKnown && service)
+                codeKnown = serviceExit(pid, &code);
+#endif
             if (m_child && pid == m_childPid) {
                 m_child.reset();
                 m_childPid = 0;
             }
             const std::string how = codeKnown ? " (" + exitCodeText(code) + ")" : std::string();
             logWarning(lcServer) << format("the server on port %d ended by itself%s", port, how.c_str());
+#ifdef _WIN32
             fail(c.id, withLogTail("The server stopped unexpectedly" + how + ".", c.layout.logFile(port)));
+#else
+            const std::string what = "The server stopped unexpectedly" + how + ".";
+            fail(c.id, service ? withTail(what, UserService::journalTail(m_childSince, 8))
+                               : withLogTail(what, c.layout.logFile(port)));
+#endif
             return;
         }
     }
 
     // Waits for `process` to end, up to `ms`. Only a closing application
     // cuts it short: a task that arrives meanwhile waits its turn.
-    bool waitForEnd(HANDLE process, DWORD ms)
+    bool waitForEnd(ProcessRef process, int ms)
     {
         const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(ms);
         while (!m_quit) {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
             if (left <= 0)
-                return WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
-            HANDLE handles[] = { process, m_wake };
-            const DWORD woke = WaitForMultipleObjects(2, handles, FALSE, static_cast<DWORD>(left));
-            if (woke == WAIT_OBJECT_0)
+                return hasEnded(process);
+            const Woke woke = waitProcessOrWake(process, m_wake, static_cast<int>(left));
+            if (woke == Woke::Process)
                 return true;
-            if (woke == WAIT_TIMEOUT)
+            if (woke == Woke::Timeout)
                 return false;
-            if (woke == WAIT_FAILED)
-                return WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+            if (woke == Woke::Failed)
+                return hasEnded(process);
         }
         return false;
     }
@@ -1014,10 +1581,20 @@ private:
         const int port = c.settings.port;
         forgetChildIfEnded();
         const PortOwners owners = portOwners(port);
-        std::vector<DWORD> targets = owners.servers;
+        std::vector<Pid> targets = owners.servers;
         // Ours too while it loads: it does not listen yet.
         if (m_child && !owners.serves(m_childPid))
             targets.push_back(m_childPid);
+#ifndef _WIN32
+        // The service's server is stopped through systemd, as stop-nibbler.sh
+        // stops it, so systemd neither counts it as failed nor starts it
+        // again; this installation's service, while it loads, too.
+        const UserService::State service = UserService::query();
+        const Pid serviceMain = service.running() ? service.mainPid : 0;
+        if (serviceMain > 0 && std::find(targets.begin(), targets.end(), serviceMain) == targets.end()
+            && UserService::isFor(c.layout))
+            targets.push_back(serviceMain);
+#endif
 
         if (targets.empty()) {
             if (owners.other != 0)
@@ -1029,16 +1606,15 @@ private:
             return;
         }
 
-        for (const DWORD pid : targets) {
+        for (const Pid pid : targets) {
             const bool ours = m_child && pid == m_childPid;
             Handle opened;
-            HANDLE process = m_child.h;
+            ProcessRef process = m_child.h;
             if (!ours) {
-                opened = Handle(OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-                                            FALSE, pid));
+                opened = openProcess(pid, true);
                 process = opened.h;
                 if (!process) {
-                    const std::string why = systemMessage(GetLastError());
+                    const std::string why = lastSystemMessage();
                     logWarning(lcServer) << format("the server (PID %lu) could not be stopped:",
                                                    static_cast<unsigned long>(pid))
                                          << why;
@@ -1052,7 +1628,13 @@ private:
             // may have been given to another program since the table was
             // read, and nothing but the server is ever ended here.
             const std::string image = imagePath(process);
+#ifdef _WIN32
             if (!isServerImage(image)) {
+#else
+            // The service's main process may still be its start script.
+            const bool viaService = pid == serviceMain;
+            if (!isServerImage(image) && !viaService) {
+#endif
                 logWarning(lcServer) << format("PID %lu is not the server now but",
                                                static_cast<unsigned long>(pid))
                                      << loggablePath(image) << "- left alone";
@@ -1060,10 +1642,18 @@ private:
             }
             logInfo(lcServer) << format("stopping the server on port %d (PID %lu)", port,
                                         static_cast<unsigned long>(pid));
+#ifdef _WIN32
             // The server has no gentler way to be stopped; its own stop
             // script ends it the same way.
-            if (!TerminateProcess(process, 1) && WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
-                const std::string why = systemMessage(GetLastError());
+            if (!killProcess(process) && !hasEnded(process)) {
+                const std::string why = lastSystemMessage();
+#else
+            // SIGTERM, the server's own way to stop (it ends the requests
+            // and closes), as its stop script sends it, or systemd's stop,
+            // which sends it; SIGKILL below where it does not end in time.
+            std::string why;
+            if (!askToEnd(process, viaService, &why) && !hasEnded(process)) {
+#endif
                 logWarning(lcServer) << format("the server (PID %lu) could not be stopped:",
                                                static_cast<unsigned long>(pid))
                                      << why;
@@ -1072,7 +1662,18 @@ private:
                      pid);
                 return;
             }
-            if (!waitForEnd(process, kStopTimeoutSeconds * 1000)) {
+#ifdef _WIN32
+            const bool ended = waitForEnd(process, kStopTimeoutSeconds * 1000);
+#else
+            bool ended = waitForEnd(process, kStopTimeoutSeconds * 1000);
+            if (!ended && !m_quit) {
+                logWarning(lcServer) << format("the server (PID %d) did not end within %d s of SIGTERM; killing it",
+                                               pid, kStopTimeoutSeconds);
+                killProcess(process);
+                ended = waitForEnd(process, kKillWaitMs);
+            }
+#endif
+            if (!ended) {
                 if (m_quit)
                     return;
                 logWarning(lcServer) << format("the server (PID %lu) did not stop within %d s",
@@ -1090,6 +1691,131 @@ private:
         logInfo(lcServer) << "the server on port" << port << "has stopped";
         publish(c.id, makeStopped);
     }
+
+    // A start's failure with the server's last words: its log, or the
+    // journal for the service's server.
+    std::string startFailureOf(const std::string& what, const std::string& logPath) const
+    {
+#ifndef _WIN32
+        if (m_childService)
+            return startFailureFrom(what, UserService::journalTail(m_childSince, kJournalLines));
+#endif
+        return startFailure(what, logPath);
+    }
+
+    std::string withLogTailOf(const std::string& what, const std::string& logPath) const
+    {
+#ifndef _WIN32
+        if (m_childService)
+            return withTail(what, UserService::journalTail(m_childSince, 8));
+#endif
+        return withLogTail(what, logPath);
+    }
+
+#ifndef _WIN32
+    // nibbler.service, where it is this installation's: a server it is
+    // starting already is taken up rather than started a second time, and
+    // where the user has it start with the session (install.sh
+    // --autostart) the start is the service's, as start-nibbler.sh
+    // --service makes it. True when the start went to the service (or
+    // failed there); false to start the server here.
+    bool startThroughService(const Command& c)
+    {
+        if (!UserService::isFor(c.layout))
+            return false;
+        UserService::State service = UserService::query();
+        if (!service.reachable)
+            return false;
+        const bool running = service.running();
+        if (!running && !service.enabled())
+            return false;
+        const std::time_t since = std::time(nullptr);
+        if (running) {
+            logInfo(lcServer) << "nibbler.service is" << service.active
+                              << "already: taking up its server rather than starting another";
+        } else {
+            logInfo(lcServer) << "starting the server as nibbler.service (systemctl --user start), as this "
+                                 "installation starts it with the user's session";
+            std::string why;
+            if (!UserService::start(&why)) {
+                logWarning(lcServer) << "nibbler.service could not be started:" << why;
+                fail(c.id, format("The server's service could not be started: %s. Its output: journalctl --user "
+                                  "-u nibbler.service",
+                                  why.c_str()));
+                return true;
+            }
+        }
+        // Its main process is the server, once start-nibbler.sh has
+        // replaced itself with it.
+        const Clock::time_point asked = Clock::now();
+        while (service.mainPid <= 0 && secondsSince(asked) * 1000 < kServiceStartWaitMs) {
+            if (pause(100))
+                return true;
+            service = UserService::query();
+            // Started and ended already.
+            if (!service.running() && service.lastPid > 0)
+                break;
+        }
+        Handle process = openProcess(service.mainPid, false);
+        if (!process) {
+            std::string what = "The server's service started no server.";
+            if (service.lastPid > 0) {
+                const std::string how = service.lastCode > 0
+                    ? exitCodeText(service.lastCode == 1 ? service.lastStatus : -service.lastStatus)
+                    : std::string("its exit code is in the journal");
+                what = format("The server stopped while it was starting (%s).", how.c_str());
+            }
+            logWarning(lcServer) << "nibbler.service has no server process:" << what;
+            fail(c.id, startFailureFrom(what, UserService::journalTail(since, kJournalLines)));
+            return true;
+        }
+        m_child = std::move(process);
+        m_childPid = service.mainPid;
+        m_childService = true;
+        m_childSince = since;
+        m_childPort = c.settings.port;
+        m_childListen = c.settings.listen;
+        m_childLaunched = Clock::now();
+        logInfo(lcServer) << format("the server is starting as nibbler.service (PID %d); its output is in the "
+                                    "journal (journalctl --user -u nibbler.service)",
+                                    m_childPid);
+        awaitReady(c, !running);
+        return true;
+    }
+
+    // How the service's last main process ended, where systemd has it for
+    // `pid` (it may take a moment to collect it).
+    bool serviceExit(Pid pid, ExitCode* code)
+    {
+        for (int tries = 0; tries < 10; ++tries) {
+            const UserService::State service = UserService::query();
+            if (service.lastPid == pid && service.lastCode > 0) {
+                *code = service.lastCode == 1 ? service.lastStatus : -service.lastStatus;
+                return true;
+            }
+            if (m_quit)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return false;
+    }
+
+    // Asks the server to end: through systemd where it is the service's,
+    // else with SIGTERM. False with the reason.
+    bool askToEnd(ProcessRef process, bool viaService, std::string* why)
+    {
+        if (viaService) {
+            logInfo(lcServer) << "it is nibbler.service's server: stopping it through systemd (systemctl --user stop)";
+            if (UserService::stop(why))
+                return true;
+            logWarning(lcServer) << "systemctl --user stop nibbler.service failed (" << *why << "); sending SIGTERM";
+        }
+        if (sendSignal(process, SIGTERM))
+            return true;
+        *why = lastSystemMessage();
+        return false;
+    }
+#endif
 
     void lookAgain(const Command& c)
     {
@@ -1113,7 +1839,7 @@ private:
 
     ServerProcess* m_owner;
     std::thread m_thread;
-    HANDLE m_wake = nullptr;
+    Wake m_wake {};
     std::mutex m_mutex;
     std::deque<Command> m_queue;
     std::atomic<int> m_pending { 0 };
@@ -1122,10 +1848,16 @@ private:
     // The worker thread's alone: the server this object started, while it
     // runs, and the port and address it was started with.
     Handle m_child;
-    DWORD m_childPid = 0;
+    Pid m_childPid = 0;
     int m_childPort = 0;
     std::string m_childListen;
     Clock::time_point m_childLaunched;
+#ifndef _WIN32
+    // The server is nibbler.service's (started or taken up here), its
+    // output in the journal since this time.
+    bool m_childService = false;
+    std::time_t m_childSince = 0;
+#endif
 };
 
 // ---------------------------------------------------------------------

@@ -10,6 +10,13 @@ set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+if(NOT WIN32)
+    # X11 alone: GNOME's Wayland session runs it through XWayland, and only
+    # X11 lets a frameless window be moved and placed as the application
+    # does (src/platform/NativeWindowLinux.cpp).
+    set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_X11 ON CACHE BOOL "" FORCE)
+endif()
 add_subdirectory(glfw EXCLUDE_FROM_ALL)
 
 # --- FreeType --------------------------------------------------------
@@ -41,9 +48,15 @@ add_library(nibbler_imgui STATIC
     imgui/imgui_tables.cpp
     imgui/imgui_widgets.cpp
     imgui/backends/imgui_impl_glfw.cpp
-    imgui/backends/imgui_impl_dx11.cpp
     imgui/misc/freetype/imgui_freetype.cpp
 )
+if(WIN32)
+    target_sources(nibbler_imgui PRIVATE imgui/backends/imgui_impl_dx11.cpp)
+else()
+    # Linux draws through OpenGL (src/platform/GlRenderer.cpp): ImGui's
+    # OpenGL 3 backend in place of the DX11 one, with its own loader.
+    target_sources(nibbler_imgui PRIVATE imgui/backends/imgui_impl_opengl3.cpp)
+endif()
 target_include_directories(nibbler_imgui PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/imgui
     ${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends
@@ -54,7 +67,12 @@ target_compile_definitions(nibbler_imgui PUBLIC
     IMGUI_DEFINE_MATH_OPERATORS
     IMGUI_DISABLE_OBSOLETE_FUNCTIONS
 )
-target_link_libraries(nibbler_imgui PUBLIC glfw freetype d3d11 dxgi d3dcompiler)
+if(WIN32)
+    target_link_libraries(nibbler_imgui PUBLIC glfw freetype d3d11 dxgi d3dcompiler)
+else()
+    find_package(OpenGL REQUIRED)
+    target_link_libraries(nibbler_imgui PUBLIC glfw freetype OpenGL::GL)
+endif()
 
 # --- SQLite ----------------------------------------------------------
 add_library(nibbler_sqlite STATIC sqlite/sqlite3.c)

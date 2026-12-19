@@ -1,0 +1,215 @@
+#pragma once
+
+// What the server's settings cost in memory, from its own dry run
+// (`nibbler --plan`): the settings page's bars (MemoryView), and the plans
+// run for them in the background as the form changes (MemoryPreview).
+
+#include "core/BackgroundTask.h"
+#include "core/Object.h"
+#include "core/Signal.h"
+#include "core/Timer.h"
+#include "server/ServerCommand.h"
+#include "server/ServerMemory.h"
+
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace nibbler {
+
+// ---------------------------------------------------------------------
+// The bars
+// ---------------------------------------------------------------------
+
+// The colours a bar's parts are drawn in, in the order a bar lists them;
+// the page's MemoryBar maps them onto the theme.
+enum class MemoryColour { First, Second, Third, Fourth };
+
+// A part of a bar: what it is for, in words for people, and its bytes.
+struct MemorySegment {
+    std::string name;
+    double bytes = 0;
+    MemoryColour colour = MemoryColour::First;
+};
+
+// One bar: the memory it fills ("GPU memory", its capacity), what other
+// programs hold of it, and the server's parts.
+struct MemoryBarModel {
+    std::string title;
+    double capacityBytes = 0;
+    // Held by other programs as the server looked; 0 with the model loaded
+    // (the running server is among them then).
+    double othersBytes = 0;
+    std::vector<MemorySegment> parts;
+
+    double needBytes() const;
+    // What is left of the capacity beside the others and the parts; below
+    // zero where they do not fit.
+    double freeBytes() const;
+};
+
+// A plan as the settings page shows it.
+struct MemoryPicture {
+    bool fits = false;
+    // "Fits this PC's memory", or that it does not.
+    std::string verdict;
+    // Why not (the server's own sentence), or what is left free.
+    std::string detail;
+    // Made while the model was loaded: the share is partly the running
+    // server's, so the needs are judged against the whole of it, and a
+    // cache the server sizes is estimated (MemoryView::asIfUnloaded()).
+    bool loaded = false;
+    std::vector<MemoryBarModel> bars;
+    // The sums, the cache and the resume points.
+    double deviceBytes = 0;
+    double pinnedBytes = 0;
+    double kvGib = 0;
+    int64_t kvTokens = 0;
+    bool kvAuto = false;
+    int snapshots = 0;
+    double snapshotsBytes = 0;
+    bool unified = false;
+};
+
+namespace MemoryView {
+
+// 2^30 bytes, the GB the application and the server speak of.
+inline constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+
+// "21.7 GB": one decimal.
+std::string gb(double bytes);
+
+// A plan made while the model is loaded, as it would be with the model not
+// loaded: the server sized an automatic cache from the share that was free
+// -- little, with the model in it -- so it is sized again by the server's
+// rule from the whole share (less the display's part), and the resume
+// points it would take with that cache; the sums follow. A plan without
+// the parts, or with a cache of a set size, comes back as it is.
+MemoryPlan asIfUnloaded(const MemoryPlan& plan);
+
+// The bars, the verdict and the figures of a plan; `loaded`: made with the
+// model loaded (judged against the whole share and the whole mappable
+// part, the cache estimated).
+MemoryPicture picture(const MemoryPlan& plan, bool loaded = false);
+
+// What a change does to the GPU's memory and the pinned memory, from
+// `from` to `to`.
+struct Delta {
+    double deviceBytes = 0;
+    double pinnedBytes = 0;
+};
+Delta difference(const MemoryPicture& from, const MemoryPicture& to);
+// "−1.6 GB GPU, +2.3 GB RAM"; under 0.05 GB is no change. Empty where
+// nothing changes.
+std::string deltaText(const Delta& delta);
+
+} // namespace MemoryView
+
+// ---------------------------------------------------------------------
+// The plans, in the background
+// ---------------------------------------------------------------------
+
+// Runs the server's dry run for the saved settings and the form's, one
+// plan at a time on a thread of its own, a moment after the form changes:
+// while a slider is dragged the plans follow it, about one each time the
+// last ends (a plan takes about half a second), and the last one asked is
+// always run. A plan that runs is let finish: what it says is shown while
+// the newer one runs, closer than what was there. Plans already had are
+// kept for a minute, so going back and forth asks nothing again.
+class MemoryPreview : public Object
+{
+public:
+    // Runs one plan: blocking, on the worker thread; `cancelled` turns
+    // true once it is to stop. The real one is ServerMemory::runPlan().
+    using Runner = std::function<std::optional<MemoryPlan>(const ServerSettings& settings, std::string* error,
+                                                           const std::function<bool()>& cancelled)>;
+
+    struct Request {
+        ServerSettings saved;
+        ServerSettings form;
+        // What the installed server takes: part of what a plan is had for.
+        ServerOptions options;
+        // Made while the model is loaded: plans of then and of now differ.
+        bool loaded = false;
+        Runner run;
+    };
+
+    MemoryPreview();
+    ~MemoryPreview() override;
+
+    // The wait from a change to the plans asked for: changes in it are
+    // taken together. It is not started again by each change, so a slider
+    // dragged on and on is followed as it moves.
+    void setDelayMs(int ms) { m_delayMs = ms; }
+    // Asks for the plans of `request`, after the delay.
+    void request(Request request);
+    // Drops every plan, kept or shown, and stops the work.
+    void clear();
+
+    // A request waiting or plans running.
+    bool busy() const { return m_timer.isActive() || m_running; }
+    // The last request's plans, as far as they have come: the saved
+    // settings' and the form's stay what they were until newer ones are
+    // there.
+    const std::optional<MemoryPlan>& savedPlan() const { return m_savedPlan; }
+    const std::optional<MemoryPlan>& formPlan() const { return m_formPlan; }
+    // Whether the form's plan shown is the last request's.
+    bool formCurrent() const { return m_formCurrent; }
+    // Why the last plan could not be had; empty where it could.
+    const std::string& error() const { return m_error; }
+    // The plans run so far (not those taken from the kept ones): for the
+    // tests.
+    int runs() const { return m_runs; }
+
+    // A plan came, or the work ended.
+    Signal<> changed;
+
+private:
+    enum class Slot { Saved, Form };
+    struct Item {
+        Slot slot;
+        std::string key;
+        ServerSettings settings;
+    };
+    struct Job {
+        uint64_t generation = 0;
+        std::vector<Item> items;
+        Runner run;
+    };
+    struct Kept {
+        MemoryPlan plan;
+        std::chrono::steady_clock::time_point when;
+    };
+
+    void fire();
+    void start(Job job);
+    void take(uint64_t generation, const Item& item, std::optional<MemoryPlan> plan, const std::string& error);
+    void finished();
+    std::string keyOf(const ServerSettings& settings) const;
+    const MemoryPlan* kept(const std::string& key);
+
+    Timer m_timer;
+    int m_delayMs = 120;
+    std::optional<Request> m_pending;
+    std::optional<Job> m_queued;
+    BackgroundTask m_task;
+    bool m_running = false;
+    uint64_t m_generation = 0;
+    ServerOptions m_options;
+    bool m_loaded = false;
+    std::string m_formKey;
+    std::map<std::string, Kept> m_kept;
+
+    std::optional<MemoryPlan> m_savedPlan;
+    std::optional<MemoryPlan> m_formPlan;
+    bool m_formCurrent = false;
+    std::string m_error;
+    int m_runs = 0;
+};
+
+} // namespace nibbler

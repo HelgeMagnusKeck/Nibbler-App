@@ -280,6 +280,10 @@ InstalledServer inspect(const ServerLayout& layout)
     server.version = textOf(package, "version");
     server.commit = textOf(package, "commit");
     server.vcRuntime = textOf(package, "vcRuntime");
+#ifndef _WIN32
+    server.glibc = textOf(package, "glibc");
+    server.cuda = textOf(package, "cuda");
+#endif
     return server;
 }
 
@@ -503,7 +507,12 @@ bool writeSettings(const ServerLayout& layout, const ServerSettings& settings, s
     // U+FFFD rather than refused.
     const std::string json =
         out.dump(2, ' ', false, OrderedJson::error_handler_t::replace);
+#ifdef _WIN32
     return Paths::writeFileAtomically(file, replaceAll(json, "\n", "\r\n") + "\r\n", error);
+#else
+    // Linux line ends, as install.sh writes the file.
+    return Paths::writeFileAtomically(file, json + "\n", error);
+#endif
 }
 
 } // namespace nibbler::ServerInstallation

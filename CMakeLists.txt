@@ -1,28 +1,43 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Nibbler VERSION 0.3.2 LANGUAGES C CXX)
+project(Nibbler VERSION 0.3.3 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------
-# Windows on ARM, and nothing else.
+# Windows on ARM, and Linux on ARM.
 #
 # Nibbler is built for Windows 11 on ARM64 with the MSVC toolset (cl or
 # clang-cl), natively on an ARM64 machine: the build runs a tool it has
 # just built (tools/embed) and the tests run on the build machine, so the
 # host has to run what the target runs. x64, x86 and ARM64EC are refused,
-# as are macOS and Linux.
+# as is macOS.
+#
+# And for Linux on ARM64 -- the DGX Spark's Ubuntu (DGX OS), drawn through
+# OpenGL on X11 (under GNOME's Wayland session through XWayland) -- with
+# GCC 13 or later, natively as on Windows (tools/build.sh).
 # ---------------------------------------------------------------------
-if(NOT WIN32)
-    message(FATAL_ERROR "Nibbler builds for Windows on ARM (ARM64) only.")
-endif()
-if(NOT MSVC)
-    message(FATAL_ERROR "Nibbler builds with the MSVC toolset (cl or clang-cl) only.")
-endif()
-if(NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
-    message(FATAL_ERROR
-        "Nibbler builds for ARM64 only, and this compiler targets "
-        "'${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}'. Configure from an ARM64 "
-        "developer prompt (vcvarsarm64.bat), or run tools\\build.cmd, which "
-        "sets one up.")
+if(WIN32)
+    if(NOT MSVC)
+        message(FATAL_ERROR "Nibbler builds with the MSVC toolset (cl or clang-cl) only.")
+    endif()
+    if(NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
+        message(FATAL_ERROR
+            "Nibbler builds for ARM64 only, and this compiler targets "
+            "'${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}'. Configure from an ARM64 "
+            "developer prompt (vcvarsarm64.bat), or run tools\\build.cmd, which "
+            "sets one up.")
+    endif()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13)
+        message(FATAL_ERROR
+            "Nibbler builds on Linux with GCC 13 or later, and this compiler is "
+            "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}. tools/build.sh picks one.")
+    endif()
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        message(FATAL_ERROR
+            "Nibbler builds for ARM64 only, and this machine is '${CMAKE_SYSTEM_PROCESSOR}'.")
+    endif()
+else()
+    message(FATAL_ERROR "Nibbler builds for Windows on ARM and Linux on ARM (ARM64) only.")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
@@ -33,7 +48,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # target exists, because CMake cannot add a language to targets it has
 # already configured, and not left to the vendored FreeType's own
 # enable_language(RC).
-enable_language(RC)
+if(WIN32)
+    enable_language(RC)
+endif()
 
 # ---------------------------------------------------------------------
 # This application is self-contained.
@@ -122,14 +139,45 @@ target_link_libraries(nibblerCore PUBLIC
 # SHA-256 for the model files (Sha256.cpp).
 # iphlpapi: which process listens on the server's port, GetExtendedTcpTable
 # (ServerProcess.cpp).
+if(WIN32)
 target_link_libraries(nibblerCore PUBLIC
     dwmapi shell32 ole32 winmm d3d11 dxgi d3dcompiler dcomp winhttp bcrypt iphlpapi)
+else()
+    # X11 and OpenGL: the window and the renderer (NativeWindowLinux.cpp,
+    # GlRenderer.cpp; GLFW itself loads libX11 and libGL as it starts).
+    # Fontconfig: the system's interface font (ui/Font.cpp). dbus-1: the
+    # tray icon, the notification and the folder dialog
+    # (TrayIconLinux.cpp, FolderDialogLinux.cpp). libcurl: the downloads
+    # (net/HttpClientLinux.cpp).
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(NIBBLER_LINUX REQUIRED IMPORTED_TARGET x11 gl fontconfig dbus-1)
+    pkg_check_modules(NIBBLER_CURL REQUIRED IMPORTED_TARGET libcurl)
+    find_package(Threads REQUIRED)
+    target_link_libraries(nibblerCore PUBLIC PkgConfig::NIBBLER_LINUX PkgConfig::NIBBLER_CURL Threads::Threads ${CMAKE_DL_LIBS})
+endif()
 
 # ---------------------------------------------------------------------
 # The application
 # ---------------------------------------------------------------------
 add_executable(Nibbler src/main.cpp)
 target_link_libraries(Nibbler PRIVATE nibblerCore)
+
+if(NOT WIN32)
+    # Linux: warnings as errors, as /W4 is held to on Windows by review;
+    # __FILE__ relative to the repository, as /d1trimfile does there.
+    foreach(nibbler_target nibblerCore Nibbler)
+        target_compile_options(${nibbler_target} PRIVATE -Wall -Wextra -Werror
+            "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/=")
+    endforeach()
+    include(GNUInstallDirs)
+    install(TARGETS Nibbler RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    option(NIBBLER_BUILD_TESTS "Build the Nibbler unit tests" ON)
+    if(NIBBLER_BUILD_TESTS)
+        enable_testing()
+        add_subdirectory(tests)
+    endif()
+    return()
+endif()
 
 set_target_properties(Nibbler PROPERTIES
     # Debug keeps the console subsystem: every log line goes to stderr and

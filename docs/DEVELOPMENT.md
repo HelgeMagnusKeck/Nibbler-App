@@ -4,8 +4,10 @@ What the application does in detail, how the repository is laid out, how
 to build it and its installer, and where it keeps its data. The
 [README](../README.md) is the short introduction for people who use it.
 
-Nibbler is a desktop application for Windows on ARM, written in C++20
-with Dear ImGui and drawn through Direct3D 11. It is the front end of the
+Nibbler is a desktop application for Windows on ARM, drawn through
+Direct3D 11, and for Linux on arm64 (DGX OS / Ubuntu 24.04, the DGX
+Spark), drawn through OpenGL, written in C++20 with Dear ImGui. It is
+the front end of the
 Nibbler inference server: it installs the server and its model with a
 few clicks, loads and unloads the model, and shows how fast it works.
 
@@ -111,6 +113,38 @@ back. A server that is up goes on with
 the settings it was started with: the page says so and offers "Restart
 now". Settings the installed server does not take are switched off and
 say so (see "Where Nibbler keeps its data").
+
+**What the settings take of the memory.** Above the cards, the *Memory*
+card (`src/app/MemoryPreview.*`, `MemoryBar.*`): the installed server's
+dry run (`nibbler --plan`, servers from 0.4.3) for the settings, as two
+bars -- the GPU's memory (the model, the conversation cache, the
+engine's working memory, pictures and videos, and what other programs
+hold) out of the GPU's share, and the pinned memory (the model's tables,
+the resume points, evicted conversations, buffers) out of the part of
+Windows' memory the GPU can map; on unified memory (the DGX Spark, where
+the plan says `unified`) one bar of the whole memory -- with the
+verdict (or the server's own sentence on why not), the free rest and the
+resume points. A change in the form asks the dry run again on a thread
+of its own 120 ms later (the wait is not begun anew by each change, so
+a slider being dragged is followed while it is held), one plan at a
+time (about half a second each): a plan that runs is let finish and
+shown, the latest change waits for it, replacing one that waited, and
+is always run last; plans had are kept for a minute. The bars show the
+memory after Save, a mark on each where it is now, and the card's
+header the difference ("After Save: −1.3 GB GPU, +8.0 GB RAM"). The
+bars are the one place the memory is shown: the rows carry no lines of
+their own. Once the card's bars have scrolled above the rows (or the
+card is closed), smaller copies of them stand under the page's heading
+with that difference, so a setting far down the page shows what it does
+as it changes (`ScrollArea::scrolled`). The finer parts newer servers
+name (`deviceTables`, `engineKvPool`) are used in the bars where there.
+While the model is loaded the dry run counts the running
+server as another program: the page passes the automatic cache's size
+(and, where the server takes `--snapshots`, the resume points') of a
+plan made with nothing loaded, or estimates them by the server's rule,
+compares the needs with the whole share rather than what is free, and
+says "With the model loaded" instead of the dry run's verdict. A server
+without the dry run leaves the card saying it needs 0.4.3 or newer.
 
 **Home.** No banner at the top: an info bar when something needs doing
 (the server failed, something is missing, a server update is out, with
@@ -292,6 +326,23 @@ carry its value as text.
 - CMake 3.21 or later and Ninja. Visual Studio's "C++ CMake tools for
   Windows" ship both; `tools\build.cmd` finds them there.
 
+On Linux:
+
+- arm64 (aarch64): DGX OS or Ubuntu 24.04. As on Windows, the build runs
+  what it builds, so it builds on an arm64 machine (or in WSL 2 on one).
+- GCC 13 or later, CMake 3.21 or later, Ninja and pkg-config, and the
+  headers of the system's libraries Nibbler and GLFW use:
+
+  ```sh
+  sudo apt install g++-14 cmake ninja-build pkg-config \
+      libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
+      libgl-dev libfontconfig-dev libdbus-1-dev libcurl4-openssl-dev
+  ```
+
+  Running needs only their libraries (`libx11-6`, `libgl1`,
+  `libfontconfig1`, `libdbus-1-3`, `libcurl4t64`), which a desktop
+  installation has.
+
 Everything else is vendored.
 
 ## Layout
@@ -304,7 +355,7 @@ Everything else is vendored.
 | `src/net/` | `HttpClient`: requests and resumable downloads through WinHTTP; `GitHubRelease`: GitHub's latest release, its files, SHA256SUMS and versions compared; `VerifiedDownload`: a download checked against its release's size and SHA-256 (the server's package and the application's installer) |
 | `src/ui/` | The widget toolkit on ImGui: `Application`, `Window` (the main window and popups), `Widget`, `Layout`, `Painter`, fonts |
 | `src/widgets/` | WinUI 3's controls: `Label`, `PushButton`, `CheckBox`, `RadioButton`, `ProgressBar`, `ProgressRing`, `InfoBar`, `Card`, `StatTile`, `Readout`, `Sparkline`, `StatusGlyph`, `StepIndicator`, `Separator`, `NavigationView`, `SpeedChart` (the flyout's two speeds) and `XyChart` (the benchmark's), `ConsoleView`, `ExpertGrid` (the Model view's grid and token line), `TextField` (ImGui's text input in a WinUI text box), `ToggleSwitch`, `Slider` (of fixed steps), `ScrollArea`; `WindowTitleBar`, window backdrop, corners and resizing |
-| `src/platform/` | The Direct3D 11 renderer and the Windows window layer: frameless window, DWM, display scale, the executable's icon, the tray icon, the folder and file pickers, opening a page or a folder |
+| `src/platform/` | The Direct3D 11 renderer and the Windows window layer: frameless window, DWM, display scale, the executable's icon, the tray icon, the folder and file pickers, opening a page or a folder; beside them their Linux pairs (`*Linux.cpp`, `GlRenderer`): the OpenGL renderer, the frameless X11 window (moved and resized through the window manager, EWMH), the icon drawn in code, the tray icon as a StatusNotifierItem over D-Bus, the portal's folder picker, `xdg-open` |
 | `src/theme/` | The Dark and Light themes (`Theme.cpp`), title bar metrics (`PlatformStyle`), typography, backdrop |
 | `src/icons/` | `IconEngine`: icons rasterised, cached and drawn tinted; the application icon |
 | `src/core/` | Signals, objects, timers, background tasks, logging, settings (SQLite), paths, SHA-256 |
@@ -312,8 +363,9 @@ Everything else is vendored.
 | `third_party/` | Vendored: ImGui (docking), GLFW, FreeType, SQLite, nanosvg, nlohmann/json; their licenses in `THIRD-PARTY-NOTICES.md` (update it when one of them is updated) |
 | `packaging/windows/` | The application icon, the resource script and the manifest |
 | `cmake/` | The source list (`NibblerSources.cmake`), the resource embedding, and `BuildInfo.cpp.in` (the commit and build day) |
-| `tools/` | `build.cmd`; `make-icons.py`, which draws the application icon; `embed/`, the build's resource embedder |
+| `tools/` | `build.cmd`, and `build.sh` for Linux; `make-icons.py`, which draws the application icon; `embed/`, the build's resource embedder |
 | `publish/Windows/` | The release build and the installer |
+| `publish/Linux/` | The Linux archive (`package.sh`), its `install.sh`, `uninstall.sh` and desktop entry |
 | `tests/` | Unit tests, one executable per `tst_*.cpp`, on `tests/NibblerTest.h` |
 
 ## The benchmark's groups
@@ -353,13 +405,48 @@ cmake --build build-debug
 ctest --test-dir build-debug --output-on-failure
 ```
 
+On Linux:
+
+```sh
+tools/build.sh [debug|release] [--target T] [--test] [--clean]
+```
+
+It takes the same arguments, picks `g++-14` or `g++-13`, and builds out
+of the work tree, in `~/nibbler-app-build/<the work tree's folder
+name>/<debug|release>`, so a Windows checkout can be built from WSL
+(`/mnt/c/...`) without the two builds meeting. Warnings are errors there
+(`-Wall -Wextra -Werror`). From Git Bash on Windows:
+
+```sh
+MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -- bash /mnt/c/<work tree>/tools/build.sh debug --test
+```
+
+A change is done when both builds and both test runs pass.
+
+**Running it in WSLg.** WSL 2's own display runs the Linux build (on
+Mesa's software OpenGL), enough to see a page; start it with a profile of
+its own, so the real one stays untouched:
+
+```sh
+export HOME=/tmp/nibbler-scratch XDG_CONFIG_HOME=/tmp/nibbler-scratch/.config \
+       XDG_DATA_HOME=/tmp/nibbler-scratch/.local/share DISPLAY=:0
+unset WAYLAND_DISPLAY
+~/nibbler-app-build/<work tree folder>/debug/Nibbler
+```
+
+WSLg has no panel for the tray icon, no notifications and no folder
+portal, so there the window is the application and closing it quits;
+GNOME on a DGX Spark has all three (the tray icon through the
+AppIndicator extension, which Ubuntu's GNOME has on).
+
 ## Deployment
 
 | Build | Package | Install |
 | --- | --- | --- |
 | `publish\Windows\Build.cmd` | `publish\Windows\Installer.cmd` (Inno Setup 6) produces `publish\Windows\Output\Nibbler-<version>-arm64.exe` | the installer |
+| `publish/Linux/package.sh` | `Nibbler-<version>-linux-arm64.tar.gz`, beside the release build in `~/nibbler-app-build/<work tree folder>/package/` | `./install.sh` from the unpacked archive |
 
-Both build `build-release\` at the repository root, the application
+The Windows scripts build `build-release\` at the repository root, the application
 alone with the tests switched off; a Release build puts the ARM64 C++
 runtime next to `Nibbler.exe`, and the installer ships it from there. The
 installer runs on Windows on ARM only. The version comes from
@@ -375,6 +462,24 @@ format), which the update reads where an asset has no digest. A release
 without a SHA-256 for its installer is not installed. Publishing one is
 the owner's decision; the first release with a version above an installed
 one is what that installation's App card offers.
+
+**Linux.** `package.sh` builds the release with `tools/build.sh`, strips
+it and packs it with the licence and notices beside it (Home's buttons
+open them from the program's folder), the desktop entry, the icon (the
+PNGs `Nibbler.ico` holds, 16 to 256 px) and `install.sh` /
+`uninstall.sh`. `install.sh` needs no root: the program goes to
+`~/.local/lib/nibbler-app`, a link to it to `~/.local/bin/nibbler-app`,
+the entry and the icon to `~/.local/share/applications` and
+`~/.local/share/icons/hicolor` (both named `nibbler-app`, as the window's
+class is, so the dock matches them), and with `--autostart` an entry to
+`~/.config/autostart`, so Nibbler starts with the session into the top
+bar. Run again, it updates in place; `--no-autostart` takes the autostart
+entry away. `uninstall.sh` (also copied into the program's folder) takes
+away what it put there and leaves the settings and the server. On Linux
+the application does not update itself: its App card finds the same
+latest release on `github.com/HelgeMagnusKeck/Nibbler-App`, with or
+without a Linux archive in it, and its button opens the release's page.
+The Linux archive goes into the same release as the Windows installer.
 
 ## Application icon
 
@@ -401,7 +506,8 @@ so an update that changes the icon shows the new one.
 
 ## Where Nibbler keeps its data
 
-In `%APPDATA%\Nibbler`:
+In `%APPDATA%\Nibbler` (on Linux `~/.config/nibbler`, or
+`$XDG_CONFIG_HOME/nibbler`):
 
 - `settings.db`, the settings: the window's geometry
   (`Settings/UiInterface/windowX`, `windowY`, `windowWidth`,

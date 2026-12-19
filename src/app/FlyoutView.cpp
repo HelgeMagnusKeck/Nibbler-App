@@ -341,6 +341,7 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
     middle->setFixedHeight(tile);
     auto* line = new HBoxLayout(middle);
     line->setContentsMargins(style.footerTextInset, 0, style.footerTextInset, 0);
+    m_footerLine = line;
     line->setSpacing(0);
     m_state = new FooterText(false, middle);
     line->addWidget(m_state, 0, AlignVCenter);
@@ -515,6 +516,10 @@ void FlyoutView::refresh()
     // and there is no server to give an address for.
     if (!m_setupDone) {
         m_toggle->hide();
+        // No tile at the left, so the text would stand on the window's
+        // edge: the padding the info bar above keeps instead.
+        const QuickSettingsStyle style = quickSettingsStyle();
+        m_footerLine->setContentsMargins(style.padding, 0, style.footerTextInset, 0);
         m_state->setText(setupRunning && !m_jobText.empty() ? m_jobText
                                                             : std::string("Not set up yet"));
         m_address->hide();
@@ -537,6 +542,10 @@ void FlyoutView::refresh()
     const int port = m_controller->servingPort();
     const bool active = status.state == ServerState::Starting || status.state == ServerState::Running;
     m_toggle->show();
+    {
+        const QuickSettingsStyle style = quickSettingsStyle();
+        m_footerLine->setContentsMargins(style.footerTextInset, 0, style.footerTextInset, 0);
+    }
     m_toggle->setIcon(IconSpec::svgIcon(active ? ":/nibbler/icons/stop.svg" : ":/nibbler/icons/play.svg",
                                         quickSettingsStyle().footerToggleIconSize));
     m_toggle->setEnabled(status.state != ServerState::Stopping

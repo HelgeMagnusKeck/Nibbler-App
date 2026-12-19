@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ThemedWidget.h"
+#include "core/Signal.h"
 
 namespace nibbler {
 
@@ -30,6 +31,10 @@ public:
     // the content, with `margin` round it -- its top where it is taller
     // than the area.
     void ensureVisible(const Widget* widget, int margin = 16);
+
+    // The content moved: by the wheel, the bar, a call, or a change of its
+    // height that left it scrolled past its end.
+    Signal<> scrolled;
 
     Size sizeHint() const override;
     Size minimumSizeHint() const override;

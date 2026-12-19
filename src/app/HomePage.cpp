@@ -98,7 +98,13 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
             Widget* buttons = PageKit::row(m_page, 8);
             m_appCheck = new PushButton("Check for updates", PushButton::Kind::Standard, buttons);
             m_appInstall = new PushButton("Update", PushButton::Kind::Accent, buttons);
+#ifdef _WIN32
             m_appInstall->setIcon(":/nibbler/icons/download.svg");
+#else
+            // It opens the release's page in the browser, as the other
+            // buttons with this glyph do.
+            m_appInstall->setIcon(":/nibbler/icons/open.svg");
+#endif
             m_appCancel = new PushButton("Cancel", PushButton::Kind::Standard, buttons);
             buttons->layout()->addWidget(m_appCheck);
             buttons->layout()->addWidget(m_appInstall);
@@ -458,7 +464,13 @@ void HomePage::refreshApp()
     m_appCheck->setEnabled(!checking);
     m_appCheck->setText(checking ? "Checking" : "Check for updates");
     m_appInstall->setVisible(status.state == State::Available);
+#ifdef _WIN32
     m_appInstall->setText(status.message.empty() ? "Update" : "Try again");
+#else
+    // No self-update on Linux: the button opens the release's page
+    // (AppUpdater::update()).
+    m_appInstall->setText("Open release page");
+#endif
     m_appCancel->setVisible(downloading);
 }
 

@@ -16,10 +16,15 @@
 
 #include <imgui.h>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+#endif
 
 #include <algorithm>
 #include <utility>
@@ -93,10 +98,16 @@ public:
         // as WinUI's list -- part of that window -- leaves them. GLFW made
         // the window unfocused and shows it without activating it
         // (GLFW_FOCUS_ON_SHOW); this keeps a click from activating it.
+#ifdef _WIN32
         if (auto* hwnd = static_cast<HWND>(platformHandleRaw())) {
             const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE);
         }
+#else
+        // On X11 a click still focuses it: the window manager decides, and
+        // the box's window takes the focus back once a row is chosen
+        // (choose()).
+#endif
     }
 
 protected:
@@ -236,6 +247,22 @@ private:
     // Returns the row, -1 over the list but on no row, -2 off the list.
     int rowUnderCursor() const
     {
+#ifndef _WIN32
+        // The pointer relative to the list's own window, which X11 reports
+        // for any window wherever the pointer is; in the window's pixels.
+        auto* window = static_cast<GLFWwindow*>(platformHandle());
+        if (!window)
+            return -2;
+        double cx = 0, cy = 0;
+        int w = 0, h = 0;
+        glfwGetCursorPos(window, &cx, &cy);
+        glfwGetWindowSize(window, &w, &h);
+        if (cx < 0 || cy < 0 || cx >= w || cy >= h)
+            return -2;
+        const int y = static_cast<int>(cy * height() / std::max(1, h));
+        const int x = static_cast<int>(cx * width() / std::max(1, w));
+        return rowAt(Point(x, y));
+#else
         auto* hwnd = static_cast<HWND>(platformHandleRaw());
         POINT cursor {};
         RECT area {};
@@ -246,6 +273,7 @@ private:
         const int x = static_cast<int>((cursor.x - area.left) * static_cast<long long>(width())
                                        / std::max<int>(1, area.right - area.left));
         return rowAt(Point(x, y));
+#endif
     }
 
     // Light dismiss, by hand, since the list never has the focus to lose:
@@ -507,9 +535,15 @@ void ComboBox::openPopup()
     m_windowActive = host->activeChanged.connect(this, [this](bool active) {
         // Not when the list itself took the focus after all: a click on a
         // row is on its way.
+#ifdef _WIN32
         const void* list = m_popup ? m_popup->platformHandleRaw() : nullptr;
         if (!active && !(list && GetForegroundWindow() == static_cast<HWND>(const_cast<void*>(list))))
             closePopup();
+#else
+        auto* list = m_popup ? static_cast<GLFWwindow*>(m_popup->platformHandle()) : nullptr;
+        if (!active && !(list && glfwGetWindowAttrib(list, GLFW_FOCUSED)))
+            closePopup();
+#endif
     });
     m_windowMoved = host->windowMoved.connect(this, [this] { closePopup(); });
 }

@@ -9,10 +9,16 @@
 #include <string_view>
 #include <system_error>
 
+#ifdef _WIN32
 #include <windows.h>
 #include <io.h>
 #include <share.h>
 #include <shlobj.h>
+#else
+#include <cstdlib>
+#include <pwd.h>
+#include <unistd.h>
+#endif
 
 namespace nibbler::Paths {
 
@@ -20,6 +26,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
+#ifdef _WIN32
 // The system's ANSI code page: what narrow strings are in on a Windows
 // that ignores the manifest. Asked of the system's locale, since under
 // the manifest GetACP() answers UTF-8 instead.
@@ -85,6 +92,7 @@ bool narrow(const std::wstring& text, UINT codePage, std::string* out)
     out->clear();
     return false;
 }
+#endif
 
 // `text` with U+FFFD for each byte that is not part of a UTF-8 sequence.
 std::string replacingNonUtf8(std::string_view text)
@@ -104,6 +112,7 @@ std::string replacingNonUtf8(std::string_view text)
     return out;
 }
 
+#ifdef _WIN32
 // Whether this process may write `path`: not where the file is marked
 // read-only.
 bool isWritable(const std::string& path)
@@ -140,9 +149,35 @@ std::string folderFromEnvironment(const char* name)
     const fs::path folder(value);
     return folder.is_absolute() ? fromFsPath(folder) : std::string();
 }
+#else
+// Whether this process may write `path`: the file's mode and owner allow
+// it.
+bool isWritable(const std::string& path)
+{
+    return ::access(path.c_str(), W_OK) == 0;
+}
+
+// The folder the environment variable `name` names, or empty where it is
+// unset or not an absolute path: the XDG rules ignore a relative one, and
+// everything here hands out absolute paths.
+std::string folderFromEnvironment(const char* name)
+{
+    const char* value = std::getenv(name);
+    if (!value || !*value)
+        return {};
+    const fs::path folder(value);
+    if (!folder.is_absolute())
+        return {};
+    std::string out = fromFsPath(folder.lexically_normal());
+    while (out.size() > 1 && out.back() == '/')
+        out.pop_back();
+    return out;
+}
+#endif
 
 } // namespace
 
+#ifdef _WIN32
 std::string home()
 {
     return knownFolder(FOLDERID_Profile);
@@ -165,6 +200,45 @@ std::string executableDir()
     path.resize(length);
     return fromFsPath(fs::path(path).parent_path());
 }
+#else
+std::string home()
+{
+    // $HOME as the shell has it, else the account's own entry.
+    if (std::string folder = folderFromEnvironment("HOME"); !folder.empty())
+        return folder;
+    if (const passwd* entry = ::getpwuid(::getuid()); entry && entry->pw_dir && entry->pw_dir[0] == '/')
+        return entry->pw_dir;
+    return {};
+}
+
+std::string configHome()
+{
+    if (std::string folder = folderFromEnvironment("XDG_CONFIG_HOME"); !folder.empty())
+        return folder;
+    return home() + "/.config";
+}
+
+std::string dataHome()
+{
+    if (std::string folder = folderFromEnvironment("XDG_DATA_HOME"); !folder.empty())
+        return folder;
+    return home() + "/.local/share";
+}
+
+std::string appData()
+{
+    if (std::string folder = folderFromEnvironment("NIBBLER_APP_DATA"); !folder.empty())
+        return folder;
+    return configHome() + "/nibbler";
+}
+
+std::string executableDir()
+{
+    std::error_code error;
+    const fs::path self = fs::read_symlink("/proc/self/exe", error);
+    return error ? std::string() : fromFsPath(self.parent_path());
+}
+#endif
 
 bool isFile(const std::string& path)
 {
@@ -190,6 +264,7 @@ std::string parentDir(const std::string& path)
     return fromFsPath(toFsPath(path).parent_path());
 }
 
+#ifdef _WIN32
 std::string toNative(const std::string& path)
 {
     return replaceAll(path, "/", "\\");
@@ -218,6 +293,28 @@ std::FILE* openFile(const std::string& path, const char* mode)
     const std::wstring wideMode(mode, mode + std::strlen(mode));
     return _wfsopen(native.c_str(), wideMode.c_str(), _SH_DENYNO);
 }
+#else
+std::string toNative(const std::string& path)
+{
+    return path;
+}
+
+// A narrow path is the bytes the system takes; nothing to convert.
+fs::path toFsPath(const std::string& path)
+{
+    return fs::path(path);
+}
+
+std::string fromFsPath(const fs::path& path)
+{
+    return path.generic_string();
+}
+
+std::FILE* openFile(const std::string& path, const char* mode)
+{
+    return path.empty() ? nullptr : std::fopen(path.c_str(), mode);
+}
+#endif
 
 bool readFile(const std::string& path, std::string* out)
 {
@@ -284,11 +381,16 @@ std::string asUtf8(std::string text)
 {
     if (isValidUtf8(text))
         return text;
+#ifdef _WIN32
     std::wstring wide;
     std::string utf8;
     if (widen(text, systemCodePage(), &wide) && narrow(wide, CP_UTF8, &utf8))
         return utf8;
     return replacingNonUtf8(text);
+#else
+    // No other code page to try: a Linux system's narrow strings are UTF-8.
+    return replacingNonUtf8(text);
+#endif
 }
 
 } // namespace nibbler::Paths

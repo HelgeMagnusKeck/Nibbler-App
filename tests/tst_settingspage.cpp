@@ -4,7 +4,9 @@
 
 #include "app/ServerController.h"
 #include "app/SettingsPage.h"
+#include "app/MemoryBar.h"
 #include "core/MainThread.h"
+#include "core/Timer.h"
 #include "core/settings/SettingsManager.h"
 #include "core/utils/Paths.h"
 #include "core/utils/Resources.h"
@@ -17,6 +19,7 @@
 #include "widgets/ComboBox.h"
 #include "widgets/InfoBar.h"
 #include "widgets/PushButton.h"
+#include "widgets/ScrollArea.h"
 #include "widgets/Slider.h"
 #include "widgets/TextField.h"
 #include "widgets/ToggleSwitch.h"
@@ -1460,4 +1463,227 @@ NIBBLER_TEST_CASE(aServerThatIsNotRunningNeedsNoRestart)
     // An edit puts the note away.
     setSlots(page, 3);
     NIBBLER_VERIFY(page.infoBar()->isHidden());
+}
+
+namespace {
+
+// The main thread's queue and its timers turned until `done`: the page's
+// plans wait for a timer (the form still for a moment).
+bool waitWithTimers(const std::function<bool()>& done, int timeoutMs = 20000)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        MainThread::drain();
+        Timer::tick();
+        if (done())
+            return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    MainThread::drain();
+    return done();
+}
+
+bool startsWith(const std::string& text, const std::string& prefix)
+{
+    return text.rfind(prefix, 0) == 0;
+}
+
+bool has(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
+
+// The page's plans from the stand-in's dry run (its installation has no
+// model, so the page would not ask by itself): 30.0 GiB on the GPU at
+// the defaults, pictures 1.6 of it, 0.5 more with wide copy rounds.
+void planFromTheFake(Fixture& f)
+{
+    const ServerLayout layout(f.root);
+    const ServerOptions options = f.controller->serverOptions();
+    f.page->setPlanRunner([layout, options](const ServerSettings& settings, std::string* error,
+                                            const std::function<bool()>& cancelled) {
+        return ServerMemory::runPlan(layout, settings, options, error, cancelled);
+    });
+}
+
+} // namespace
+
+// The Memory card at the top of the Model section: the bars, the verdict
+// and the resume points; a change shows the bars after Save with the
+// difference from what is saved, and Save keeps working. The rows carry no
+// memory lines of their own: the bars are the one place.
+NIBBLER_TEST_CASE(theMemoryCardShowsWhatTheSettingsTake)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    showModelSection(page);
+    NIBBLER_VERIFY(page.memoryCard() != nullptr);
+    NIBBLER_VERIFY(page.card("Memory") == page.memoryCard());
+    planFromTheFake(f);
+
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryVerdict() == "Fits this PC's memory"; }));
+    NIBBLER_VERIFY(waitWithTimers([&] { return !page.memoryPreview().busy(); }));
+    NIBBLER_COMPARE(page.memoryStatus(), std::string("Fits"));
+    NIBBLER_VERIFY(startsWith(page.memoryDetail(), "Left free after loading"));
+    MemoryBar* gpu = page.memoryBar(0);
+    MemoryBar* ram = page.memoryBar(1);
+    NIBBLER_VERIFY(gpu && ram);
+    NIBBLER_COMPARE(gpu->model().title, std::string("GPU memory"));
+    NIBBLER_VERIFY(gpu->figure().rfind("31.5 of 64.0 GB", 0) == 0);
+    const std::vector<std::string> legend = gpu->legend();
+    NIBBLER_VERIFY(std::find(legend.begin(), legend.end(), "Pictures and videos 1.6 GB") != legend.end());
+    NIBBLER_VERIFY(std::find(legend.begin(), legend.end(), "Conversation cache 8.0 GB") != legend.end());
+    NIBBLER_COMPARE(ram->model().title, std::string("Windows memory, pinned"));
+    NIBBLER_COMPARE(gpu->marker(), -1.0);
+    NIBBLER_VERIFY(startsWith(page.resumePoints(), "Resume points: 32"));
+    NIBBLER_VERIFY(has(page.resumePoints(), "Resume points let a conversation continue without reading it again"));
+    // At the top, the card's bars in sight: none under the heading.
+    NIBBLER_VERIFY(!page.memoryStripShown());
+
+    // Pictures off: the preview, against what is saved.
+    page.toggleSwitch(SettingsField::Images)->setOn(false);
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: \xe2\x88\x92" "1.6 GB GPU"; }));
+    NIBBLER_VERIFY(gpu->marker() > 0);
+    NIBBLER_VERIFY(has(page.memoryNote(), "after Save"));
+    NIBBLER_COMPARE(page.memoryStripLine(), std::string("Memory \xc2\xb7 After Save: \xe2\x88\x92" "1.6 GB GPU"));
+    // And the context to 1M: 0.3 GB more of the GPU's memory.
+    clickStep(page, 9);
+    NIBBLER_COMPARE(page.form().ctx, std::string("1048576"));
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: \xe2\x88\x92" "1.3 GB GPU"; }));
+    // The host tier: pinned memory.
+    typeInto(page, SettingsField::HostCacheGib, "8");
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        return page.memoryStatus() == "After Save: \xe2\x88\x92" "1.3 GB GPU, +8.0 GB RAM";
+    }));
+    // Save: what is saved is what is shown, no difference left.
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "Fits"; }));
+    NIBBLER_COMPARE(gpu->marker(), -1.0);
+    NIBBLER_COMPARE(page.memoryNote(), std::string("The bars show the memory with the settings saved."));
+    NIBBLER_COMPARE(page.memoryStripLine(), std::string("Memory \xc2\xb7 Fits"));
+    NIBBLER_COMPARE(f.saved().hostCacheGib, 8.0);
+    NIBBLER_VERIFY(!f.saved().images);
+}
+
+// The bars stay in sight: scrolled down past the card, or with it closed,
+// smaller copies stand under the page's heading; dragging the context's
+// slider moves them while it is held, before it is let go.
+NIBBLER_TEST_CASE(theBarsFollowADragBelowTheCard)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    showModelSection(page);
+    planFromTheFake(f);
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryBar(0) && !page.memoryPreview().busy(); }));
+    page.activateLayout();
+    NIBBLER_VERIFY(!page.memoryStripShown());
+    NIBBLER_VERIFY(page.memoryStripBar(0) == nullptr);
+
+    // Scrolled until the card's bars are above the rows' top.
+    ScrollArea* scroll = page.scrollArea();
+    scroll->setScrollPosition(scroll->maximumScroll());
+    NIBBLER_VERIFY(scroll->scrollPosition() > 0);
+    NIBBLER_VERIFY(page.memoryStripShown());
+    MemoryBar* gpu = page.memoryStripBar(0);
+    NIBBLER_VERIFY(gpu && page.memoryStripBar(1));
+    NIBBLER_VERIFY(gpu->compact());
+    NIBBLER_COMPARE(gpu->figure(), page.memoryBar(0)->figure());
+    NIBBLER_COMPARE(page.memoryStripLine(), std::string("Memory \xc2\xb7 Fits"));
+    page.activateLayout();
+
+    // The context's slider pressed and dragged to 1M, still held.
+    Slider* slider = page.slider(SettingsField::Ctx);
+    const int sliderTop = slider->mapTo(&page, Point(0, 0)).y;
+    MouseEvent e;
+    e.pos = Point(static_cast<int>(slider->stepPosition(page.slider(SettingsField::Ctx)->value())),
+                  slider->height() / 2);
+    e.button = MouseButton::Left;
+    e.buttons = static_cast<int>(MouseButton::Left);
+    slider->dispatchMousePress(e);
+    e.button = MouseButton::None;
+    e.pos = Point(static_cast<int>(slider->stepPosition(9)), slider->height() / 2);
+    slider->dispatchMouseMove(e);
+    NIBBLER_COMPARE(page.form().ctx, std::string("1048576"));
+    // The plan of 1M comes while the slider is held: 0.3 GB more.
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: +0.3 GB GPU"; }));
+    NIBBLER_COMPARE(page.memoryStripLine(), std::string("Memory \xc2\xb7 After Save: +0.3 GB GPU"));
+    NIBBLER_VERIFY(gpu->marker() > 0);
+    NIBBLER_COMPARE(gpu->figure(), page.memoryBar(0)->figure());
+    NIBBLER_VERIFY(gpu->figure().rfind("31.8 of 64.0 GB", 0) == 0);
+    // Still there while the card's parts changed under it: the rows did
+    // not move under the slider.
+    page.activateLayout();
+    NIBBLER_VERIFY(page.memoryStripShown());
+    NIBBLER_COMPARE(slider->mapTo(&page, Point(0, 0)).y, sliderTop);
+    e.buttons = 0;
+    e.button = MouseButton::Left;
+    slider->dispatchMouseRelease(e);
+
+    // Back at the top the card's own bars are in sight again.
+    scroll->setScrollPosition(0);
+    NIBBLER_VERIFY(!page.memoryStripShown());
+    // The card closed by its header: the strip is the bars there are.
+    ExpanderHeader* header = page.memoryCardHeader();
+    const auto clickHeader = [&] {
+        MouseEvent click;
+        click.pos = Point(header->width() / 2, header->height() / 2);
+        click.button = MouseButton::Left;
+        click.buttons = static_cast<int>(MouseButton::Left);
+        header->dispatchMousePress(click);
+        click.buttons = 0;
+        header->dispatchMouseRelease(click);
+    };
+    clickHeader();
+    NIBBLER_VERIFY(!header->isOpen());
+    NIBBLER_VERIFY(page.memoryStripShown());
+    clickHeader();
+    NIBBLER_VERIFY(header->isOpen());
+    NIBBLER_VERIFY(!page.memoryStripShown());
+}
+
+// A refusal: the server's own sentence.
+NIBBLER_TEST_CASE(theMemoryCardSaysWhyItDoesNotFit)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    showModelSection(page);
+    setVariable("FAKE_NIBBLER_PLAN",
+                R"({"format":1,"ok":false,"error":"not enough GPU memory: the model needs 45.0 GiB",)"
+                R"("system":{"gpuShare":34359738368,"sharedGpuMemory":49905668096},)"
+                R"("need":{"device":48318382080,"pinned":24159191040},"plan":{"kvGib":4.0}})");
+    planFromTheFake(f);
+    // Every plan of the round the same refusal: the variable stays until
+    // the round is over.
+    const bool refused = waitWithTimers([&] {
+        return page.memoryVerdict() == "Does not fit this PC's memory" && !page.memoryPreview().busy();
+    });
+    setVariable("FAKE_NIBBLER_PLAN", nullptr);
+    NIBBLER_VERIFY(refused);
+    NIBBLER_COMPARE(page.memoryDetail(), std::string("Not enough GPU memory: the model needs 45.0 GiB."));
+    NIBBLER_COMPARE(page.memoryStatus(), std::string("Does not fit"));
+    NIBBLER_VERIFY(page.memoryBar(0) && page.memoryBar(0)->model().freeBytes() < 0);
+    // A server without the parts: the note says a newer one names them.
+    NIBBLER_VERIFY(has(page.memoryNote(), "newer server"));
+}
+
+// A server without the dry run (0.4.2 and before): the card says what is
+// needed, and nothing else changes.
+NIBBLER_TEST_CASE(theMemoryCardNeedsAServerWithTheDryRun)
+{
+    Fixture f({}, "0.4.2");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    showModelSection(page);
+    MainThread::drain();
+    NIBBLER_COMPARE(page.memoryVerdict(), std::string("The memory figures need server 0.4.3 or newer"));
+    NIBBLER_VERIFY(page.memoryBar(0) == nullptr);
+    NIBBLER_COMPARE(page.resumePoints(), std::string());
+    NIBBLER_VERIFY(!page.memoryStripShown());
+    // The form works as ever.
+    setSlots(page, 2);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(f.saved().slots, 2);
 }

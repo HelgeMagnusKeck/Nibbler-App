@@ -7,8 +7,9 @@ short, non-technical introduction for people who use the app.
 ## What this is
 
 Nibbler: a C++20 / Dear ImGui desktop application for Windows 11 on ARM
-(ARM64), drawn through Direct3D 11, on its own widget toolkit (`src/ui`,
-`src/widgets`). It is the front end of the Nibbler inference server: it
+(ARM64), drawn through Direct3D 11, and for Linux on arm64 (DGX OS /
+Ubuntu 24.04, the DGX Spark), drawn through OpenGL, on its own widget
+toolkit (`src/ui`, `src/widgets`). It is the front end of the Nibbler inference server: it
 installs the server and its model, loads and unloads the model, and shows
 how fast the server works.
 
@@ -77,6 +78,8 @@ checks for a newer version -- at the start where the user leaves
 "Check for updates when Nibbler starts" on, quietly -- and, on a click,
 downloads its installer, checks its size and SHA-256 (the asset's digest,
 else the release's SHA256SUMS; nothing unverified runs) and starts it.
+On Linux it does not update itself: Update opens the release's page, and
+the user installs the new archive (`publish/Linux/`).
 The installer closes the application through the Restart Manager and
 starts the new version (`publish/Windows/setup.iss`, /RESTARTAPP=1); the
 server is untouched and runs on. GitHub's API code (`src/net/GitHubRelease.*`)
@@ -90,7 +93,12 @@ Keep it minimal: no menus besides the tray icon's (Open, Quit), no
 dialogs but Windows' folder and file pickers, and no permissions such
 as location until a feature needs them. There are two themes, Dark
 (the default) and Light. The main window shows Mica behind its pages by
-default, as Settings does; the tray flyout acrylic, as Quick Settings. The application and its installer are English only for now:
+default, as Settings does; the tray flyout acrylic, as Quick Settings.
+On Linux both stand on flat colours and text is greyscale; the tray icon
+is a StatusNotifierItem (`TrayIconLinux.cpp`) in GNOME's top bar through
+the AppIndicator extension, and where no panel takes it the window is the
+application and closing it quits. The folder picker there is the desktop
+portal's, else zenity's or kdialog's. The application and its installer are English only for now:
 no translations, and no installer language besides English.
 
 Never start the real `nibbler.exe` from a test: it takes the GPU's memory.
@@ -108,10 +116,21 @@ does.
   glyphs that identify a control and for accents (`tests/tst_theme.cpp`).
   Where a Windows colour falls short, darken or lighten it to the
   threshold, keep the hue, and say so in `Theme.cpp`.
-- **Windows on ARM only.** Nibbler is built for Windows 11 on ARM64 with
-  the MSVC ARM64 toolset, natively on an ARM64 machine, and draws through
-  Direct3D 11. CMake refuses every other target. No x64 or ARM64EC
-  builds, and no macOS or Linux code.
+- **Windows 11 on ARM64 and Linux on arm64, nothing else.** Windows is
+  built with the MSVC ARM64 toolset, natively on an ARM64 machine, and
+  draws through Direct3D 11; Linux (DGX OS / Ubuntu 24.04, GNOME through
+  XWayland) with GCC 13 or newer, and draws through OpenGL on GLFW's X11
+  window. CMake refuses every other target. No x64, ARM64EC or macOS
+  builds.
+- **Platform code comes in pairs.** `#ifdef _WIN32` with the Windows code
+  unchanged, `#else` with the Linux code calling Linux directly (X11,
+  D-Bus, Fontconfig, POSIX), no emulation of Win32; or a `<Name>Linux.cpp`
+  beside the Windows file, each listed under its platform in
+  `cmake/NibblerSources.cmake`. Windows must not lose anything by it.
+- **Both builds and both test runs, for every change.** `tools\build.cmd
+  debug --test` on Windows and `tools/build.sh debug --test` on Linux (in
+  WSL here: docs/DEVELOPMENT.md); a change is done when both pass. Linux
+  builds with `-Wall -Wextra -Werror`.
 - **Every change comes with tests** under `tests/` (one `tst_*.cpp` per area,
   listed in `tests/CMakeLists.txt`, on `tests/NibblerTest.h`).
 - **New sources go in `cmake/NibblerSources.cmake`.** It lists every file

@@ -14,6 +14,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -52,6 +53,10 @@ class XyChart;
 // click on the header, and open again with one; a group's header goes on
 // showing its figures.
 //
+// The trick under the page's intro: how to point the same tests at another
+// engine -- whatever answers an OpenAI API on this PC at the port set.
+std::string benchmarkOtherServerHint(int port);
+
 // A run -- of one group's tests picked -- goes through BenchmarkRun, on a
 // thread of its own; a timer reads what it did ten times a second: the
 // output, the chart's points, and the running test's figures for its row
@@ -136,6 +141,7 @@ private:
     Widget* m_header;
     ScrollArea* m_scroll;
     Widget* m_page;
+    Label* m_otherHint;
     InfoBar* m_info;
     Label* m_state;
     ConsoleView* m_console;

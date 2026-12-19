@@ -5,13 +5,23 @@
 #include <algorithm>
 #include <cmath>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace nibbler::Backdrop {
 
 namespace {
 using P = PersonalizationSettings;
 
+#ifndef _WIN32
+// None on Linux: X11 composites no material behind a window, and the
+// window is drawn on the flat background instead.
+bool systemBackdrops()
+{
+    return false;
+}
+#else
 // Whether DWM draws system backdrops behind a window: Windows 11 22H2
 // (build 22621) and later. Asked of ntdll, which reports the build as it
 // is rather than as the application's manifest lets it see.
@@ -29,6 +39,7 @@ bool systemBackdrops()
     }();
     return available;
 }
+#endif
 
 uint8_t channel(double value)
 {

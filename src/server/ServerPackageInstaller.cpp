@@ -16,11 +16,22 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
 #include <tlhelp32.h>
+#else
+#include "ProcessTableLinux.h"
+
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace nibbler {
 
@@ -31,6 +42,7 @@ using Phase = PackageProgress::Phase;
 using ProgressFunction = std::function<void(const PackageProgress&)>;
 using CancelFunction = std::function<bool()>;
 
+#ifdef _WIN32
 // What the server's installer copies from the package's folder besides
 // bin\*: the first list has to be in a package, the second may be. They
 // are install.ps1's $Required and $Optional, and the server's uninstaller
@@ -48,6 +60,39 @@ constexpr const char* kOptional[] = { "package.json", "INSTALL.txt", "nibbler.ic
 // its own code page then never reaches it.
 constexpr const char* kZipName = "package.zip";
 constexpr const char* kUnpackedName = "unpacked";
+
+// The server's program, and the folders as messages name them.
+constexpr const char* kExeName = "nibbler.exe";
+constexpr const char* kBinPrefix = "bin\\";
+constexpr const char* kModelsPrefix = "models\\";
+
+bool isExeName(const std::string& name)
+{
+    return toLower(name) == kExeName;
+}
+#else
+// install.sh's lists, as its "Program" step copies them; the server's
+// uninstall.sh removes the same files.
+constexpr const char* kRequired[] = {
+    "start-nibbler.sh", "stop-nibbler.sh", "uninstall.sh", "models.json", "LICENSE", "THIRD-PARTY-NOTICES.md",
+};
+constexpr const char* kOptional[] = { "package.json", "INSTALL.txt" };
+
+// The tarball and the folder it is unpacked into, inside the work folder;
+// tar is handed only these names.
+constexpr const char* kZipName = "package.tar.gz";
+constexpr const char* kUnpackedName = "unpacked";
+
+constexpr const char* kExeName = "nibbler";
+constexpr const char* kBinPrefix = "bin/";
+constexpr const char* kModelsPrefix = "models/";
+
+// File names are case-sensitive here.
+bool isExeName(const std::string& name)
+{
+    return name == kExeName;
+}
+#endif
 
 // How long tar may take. The package is some 260 MB, most of it a
 // library the server needs; this only bounds a tar that has stopped
@@ -110,20 +155,6 @@ private:
     fs::path m_path;
 };
 
-std::string describe(DWORD error)
-{
-    switch (error) {
-    case ERROR_SHARING_VIOLATION:
-    case ERROR_LOCK_VIOLATION: return "another program has it open";
-    case ERROR_ACCESS_DENIED: return "access was denied";
-    case ERROR_DISK_FULL:
-    case ERROR_HANDLE_DISK_FULL: return "the disk is full";
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND: return "it was not found";
-    default: return format("system error %lu", static_cast<unsigned long>(error));
-    }
-}
-
 PackageResult failed(const std::string& error)
 {
     logWarning(lcServer) << "the server package was not installed:" << loggablePath(error);
@@ -139,6 +170,21 @@ PackageResult cancelledResult()
     result.cancelled = true;
     result.error = "The installation was cancelled; nothing was changed.";
     return result;
+}
+
+#ifdef _WIN32
+std::string describe(DWORD error)
+{
+    switch (error) {
+    case ERROR_SHARING_VIOLATION:
+    case ERROR_LOCK_VIOLATION: return "another program has it open";
+    case ERROR_ACCESS_DENIED: return "access was denied";
+    case ERROR_DISK_FULL:
+    case ERROR_HANDLE_DISK_FULL: return "the disk is full";
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND: return "it was not found";
+    default: return format("system error %lu", static_cast<unsigned long>(error));
+    }
 }
 
 // Copies `from` over `to`, as the server's installer does: a read-only
@@ -180,6 +226,97 @@ bool removeFile(const std::string& path, std::string* error)
     *error = describe(GetLastError());
     return false;
 }
+#else
+std::string describe(int error)
+{
+    switch (error) {
+    case EACCES:
+    case EPERM: return "access was denied";
+    case ENOSPC: return "the disk is full";
+    case ENOENT: return "it was not found";
+    case ETXTBSY: return "a running program has it open";
+    case EROFS: return "the file system is read-only";
+    default: return std::strerror(error);
+    }
+}
+
+// The mode install.sh gives a file: the programs in bin/ and the scripts
+// may run, everything else is read and written by its owner.
+mode_t modeFor(const std::string& to)
+{
+    const std::string parent = Paths::parentDir(to);
+    const bool inBin = parent.size() >= 4 && parent.compare(parent.size() - 4, 4, "/bin") == 0;
+    const bool script = to.size() >= 3 && to.compare(to.size() - 3, 3, ".sh") == 0;
+    return inBin || script ? 0755 : 0644;
+}
+
+// Copies `from` to `<to>.new` and renames that over `to`, as install.sh
+// does: a program that runs from the old file keeps it, and `to` is never
+// half written.
+bool copyFile(const std::string& from, const std::string& to, std::string* error)
+{
+    const int source = open(from.c_str(), O_RDONLY | O_CLOEXEC);
+    if (source < 0) {
+        *error = describe(errno);
+        return false;
+    }
+    const std::string temporary = to + ".new";
+    const mode_t mode = modeFor(to);
+    const int target = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    if (target < 0) {
+        *error = describe(errno);
+        close(source);
+        return false;
+    }
+    std::vector<char> buffer(1 << 20);
+    int code = 0;
+    for (;;) {
+        const ssize_t got = read(source, buffer.data(), buffer.size());
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            code = errno;
+            break;
+        }
+        if (got == 0)
+            break;
+        for (ssize_t written = 0; written < got;) {
+            const ssize_t put = write(target, buffer.data() + written, static_cast<size_t>(got - written));
+            if (put < 0) {
+                if (errno == EINTR)
+                    continue;
+                code = errno;
+                break;
+            }
+            written += put;
+        }
+        if (code != 0)
+            break;
+    }
+    close(source);
+    // The umask may have taken bits off: the mode is install.sh's.
+    if (code == 0 && fchmod(target, mode) != 0)
+        code = errno;
+    if (close(target) != 0 && code == 0)
+        code = errno;
+    if (code == 0 && rename(temporary.c_str(), to.c_str()) != 0)
+        code = errno;
+    if (code != 0) {
+        unlink(temporary.c_str());
+        *error = describe(code);
+        return false;
+    }
+    return true;
+}
+
+bool removeFile(const std::string& path, std::string* error)
+{
+    if (unlink(path.c_str()) == 0)
+        return true;
+    *error = describe(errno);
+    return false;
+}
+#endif
 
 // The same size and the same SHA-256.
 bool sameContent(const std::string& a, const std::string& b)
@@ -249,7 +386,7 @@ std::vector<std::string> filesUnder(const std::string& folder)
 // looks like a package.
 std::string findPackageFolder(const std::string& unpacked)
 {
-    if (Paths::isFile(unpacked + "/bin/nibbler.exe"))
+    if (Paths::isFile(unpacked + "/bin/" + kExeName))
         return unpacked;
     for (const char* name : kRequired)
         if (Paths::isFile(unpacked + "/" + name))
@@ -258,7 +395,7 @@ std::string findPackageFolder(const std::string& unpacked)
     if (folders.size() == 1)
         return unpacked + "/" + folders.front();
     for (const std::string& folder : folders)
-        if (Paths::isFile(unpacked + "/" + folder + "/bin/nibbler.exe"))
+        if (Paths::isFile(unpacked + "/" + folder + "/bin/" + kExeName))
             return unpacked + "/" + folder;
     return {};
 }
@@ -284,12 +421,13 @@ std::vector<std::string> listedLibraries(const std::string& package)
         const std::string name = entry.get<std::string>();
         const bool plain = !name.empty() && name != "." && name != ".."
                            && name.find_first_of("\\/:*?\"<>|") == std::string::npos;
-        if (plain && toLower(name) != "nibbler.exe")
+        if (plain && !isExeName(name))
             names.push_back(name);
     }
     return names;
 }
 
+#ifdef _WIN32
 struct FileId {
     DWORD volume = 0;
     DWORD high = 0;
@@ -365,6 +503,29 @@ unsigned long runningFrom(const std::string& exe)
     CloseHandle(snapshot);
     return found;
 }
+#else
+// The id of a process running `exe`, 0 when none is: among the processes
+// named nibbler, one whose program is that path or that same file.
+unsigned long runningFrom(const std::string& exe)
+{
+    struct stat target = {};
+    if (exe.empty() || stat(exe.c_str(), &target) != 0)
+        return 0;
+    char* real = realpath(exe.c_str(), nullptr);
+    const std::string resolved = real ? real : "";
+    std::free(real);
+    for (const int pid : ProcessTable::named(kExeName)) {
+        const std::string image = ProcessTable::executable(pid);
+        if (image.empty())
+            continue;
+        struct stat info = {};
+        if ((!resolved.empty() && image == resolved)
+            || (stat(image.c_str(), &info) == 0 && info.st_dev == target.st_dev && info.st_ino == target.st_ino))
+            return static_cast<unsigned long>(pid);
+    }
+    return 0;
+}
+#endif
 
 std::string joined(const std::vector<std::string>& parts, const char* separator)
 {
@@ -393,13 +554,25 @@ PackageResult installFromWork(const WorkFolder& work, const ServerLayout& layout
     options.timeoutMs = kUnpackTimeoutMs;
     options.captureErrors = true;
     options.cancelled = cancelled;
+#ifdef _WIN32
     const ConsoleProgram::Result tar = ConsoleProgram::run(
         ConsoleProgram::systemProgram("tar.exe"), { "-xf", kZipName, "-C", kUnpackedName }, options);
+#else
+    // Files as this user's, whatever owner the tarball records.
+    const ConsoleProgram::Result tar = ConsoleProgram::run(
+        ConsoleProgram::systemProgram("tar"), { "-xzf", kZipName, "-C", kUnpackedName, "--no-same-owner" },
+        options);
+#endif
     if (tar.cancelled)
         return cancelledResult();
+#ifdef _WIN32
     if (!tar.started)
         return failed("Windows' tar.exe, which unpacks the package, could not be started: "
                       + tar.error + ".");
+#else
+    if (!tar.started)
+        return failed("tar, which unpacks the package, could not be started: " + tar.error + ".");
+#endif
     if (!tar.ok()) {
         logWarning(lcServer) << "tar ended with" << tar.exitCode << loggablePath(trimmed(tar.output));
         return failed(tar.timedOut
@@ -411,17 +584,17 @@ PackageResult installFromWork(const WorkFolder& work, const ServerLayout& layout
     // ---- Is it a whole package? ----
     const std::string package = findPackageFolder(unpacked);
     if (package.empty())
-        return failed("The download is not a Nibbler server package: it has no bin\\nibbler.exe. "
-                      "Nothing was changed.");
+        return failed(std::string("The download is not a Nibbler server package: it has no ") + kBinPrefix
+                      + kExeName + ". Nothing was changed.");
     std::vector<std::string> missing;
     for (const char* name : kRequired)
         if (!Paths::isFile(package + "/" + name))
             missing.push_back(name);
-    if (!Paths::isFile(package + "/bin/nibbler.exe"))
-        missing.push_back("bin\\nibbler.exe");
+    if (!Paths::isFile(package + "/bin/" + kExeName))
+        missing.push_back(std::string(kBinPrefix) + kExeName);
     for (const std::string& name : listedLibraries(package))
         if (!Paths::isFile(package + "/bin/" + name))
-            missing.push_back("bin\\" + name);
+            missing.push_back(kBinPrefix + name);
     if (!missing.empty())
         return failed("The package is not complete; missing: " + joined(missing, ", ")
                       + ". Nothing was changed.");
@@ -455,14 +628,14 @@ PackageResult installFromWork(const WorkFolder& work, const ServerLayout& layout
     };
     const std::string root = layout.root;
     std::vector<Copy> copies;
-    std::string exeName = "nibbler.exe";
+    std::string exeName = kExeName;
     const std::vector<std::string> binNames = fileNamesIn(package + "/bin");
     for (const std::string& name : binNames) {
-        if (toLower(name) == "nibbler.exe") {
+        if (isExeName(name)) {
             exeName = name;
             continue;
         }
-        copies.push_back({ "bin\\" + name, package + "/bin/" + name, layout.binDir() + "/" + name });
+        copies.push_back({ kBinPrefix + name, package + "/bin/" + name, layout.binDir() + "/" + name });
     }
     for (const char* name : kRequired)
         copies.push_back({ name, package + "/" + name, root + "/" + name });
@@ -471,9 +644,9 @@ PackageResult installFromWork(const WorkFolder& work, const ServerLayout& layout
             copies.push_back({ name, package + "/" + name, root + "/" + name });
     }
     for (const std::string& file : filesUnder(package + "/models"))
-        copies.push_back({ "models\\" + Paths::toNative(file), package + "/models/" + file,
+        copies.push_back({ kModelsPrefix + Paths::toNative(file), package + "/models/" + file,
                            layout.modelsDir() + "/" + file, true });
-    copies.push_back({ "bin\\" + exeName, package + "/bin/" + exeName, layout.binDir() + "/" + exeName });
+    copies.push_back({ kBinPrefix + exeName, package + "/bin/" + exeName, layout.binDir() + "/" + exeName });
     const bool hasPackageJson = Paths::isFile(package + "/package.json");
 
     // The copies, settings.json, and package.json.
@@ -505,16 +678,20 @@ PackageResult installFromWork(const WorkFolder& work, const ServerLayout& layout
     // leaves it: a library an older version shipped would only take room.
     // One that cannot be removed now stays; that is no reason to fail.
     for (const std::string& name : fileNamesIn(layout.binDir())) {
+#ifdef _WIN32
         const std::string lower = toLower(name);
         const bool inPackage = std::any_of(binNames.begin(), binNames.end(),
                                            [&lower](const std::string& kept) { return toLower(kept) == lower; });
+#else
+        const bool inPackage = std::find(binNames.begin(), binNames.end(), name) != binNames.end();
+#endif
         if (inPackage)
             continue;
         std::string why;
         if (removeFile(layout.binDir() + "/" + name, &why))
-            logInfo(lcServer) << "removed bin\\" + name + ", which this version does not have";
+            logInfo(lcServer) << "removed " + (kBinPrefix + name) + ", which this version does not have";
         else
-            logWarning(lcServer) << "bin\\" + name + ", which this version does not have, stays:" << why;
+            logWarning(lcServer) << kBinPrefix + name + ", which this version does not have, stays:" << why;
     }
 
     // settings.json: what is there, with the defaults for what is not.

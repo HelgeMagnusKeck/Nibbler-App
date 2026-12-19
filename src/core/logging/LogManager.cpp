@@ -15,6 +15,10 @@
 
 #include <imgui.h>
 
+#ifndef _WIN32
+#include <sys/utsname.h>
+#endif
+
 namespace nibbler {
 
 namespace {
@@ -55,7 +59,11 @@ std::string timestamp()
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         now.time_since_epoch()).count() % 1000;
     std::tm local {};
+#ifdef _WIN32
     localtime_s(&local, &seconds);
+#else
+    localtime_r(&seconds, &local);
+#endif
     char buffer[40];
     std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S", &local);
     return format("%s.%03lld", buffer, static_cast<long long>(ms));
@@ -63,8 +71,16 @@ std::string timestamp()
 
 std::string osDescription()
 {
+#ifdef _WIN32
     // The only system and architecture the application is built for.
     return "Windows (ARM64)";
+#else
+    // The kernel's release and the machine, as uname gives them.
+    utsname name {};
+    if (::uname(&name) != 0)
+        return "Linux";
+    return format("Linux %s (%s)", name.release, name.machine);
+#endif
 }
 
 // The build and system lines written at the top of every session.

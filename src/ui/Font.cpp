@@ -1,9 +1,17 @@
 #include "Font.h"
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <fontconfig/fontconfig.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "core/logging/LogCategories.h"
 #include "core/utils/Paths.h"
@@ -26,7 +34,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <map>
+#include <optional>
 
 namespace nibbler {
 
@@ -40,6 +50,7 @@ struct Candidate {
     const char* path;
 };
 
+#ifdef _WIN32
 // Windows 11's interface font, Segoe UI Variable -- a variable font whose
 // optical size follows the text's, as DirectWrite draws it -- and Segoe UI
 // before it.
@@ -64,6 +75,7 @@ const char* const kFallbackPaths[] = {
     "C:/Windows/Fonts/Nirmala.ttf",
     "C:/Windows/Fonts/seguisym.ttf",
 };
+#endif
 
 // How much the glyph coverage is thickened.
 //
@@ -86,6 +98,7 @@ constexpr float kStemDarkening = 1.6f;
 // 13 px text on the dark grounds reads thinner than the system's.
 constexpr float kSubpixelStemDarkening = 1.3f;
 
+#ifdef _WIN32
 // The file names Windows uses for the heavier weights of a family: the
 // base file with a suffix. Segoe UI ships one file per weight, and this is
 // how the weight is found.
@@ -99,7 +112,112 @@ const WeightFile kWeightFiles[] = {
     { "C:/Windows/Fonts/segoeui.ttf", 700, "C:/Windows/Fonts/segoeuib.ttf" },
     { "C:/Windows/Fonts/segoeui.ttf", 500, "C:/Windows/Fonts/segoeui.ttf" },
 };
+#else
+// The desktop's interface font, as Fontconfig finds it: GNOME's on Ubuntu
+// (Ubuntu Sans since 24.04, Ubuntu before it), GNOME's own elsewhere, then
+// whatever the system takes for sans-serif. A family is taken only where
+// Fontconfig has that family itself, not a stand-in for it.
+const char* const kUiFamilies[] = { "Ubuntu Sans", "Ubuntu", "Cantarell", "Noto Sans",
+                                    "DejaVu Sans", "sans-serif" };
+// The monospaced face for a console's text.
+const char* const kMonoFamilies[] = { "Ubuntu Sans Mono", "Ubuntu Mono", "Noto Sans Mono",
+                                      "DejaVu Sans Mono", "monospace" };
+// The languages whose scripts the interface faces lack, for the fallback
+// faces, in the order a glyph is looked for in them: Chinese, Japanese,
+// Korean, Thai, Hindi, Arabic and Hebrew.
+const char* const kFallbackLanguages[] = { "zh-cn", "ja", "ko", "th", "hi", "ar", "he" };
 
+// A face Fontconfig found: its family, the file and the face in it.
+struct SystemFont {
+    std::string family;
+    std::string path;
+    int index = 0;
+};
+
+bool fontconfigReady()
+{
+    static const bool ready = FcInit() == FcTrue;
+    return ready;
+}
+
+// The face Fontconfig matches to `family` at the CSS weight `weight`, for
+// `language` where it is given. With `exact`, nothing where the face found
+// is of another family -- a stand-in, which Fontconfig always has. A
+// generic name (sans-serif, monospace) takes whatever it maps to.
+std::optional<SystemFont> matchFont(const std::string& family, int weight, const char* language,
+                                    bool exact)
+{
+    if (!fontconfigReady())
+        return std::nullopt;
+    FcPattern* pattern = FcPatternCreate();
+    if (!family.empty())
+        FcPatternAddString(pattern, FC_FAMILY, reinterpret_cast<const FcChar8*>(family.c_str()));
+    FcPatternAddInteger(pattern, FC_WEIGHT, FcWeightFromOpenType(weight));
+    FcPatternAddInteger(pattern, FC_SLANT, FC_SLANT_ROMAN);
+    FcPatternAddBool(pattern, FC_SCALABLE, FcTrue);
+    if (language)
+        FcPatternAddString(pattern, FC_LANG, reinterpret_cast<const FcChar8*>(language));
+    FcConfigSubstitute(nullptr, pattern, FcMatchPattern);
+    FcDefaultSubstitute(pattern);
+    FcResult result = FcResultNoMatch;
+    FcPattern* found = FcFontMatch(nullptr, pattern, &result);
+    FcPatternDestroy(pattern);
+    if (!found)
+        return std::nullopt;
+    std::optional<SystemFont> out;
+    FcChar8* file = nullptr;
+    FcChar8* name = nullptr;
+    int index = 0;
+    if (FcPatternGetString(found, FC_FILE, 0, &file) == FcResultMatch
+        && FcPatternGetString(found, FC_FAMILY, 0, &name) == FcResultMatch) {
+        FcPatternGetInteger(found, FC_INDEX, 0, &index);
+        const std::string foundFamily = reinterpret_cast<const char*>(name);
+        const bool generic = family == "sans-serif" || family == "monospace" || family.empty();
+        if (!exact || generic || toLower(foundFamily) == toLower(family)) {
+            // The face's own number, without the named instance Fontconfig
+            // keeps in the high word: pickInFile() chooses the instance.
+            out = SystemFont { foundFamily, reinterpret_cast<const char*>(file), index & 0xffff };
+        }
+    }
+    FcPatternDestroy(found);
+    return out;
+}
+
+// The first of `families` installed, at the regular weight.
+std::vector<SystemFont> installedFonts(const char* const* families, size_t count)
+{
+    std::vector<SystemFont> out;
+    for (size_t i = 0; i < count; ++i) {
+        if (std::optional<SystemFont> font = matchFont(families[i], 400, nullptr, true)) {
+            out.push_back(*font);
+            break;
+        }
+    }
+    return out;
+}
+
+// The family of each file installedFonts() found, by path, for weightFile():
+// a family's heavier weights may be files of their own.
+std::map<std::string, std::string>& familyOfFile()
+{
+    static std::map<std::string, std::string> families;
+    return families;
+}
+
+// The file `weight` of the family whose regular file is `base` is read
+// from, as Fontconfig has it: a file of its own for the weight (Ubuntu's
+// Ubuntu-B.ttf), or the base itself where it is a variable font.
+std::string weightFile(const std::string& base, int weight)
+{
+    const auto known = familyOfFile().find(base);
+    if (known == familyOfFile().end())
+        return base;
+    const std::optional<SystemFont> font = matchFont(known->second, weight, nullptr, true);
+    return font ? font->path : base;
+}
+#endif
+
+#ifdef _WIN32
 // The file `weight` of the family whose regular file is `base` is read
 // from: the one kWeightFiles names for that weight. Where it names one
 // that is not installed, the nearest weight it names that is, the base
@@ -131,6 +249,7 @@ std::string weightFile(const std::string& base, int weight)
     }
     return nearest;
 }
+#endif
 
 FT_Library ftLibrary()
 {
@@ -241,6 +360,7 @@ bool pickInFile(const std::string& path, int weight, int* faceIndex, int* instan
 // Returns the base address and writes the length, or null. A missing or
 // unreadable file is not an error here -- the candidate is skipped and
 // the next one tried.
+#ifdef _WIN32
 void* mapFontFile(const std::string& path, size_t* size)
 {
     *size = 0;
@@ -278,6 +398,44 @@ void unmapFontFile(void* mapping)
     // A view knows its own length.
     ::UnmapViewOfFile(mapping);
 }
+#else
+// The length of each mapping, which munmap() asks for.
+std::map<void*, size_t>& mappedLengths()
+{
+    static std::map<void*, size_t> lengths;
+    return lengths;
+}
+
+void* mapFontFile(const std::string& path, size_t* size)
+{
+    *size = 0;
+    const int file = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (file < 0)
+        return nullptr;
+    struct stat info {};
+    if (::fstat(file, &info) != 0 || info.st_size <= 0) {
+        ::close(file);
+        return nullptr;
+    }
+    void* view = ::mmap(nullptr, static_cast<size_t>(info.st_size), PROT_READ, MAP_SHARED, file, 0);
+    // The mapping holds the file open on its own.
+    ::close(file);
+    if (view == MAP_FAILED)
+        return nullptr;
+    *size = static_cast<size_t>(info.st_size);
+    mappedLengths()[view] = *size;
+    return view;
+}
+
+void unmapFontFile(void* mapping)
+{
+    const auto found = mappedLengths().find(mapping);
+    if (found == mappedLengths().end())
+        return;
+    ::munmap(mapping, found->second);
+    mappedLengths().erase(found);
+}
+#endif
 
 } // namespace
 
@@ -452,18 +610,39 @@ void FontManager::initialize()
     // are rasterised to suit from the first one.
     m_subpixel = Renderer::subpixelTextAvailable();
 
+#ifdef _WIN32
     for (const char* path : kFallbackPaths) {
         if (Paths::isFile(path))
             m_fallbacks.push_back({ path, 0, -1 });
     }
+#else
+    // A face for each script the interface face lacks, each file once.
+    for (const char* language : kFallbackLanguages) {
+        const std::optional<SystemFont> font = matchFont("sans-serif", 400, language, false);
+        if (!font)
+            continue;
+        const bool listed = std::any_of(m_fallbacks.begin(), m_fallbacks.end(),
+                                        [&](const FaceFile& f) { return f.path == font->path; });
+        if (!listed)
+            m_fallbacks.push_back({ font->path, font->index, -1 });
+    }
+#endif
 
     const int weights[4] = { 400, 500, 600, 700 };
     const char* weightNames[4] = { "Regular", "Medium", "DemiBold", "Bold" };
 
     // The first candidate installed, weight by weight.
     std::vector<std::string> paths;
+#ifdef _WIN32
     for (const Candidate& candidate : kUiCandidates)
         paths.push_back(candidate.path);
+#else
+    const std::vector<SystemFont> uiFonts = installedFonts(kUiFamilies, std::size(kUiFamilies));
+    for (const SystemFont& font : uiFonts) {
+        familyOfFile()[font.path] = font.family;
+        paths.push_back(font.path);
+    }
+#endif
     std::string familyName;
     for (int w = 0; w < 4; ++w) {
         FaceFile file;
@@ -474,15 +653,27 @@ void FontManager::initialize()
             m_faces[w].font = atlas->AddFontDefault(&cfg);
             continue;
         }
+#ifdef _WIN32
         familyName = kUiCandidates[candidate].familyName;
+#else
+        familyName = uiFonts[static_cast<size_t>(candidate)].family;
+#endif
         m_faces[w] = loadFace(file, format("ui %s", weightNames[w]).c_str());
         logDebug(lcAssets) << "ui" << weightNames[w] << "from" << loggablePath(file.path)
                            << "face" << file.faceIndex << "instance" << file.instanceIndex;
     }
 
     std::vector<std::string> monoPaths;
+#ifdef _WIN32
     for (const Candidate& candidate : kMonoCandidates)
         monoPaths.push_back(candidate.path);
+#else
+    const std::vector<SystemFont> monoFonts = installedFonts(kMonoFamilies, std::size(kMonoFamilies));
+    for (const SystemFont& font : monoFonts) {
+        familyOfFile()[font.path] = font.family;
+        monoPaths.push_back(font.path);
+    }
+#endif
     FaceFile monoFile;
     int monoCandidate = -1;
     if (resolveFace(monoPaths, 400, &monoFile, &monoCandidate))
@@ -490,7 +681,11 @@ void FontManager::initialize()
 
     logInfo(lcAssets) << "fonts:" << familyName << uiPixelSize() << "px with"
                       << m_fallbacks.size() << "fallback faces;"
+#ifdef _WIN32
                       << (m_mono.font ? kMonoCandidates[monoCandidate].familyName : "no")
+#else
+                      << (m_mono.font ? monoFonts[static_cast<size_t>(monoCandidate)].family.c_str() : "no")
+#endif
                       << "monospaced";
 }
 

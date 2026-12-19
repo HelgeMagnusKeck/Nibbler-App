@@ -14,11 +14,17 @@
 #include <filesystem>
 #include <vector>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include "platform/ShellOpen.h"
+
+#include <cwctype>
+#endif
 
 namespace nibbler {
 
@@ -31,6 +37,7 @@ using State = AppUpdateStatus::State;
 // start -- as when Windows' prompt for an administrator is declined -- or
 // it was cancelled before or during the installation, which it then rolls
 // back. ERROR_CANCELLED is what Windows says for the prompt itself.
+#ifdef _WIN32
 constexpr unsigned long kCancelledCodes[] = { 1, 2, 5, ERROR_CANCELLED };
 
 std::string systemMessage(DWORD code)
@@ -69,6 +76,17 @@ std::string hashOf(HANDLE file)
     return hash.finishHex();
 }
 
+// The update runs the release's installer.
+constexpr bool kNeedsInstaller = true;
+#else
+// No installer runs on Linux; the codes stay for installerEndedText().
+constexpr unsigned long kCancelledCodes[] = { 1, 2, 5 };
+
+// The update opens the release's page on Linux (update()): a release is
+// one without an installer for Windows as well.
+constexpr bool kNeedsInstaller = false;
+#endif
+
 } // namespace
 
 // ---------------------------------------------------------------------
@@ -105,7 +123,7 @@ std::optional<AppReleaseInfo> fromRelease(const GitHubRelease::Release& release,
             info.sumsUrl = asset.url;
         }
     }
-    if (info.installerName.empty()) {
+    if (info.installerName.empty() && kNeedsInstaller) {
         if (error)
             *error = format("Release %s has no installer for Windows on Arm (Nibbler-%s-arm64.exe).",
                             info.tag.c_str(), info.version.c_str());
@@ -149,6 +167,29 @@ std::string installerEndedText(unsigned long code, const std::string& logPath)
 
 bool startedByUpdate(const std::wstring& commandLine)
 {
+#ifndef _WIN32
+    // The words of the line after the first, the program, split at spaces:
+    // nothing on Linux starts the application with an argument quoted.
+    bool first = true;
+    size_t at = 0;
+    while (at < commandLine.size()) {
+        while (at < commandLine.size() && std::iswspace(commandLine[at]))
+            ++at;
+        size_t end = at;
+        while (end < commandLine.size() && !std::iswspace(commandLine[end]))
+            ++end;
+        if (end > at) {
+            std::wstring word = commandLine.substr(at, end - at);
+            for (wchar_t& c : word)
+                c = static_cast<wchar_t>(std::towlower(c));
+            if (!first && word == kUpdatedArgument)
+                return true;
+            first = false;
+        }
+        at = end;
+    }
+    return false;
+#else
     if (commandLine.empty())
         return false;
     int count = 0;
@@ -161,6 +202,7 @@ bool startedByUpdate(const std::wstring& commandLine)
         found = _wcsicmp(arguments[i], kUpdatedArgument) == 0;
     LocalFree(arguments);
     return found;
+#endif
 }
 
 } // namespace AppUpdate
@@ -169,21 +211,32 @@ bool startedByUpdate(const std::wstring& commandLine)
 // The updater
 // ---------------------------------------------------------------------
 
+AppUpdater::AppUpdater()
+    : AppUpdater(Config())
+{
+}
+
 AppUpdater::AppUpdater(Config config)
     : m_config(std::move(config))
+#ifdef _WIN32
     , m_stop(CreateEventW(nullptr, TRUE, FALSE, nullptr))
+#endif
 {
 }
 
 AppUpdater::~AppUpdater()
 {
     m_abort = true;
+#ifdef _WIN32
     if (m_stop)
         SetEvent(m_stop);
+#endif
     if (m_worker.joinable())
         m_worker.join();
+#ifdef _WIN32
     if (m_stop)
         CloseHandle(m_stop);
+#endif
 }
 
 bool AppUpdater::busy() const
@@ -219,9 +272,16 @@ void AppUpdater::check()
         if (const std::optional<GitHubRelease::Release> latest =
                 GitHubRelease::fetchLatest(url, "Nibbler", &error, &m_abort))
             release = AppUpdate::fromRelease(*latest, &error);
+#ifdef _WIN32
         if (release)
             logInfo(lcApp) << "the latest release of Nibbler is" << release->tag << "with"
                            << release->installerName << "- this copy is" << current;
+#else
+        // Its Windows installer is nothing to this copy: its page is.
+        if (release)
+            logInfo(lcApp) << "the latest release of Nibbler is" << release->tag << "at"
+                           << release->pageUrl << "- this copy is" << current;
+#endif
         else
             logWarning(lcApp) << "Nibbler's latest release could not be read:" << error;
         post([release, error, current](AppUpdateStatus& s) {
@@ -242,6 +302,13 @@ void AppUpdater::update()
 {
     if (m_status.state != State::Available || !m_status.release)
         return;
+#ifndef _WIN32
+    // Nothing is installed on Linux: the new version's page, where it is
+    // downloaded by hand (DisplayText::appUpdateState() says so).
+    ShellOpen::openUrl(m_status.release->pageUrl.empty() ? std::string(AppUpdate::kReleasesUrl)
+                                                         : m_status.release->pageUrl);
+    return;
+#endif
     m_status.state = State::Downloading;
     m_status.done = 0;
     m_status.total = m_status.release->installerSize;
@@ -274,6 +341,22 @@ void AppUpdater::post(std::function<void(AppUpdateStatus&)> change)
     });
 }
 
+#ifndef _WIN32
+void AppUpdater::runUpdate(AppReleaseInfo release)
+{
+    // Never started on Linux (update() opens the release's page instead).
+    (void)release;
+}
+
+AppUpdater::Launch AppUpdater::launchInstaller(const std::string& installer, const std::string& arguments)
+{
+    (void)installer;
+    (void)arguments;
+    Launch out;
+    out.error = "Nibbler does not update itself on Linux";
+    return out;
+}
+#else
 void AppUpdater::runUpdate(AppReleaseInfo release)
 {
     const auto fail = [this](const std::string& why) {
@@ -425,5 +508,7 @@ AppUpdater::Launch AppUpdater::launchInstaller(const std::string& installer, con
     out.error = systemMessage(error);
     return out;
 }
+
+#endif
 
 } // namespace nibbler

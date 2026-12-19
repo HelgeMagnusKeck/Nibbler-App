@@ -5,7 +5,9 @@
 #include "core/utils/Paths.h"
 #include "core/utils/Sha256.h"
 #include "core/utils/WideString.h"
+#include "server/ConsoleProgram.h"
 
+#include <cstdlib>
 #include <string>
 
 using namespace nibbler;
@@ -21,7 +23,53 @@ NIBBLER_TEST_CASE(knownDigests)
     const std::string two = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
     NIBBLER_COMPARE(Sha256::hex(two.data(), two.size()),
                     std::string("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+    const std::string four =
+        "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrs"
+        "mnopqrstnopqrstu";
+    NIBBLER_COMPARE(Sha256::hex(four.data(), four.size()),
+                    std::string("cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"));
+    const std::string million(1000000, 'a');
+    NIBBLER_COMPARE(Sha256::hex(million.data(), million.size()),
+                    std::string("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
 }
+
+// Every length around the 64-byte blocks and their padding, whole and fed
+// one byte at a time, gives one digest.
+NIBBLER_TEST_CASE(blockBoundaries)
+{
+    std::string data;
+    for (int length = 0; length <= 200; ++length) {
+        NIBBLER_DATA_ROW(std::to_string(length));
+        Sha256 hash;
+        for (const char c : data)
+            hash.update(&c, 1);
+        NIBBLER_COMPARE(hash.finishHex(), Sha256::hex(data.data(), data.size()));
+        data += static_cast<char>('A' + length % 53);
+    }
+}
+
+#ifndef _WIN32
+// The processor's SHA-256 instructions and the plain rounds give the same
+// digests: this test again, in a process forced to the plain rounds.
+NIBBLER_TEST_CASE(plainRoundsAgree)
+{
+    if (const char* forced = std::getenv("NIBBLER_SHA256_PORTABLE"); forced && std::string(forced) == "1") {
+        std::cout << "   (the plain rounds)\n";
+        return;
+    }
+    setenv("NIBBLER_SHA256_PORTABLE", "1", 1);
+    ConsoleProgram::Options options;
+    options.timeoutMs = 60000;
+    options.captureErrors = true;
+    const ConsoleProgram::Result child = ConsoleProgram::run("/proc/self/exe", {}, options);
+    unsetenv("NIBBLER_SHA256_PORTABLE");
+    NIBBLER_VERIFY(child.started);
+    NIBBLER_VERIFY(child.ok());
+    NIBBLER_VERIFY(child.output.find("(the plain rounds)") != std::string::npos);
+    if (!child.ok())
+        std::cout << child.output;
+}
+#endif
 
 // Fed in pieces, the same digest; and the object starts over after it.
 NIBBLER_TEST_CASE(piecesAndReuse)

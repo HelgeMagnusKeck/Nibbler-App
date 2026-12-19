@@ -132,6 +132,21 @@ private:
 // stop() during a start cancels the start and ends the half-started
 // server. The status lives on the main thread; the worker posts every
 // change there.
+//
+// On Linux the server is bin/nibbler, started with posix_spawn in a
+// session of its own (it outlives the application), watched through a
+// pidfd, and found on its port through /proc (ProcessTable). stop() sends
+// SIGTERM, the server's own way to stop, as stop-nibbler.sh does, and
+// SIGKILL where it has not ended within kStopTimeoutSeconds.
+//
+// The server's systemd user service (nibbler.service, which install.sh
+// writes for the installation, and enables with --autostart) is used as
+// the server's scripts use it (UserService): a start finds the service
+// starting or running and takes its server up rather than start a second
+// one, and where the service is enabled the start is
+// `systemctl --user start nibbler.service`; a stop of the service's server
+// is `systemctl --user stop`, so systemd neither counts it as failed nor
+// starts it again. Its output is then the journal's, not the log file's.
 class ServerProcess : public Object
 {
 public:

@@ -244,6 +244,13 @@ NIBBLER_TEST_CASE(theApplicationsVersionLine)
 NIBBLER_TEST_CASE(whatTheApplicationsUpdateDoes)
 {
     using State = AppUpdateStatus::State;
+#ifdef _WIN32
+    const std::string selfUpdate;
+#else
+    // Linux: no self-update, and the line says where the new version is.
+    const std::string selfUpdate = " On Linux Nibbler does not update itself: download the new "
+                                   "version from its release page.";
+#endif
     AppUpdateStatus status;
     NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Not checked since Nibbler started."));
     NIBBLER_COMPARE(DisplayText::appUpdateFraction(status), -1.0);
@@ -258,15 +265,15 @@ NIBBLER_TEST_CASE(whatTheApplicationsUpdateDoes)
     status.release = release;
     status.state = State::Available;
     NIBBLER_COMPARE(DisplayText::appUpdateState(status),
-                    std::string("Version 0.2.0 is available, released 20 December 2026."));
+                    std::string("Version 0.2.0 is available, released 20 December 2026.") + selfUpdate);
     // What became of the last update tried, on a line of its own.
     status.message = "The update was cancelled; Nibbler was not changed.";
     NIBBLER_COMPARE(DisplayText::appUpdateState(status),
-                    std::string("Version 0.2.0 is available, released 20 December 2026.\n"
-                                "The update was cancelled; Nibbler was not changed."));
+                    std::string("Version 0.2.0 is available, released 20 December 2026.") + selfUpdate
+                        + "\nThe update was cancelled; Nibbler was not changed.");
     status.message.clear();
     status.release->publishedAt.clear();
-    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Version 0.2.0 is available."));
+    NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Version 0.2.0 is available.") + selfUpdate);
 
     status.state = State::Downloading;
     status.total = 4710809;

@@ -229,14 +229,14 @@ ServerOptions ServerOptions::probe(const std::string& exe, std::string* error, i
     const ConsoleProgram::Result result = ConsoleProgram::run(exe, { "--help" }, run);
     if (!result.started || result.timedOut) {
         if (error)
-            *error = result.error.empty() ? std::string("nibbler.exe --help did not run") : result.error;
+            *error = result.error.empty() ? std::string(kServerExeName) + " --help did not run" : result.error;
         return {};
     }
     // The usage is what matters, whatever the exit code: a server that
     // does not know --help prints it all the same, and ends with 2.
     ServerOptions options = parseHelp(result.output);
     if (!options.known && error)
-        *error = "nibbler.exe --help listed no options";
+        *error = std::string(kServerExeName) + " --help listed no options";
     return options;
 }
 

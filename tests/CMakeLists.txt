@@ -1,6 +1,7 @@
 # Unit tests: one executable per tst_*.cpp, each its own ctest case, on a
 # tiny in-tree test harness (tests/NibblerTest.h). Each links the real code
 # through nibblerCore.
+if(WIN32)
 set(NIBBLER_TESTS
     tst_appicon
     tst_appupdater
@@ -16,6 +17,7 @@ set(NIBBLER_TESTS
     tst_httpclient
     tst_logging
     tst_mainwindow
+    tst_memorypreview
     tst_modelview
     tst_packageinstaller
     tst_pccheck
@@ -35,6 +37,7 @@ set(NIBBLER_TESTS
     tst_settingspage
     tst_shellopen
     tst_sha256
+    tst_singleinstance
     tst_speedmeter
     tst_textfield
     tst_theme
@@ -44,6 +47,50 @@ set(NIBBLER_TESTS
     tst_windowcloak
     tst_windowgeometry
 )
+else()
+# Linux: the tests whose code runs there. Those that drive Win32 directly
+# (the tray icon, DWM's cloak, the zip installer) are Windows' alone until
+# they have a Linux side; tst_packageinstallerlinux, tst_pathslinux,
+# tst_processtable and tst_userservice are Linux's.
+set(NIBBLER_TESTS
+    tst_backdrop
+    tst_backgroundtask
+    tst_consoleprogram
+    tst_displaytext
+    tst_flyoutplacement
+    tst_folderdialog
+    tst_httpclient
+    tst_linuxdesktop
+    tst_logging
+    tst_memorypreview
+    tst_modelinstaller
+    tst_modelmanifest
+    tst_packageinstallerlinux
+    tst_pathslinux
+    tst_pathsunicode
+    tst_pccheck
+    tst_processtable
+    tst_screenmap
+    tst_servercommand
+    tst_serverinstallation
+    tst_servermemory
+    tst_servermonitor
+    tst_serverprocess
+    tst_serverrelease
+    tst_settingsform
+    tst_settingsmanager
+    tst_shellopen
+    tst_sha256
+    tst_singleinstance
+    tst_speedmeter
+    tst_textfield
+    tst_theme
+    tst_userservice
+    tst_widgets
+    tst_verifiedcache
+    tst_windowgeometry
+)
+endif()
 
 foreach(test IN LISTS NIBBLER_TESTS)
     add_executable(${test} ${test}.cpp)
@@ -51,11 +98,25 @@ foreach(test IN LISTS NIBBLER_TESTS)
     target_include_directories(${test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     # Nibbler.exe's manifest, so a test runs on the code page the
     # application does.
-    target_sources(${test} PRIVATE "${NIBBLER_APP_MANIFEST}")
+    if(WIN32)
+        target_sources(${test} PRIVATE "${NIBBLER_APP_MANIFEST}")
+    endif()
     # Where the repository is, for tests that read its packaging files.
     target_compile_definitions(${test} PRIVATE NIBBLER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     add_test(NAME ${test} COMMAND ${test})
 endforeach()
+
+if(NOT WIN32)
+    # The stand-in for the Nibbler server on Linux (see below): POSIX, none
+    # of the application's code.
+    add_executable(fake_nibbler fake_nibbler/main.cpp)
+    target_link_libraries(fake_nibbler PRIVATE Threads::Threads)
+    foreach(test IN ITEMS tst_serverprocess tst_servercommand tst_servermemory)
+        add_dependencies(${test} fake_nibbler)
+        target_compile_definitions(${test} PRIVATE FAKE_NIBBLER_EXE="$<TARGET_FILE:fake_nibbler>")
+    endforeach()
+    return()
+endif()
 
 # The application's resource, so tst_appicon reads the icon Nibbler.exe has
 # and tst_trayicon puts it in the notification area.

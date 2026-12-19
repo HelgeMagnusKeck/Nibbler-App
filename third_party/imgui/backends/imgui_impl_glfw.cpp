@@ -994,8 +994,7 @@ static void ImGui_ImplGlfw_UpdateMouseData()
         const bool window_no_input = (viewport->Flags & ImGuiViewportFlags_NoInputs) != 0;
         // Nibbler: only when it changes. On X11 GLFW sets the window's input shape
         // whenever this is set, back to the whole window for false -- every frame, which
-        // undid the input region a popup keeps to its panel, its shadow left out
-        // (NativeWindowX11::setInputRegion()).
+        // undid any input region a popup keeps to its panel, its shadow left out.
         if ((glfwGetWindowAttrib(window, GLFW_MOUSE_PASSTHROUGH) != 0) != window_no_input)
             glfwSetWindowAttrib(window, GLFW_MOUSE_PASSTHROUGH, window_no_input);
 #endif

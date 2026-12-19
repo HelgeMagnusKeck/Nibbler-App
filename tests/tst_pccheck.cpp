@@ -6,6 +6,7 @@
 #include "core/Object.h"
 #include "core/utils/Paths.h"
 #include "server/PcCheck.h"
+#include "server/ServerMemory.h"
 
 #include <chrono>
 #include <filesystem>
@@ -23,6 +24,7 @@ namespace {
 constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
 constexpr double kMiB = 1024.0 * 1024.0;
 
+#ifdef _WIN32
 // nvidia-smi's answer on the laptop this is made for: the GPU, and its NPU
 // without a compute capability or memory of its own.
 const char* kN1xOutput =
@@ -48,6 +50,35 @@ PcFacts passingFacts()
     facts.diskName = "C:\\";
     return facts;
 }
+#else
+// nvidia-smi's answer on the laptop this is made for, as on Windows; the
+// DGX Spark's rows have the same form, without a memory size.
+const char* kN1xOutput =
+    "NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU), 12.1, 621.47, 65536\r\n"
+    "NVIDIA NPU, [N/A], 621.47, [N/A]\r\n";
+const char* kSparkOutput = "NVIDIA GB10, 12.1, 580.95.05, [N/A]\n";
+
+// A DGX Spark that passes every check: its 128 GB less what the firmware
+// keeps, most of it free, a driver that knows the server's CUDA.
+PcFacts passingFacts()
+{
+    PcFacts facts;
+    facts.architecture = "aarch64";
+    facts.nvidiaSmiFound = true;
+    facts.gpus = PcCheck::parseNvidiaSmi(kSparkOutput);
+    facts.cudaSupported = "13.5";
+    facts.cudaNeeded = "13.5";
+    facts.libcudaFound = 1;
+    facts.glibcVersion = "2.39";
+    facts.glibcNeeded = "2.39";
+    facts.installedMemoryBytes = 119.7 * kGiB;
+    facts.windowsMemoryBytes = 119.7 * kGiB;
+    facts.windowsFreeBytes = 110 * kGiB;
+    facts.freeDiskBytes = 3000 * kGiB;
+    facts.diskName = "/";
+    return facts;
+}
+#endif
 
 const PcCheckItem* find(const std::vector<PcCheckItem>& items, const std::string& id)
 {
@@ -158,6 +189,7 @@ NIBBLER_TEST_CASE(comparesVersions)
 // evaluate()
 // ---------------------------------------------------------------------
 
+#ifdef _WIN32
 // The laptop as it should be: every check passes, in the server
 // installer's order, and none needs fixing.
 NIBBLER_TEST_CASE(aGoodPcPasses)
@@ -467,6 +499,295 @@ NIBBLER_TEST_CASE(runsAsync)
     NIBBLER_VERIFY(onMainThread);
     NIBBLER_COMPARE(find(received, "arm64")->value, std::string("ARM64"));
 }
+
+#else
+// ---------------------------------------------------------------------
+// parseCudaVersion()
+// ---------------------------------------------------------------------
+
+// The banner's CUDA version, as drivers before and after 580 write it.
+NIBBLER_TEST_CASE(parsesTheCudaVersion)
+{
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion(
+                        "| NVIDIA-SMI 580.95.05    Driver Version: 580.95.05      CUDA Version: 13.0     |\n"),
+                    std::string("13.0"));
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion("| NVIDIA-SMI 595.01   Driver Version: 595.01   CUDA UMD Version: 13.5 |"),
+                    std::string("13.5"));
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion("CUDA Version:13.1."), std::string("13.1"));
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion("CUDA Version: N/A"), std::string());
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion("No devices were found"), std::string());
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion(""), std::string());
+}
+
+// /proc/meminfo: MemTotal is the memory, MemAvailable what is free, in kB;
+// other lines and broken ones are passed over.
+NIBBLER_TEST_CASE(readsMeminfo)
+{
+    const MemoryFacts facts = ServerMemory::fromMeminfo("MemTotal:       125516096 kB\n"
+                                                        "MemFree:         3106112 kB\n"
+                                                        "MemAvailable:   115343360 kB\n"
+                                                        "Buffers:           12345 kB\n"
+                                                        "Broken line\n"
+                                                        "SwapTotal:             0 kB\n");
+    NIBBLER_COMPARE(facts.installedBytes, 125516096.0 * 1024);
+    NIBBLER_COMPARE(facts.windowsBytes, 125516096.0 * 1024);
+    NIBBLER_COMPARE(facts.windowsFreeBytes, 115343360.0 * 1024);
+    NIBBLER_COMPARE(facts.gpuShareBytes, 0.0);
+    NIBBLER_COMPARE(facts.sharedGpuBytes, 0.0);
+
+    const MemoryFacts none = ServerMemory::fromMeminfo("");
+    NIBBLER_COMPARE(none.installedBytes, 0.0);
+    NIBBLER_COMPARE(none.windowsFreeBytes, 0.0);
+
+    // This machine's, read for real.
+    const MemoryFacts here = ServerMemory::read();
+    NIBBLER_VERIFY(here.installedBytes > 0);
+    NIBBLER_VERIFY(here.windowsFreeBytes > 0);
+    NIBBLER_VERIFY(here.windowsFreeBytes <= here.installedBytes);
+}
+
+// The DGX Spark's row: no memory size, which is the system's.
+NIBBLER_TEST_CASE(parsesTheSparkOutput)
+{
+    const std::vector<GpuRow> rows = PcCheck::parseNvidiaSmi(kSparkOutput);
+    NIBBLER_COMPARE(rows.size(), size_t(1));
+    NIBBLER_COMPARE(rows[0].name, std::string("NVIDIA GB10"));
+    NIBBLER_COMPARE(rows[0].computeCap, std::string("12.1"));
+    NIBBLER_COMPARE(rows[0].driver, std::string("580.95.05"));
+    NIBBLER_COMPARE(rows[0].memoryMiB, 0.0);
+}
+
+// ---------------------------------------------------------------------
+// evaluate() on Linux
+// ---------------------------------------------------------------------
+
+// The DGX Spark as it should be: every check passes, in install.sh's
+// order, and none needs fixing.
+NIBBLER_TEST_CASE(aGoodSparkPasses)
+{
+    const std::vector<PcCheckItem> items = PcCheck::evaluate(passingFacts());
+    NIBBLER_COMPARE(idsOf(items), (std::vector<std::string>{ "arm64", "gpu", "driver", "glibc", "memory",
+                                                              "memoryFree", "disk" }));
+    for (const PcCheckItem& item : items) {
+        NIBBLER_DATA_ROW(item.id);
+        NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
+        NIBBLER_COMPARE(item.fix, std::string());
+        NIBBLER_VERIFY(!item.name.empty());
+        NIBBLER_VERIFY(!item.value.empty());
+    }
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+
+    NIBBLER_COMPARE(find(items, "arm64")->name, std::string("Arm Linux"));
+    NIBBLER_COMPARE(find(items, "arm64")->value, std::string("aarch64"));
+    NIBBLER_COMPARE(find(items, "gpu")->value, std::string("NVIDIA GB10, compute capability 12.1"));
+    NIBBLER_COMPARE(find(items, "driver")->value,
+                    std::string("580.95.05, CUDA 13.5 (the server is built with CUDA 13.5)"));
+    NIBBLER_COMPARE(find(items, "glibc")->value, std::string("glibc 2.39 (needs 2.39 or newer)"));
+    NIBBLER_COMPARE(find(items, "memory")->value,
+                    std::string("119.7 GB (needs 100 GB); Linux and the GPU share it: there is no GPU memory "
+                                "share to set"));
+    NIBBLER_COMPARE(find(items, "memoryFree")->name, std::string("Memory free now"));
+    NIBBLER_VERIFY(find(items, "memoryFree")->value.find("110.0 GB available of 119.7 GB") != std::string::npos);
+    NIBBLER_COMPARE(find(items, "disk")->value, std::string("3000.0 GB free on / (needs 50.0 GB)"));
+}
+
+NIBBLER_TEST_CASE(eachLinuxCheckFails)
+{
+    PcFacts facts = passingFacts();
+    facts.architecture = "x86_64";
+    checkOnlyFailure("x86_64", facts, "arm64", "x86_64", "DGX Spark");
+
+    facts = passingFacts();
+    facts.gpus = PcCheck::parseNvidiaSmi("NVIDIA GeForce RTX 4090, 8.9, 580.95.05, 24564\n");
+    checkOnlyFailure("another GPU", facts, "gpu", "NVIDIA GeForce RTX 4090 (8.9)", "compute capability 12.1");
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "driver")->status),
+                    static_cast<int>(Status::Unknown));
+
+    facts = passingFacts();
+    facts.nvidiaSmiFound = false;
+    facts.gpus.clear();
+    checkOnlyFailure("no nvidia-smi", facts, "gpu", "nvidia-smi not found", "sudo apt full-upgrade");
+
+    // A driver for an older major version of CUDA cannot run the server.
+    facts = passingFacts();
+    facts.cudaSupported = "12.8";
+    checkOnlyFailure("CUDA 12", facts, "driver", "580.95.05, CUDA 12.8 (the server is built with CUDA 13.5)",
+                     "nvidia-smi must work");
+
+    facts = passingFacts();
+    facts.libcudaFound = 0;
+    checkOnlyFailure("no libcuda", facts, "cudaLibrary", "libcuda.so.1", "NVIDIA's driver packages");
+
+    facts = passingFacts();
+    facts.glibcVersion = "2.35";
+    checkOnlyFailure("old glibc", facts, "glibc", "glibc 2.35 (needs 2.39 or newer)", "Ubuntu 24.04");
+
+    facts = passingFacts();
+    facts.installedMemoryBytes = 60 * kGiB;
+    facts.windowsMemoryBytes = 60 * kGiB;
+    facts.windowsFreeBytes = 50 * kGiB;
+    checkOnlyFailure("64 GB", facts, "memory", "60.0 GB (needs 100 GB)", "128 GB of memory");
+    // Where the memory fails, what is free is not judged besides.
+    NIBBLER_VERIFY(find(PcCheck::evaluate(facts), "memoryFree") == nullptr);
+
+    facts = passingFacts();
+    facts.freeDiskBytes = 20 * kGiB;
+    checkOnlyFailure("full disk", facts, "disk", "20.0 GB free on /", "Free 30.0 GB on /");
+}
+
+// An older minor version of CUDA, or none said: a warning, which lets the
+// setup go on.
+NIBBLER_TEST_CASE(anOlderCudaWarns)
+{
+    PcFacts facts = passingFacts();
+    facts.cudaSupported = "13.0";
+    std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
+    const PcCheckItem* driver = find(items, "driver");
+    NIBBLER_COMPARE(static_cast<int>(driver->status), static_cast<int>(Status::Warning));
+    NIBBLER_COMPARE(driver->value, std::string("580.95.05, CUDA 13.0, older than the CUDA 13.5 the server is built with"));
+    NIBBLER_VERIFY(driver->fix.find("If the server does not start, update the driver.") != std::string::npos);
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+
+    facts.cudaSupported.clear();
+    items = PcCheck::evaluate(facts);
+    NIBBLER_COMPARE(static_cast<int>(find(items, "driver")->status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(find(items, "driver")->value.find("does not say which CUDA version") != std::string::npos);
+
+    // Before a server is installed, the installer's CUDA: 13.5.
+    facts = passingFacts();
+    facts.cudaNeeded.clear();
+    facts.cudaSupported = "13.2";
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "driver")->status),
+                    static_cast<int>(Status::Warning));
+    // A newer driver than needed passes.
+    facts.cudaSupported = "14.1";
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "driver")->status),
+                    static_cast<int>(Status::Ok));
+}
+
+// The C library and libcuda are rows only where there is something to say:
+// no glibc the server names, libcuda found or not known.
+NIBBLER_TEST_CASE(optionalRowsOnlyWhenTheyCount)
+{
+    PcFacts facts = passingFacts();
+    facts.glibcNeeded.clear();
+    facts.libcudaFound = -1;
+    const std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
+    NIBBLER_VERIFY(find(items, "glibc") == nullptr);
+    NIBBLER_VERIFY(find(items, "cudaLibrary") == nullptr);
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+}
+
+// Under WSL the memory is Windows' gift to Linux, and its row says where the
+// share is set.
+NIBBLER_TEST_CASE(wslSaysWhereTheShareIs)
+{
+    PcFacts facts = passingFacts();
+    facts.wsl = true;
+    const PcCheckItem* memory = find(PcCheck::evaluate(facts), "memory");
+    NIBBLER_VERIFY(memory->value.find("WSL: this is what Windows gives Linux") != std::string::npos);
+}
+
+// Too little free now warns; a running server, which holds that memory
+// itself, is not judged; figures that could not be read are unknown.
+NIBBLER_TEST_CASE(memoryFreeNow)
+{
+    PcFacts facts = passingFacts();
+    facts.windowsFreeBytes = 20 * kGiB;
+    std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
+    const PcCheckItem* free = find(items, "memoryFree");
+    NIBBLER_COMPARE(static_cast<int>(free->status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(free->fix.find("other model servers above all") != std::string::npos);
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+
+    facts.serverPid = 4321;
+    items = PcCheck::evaluate(facts);
+    NIBBLER_COMPARE(static_cast<int>(find(items, "memoryFree")->status), static_cast<int>(Status::Ok));
+    NIBBLER_VERIFY(find(items, "memoryFree")->value.find("process 4321") != std::string::npos);
+
+    facts = passingFacts();
+    facts.windowsFreeBytes = 0;
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "memoryFree")->status),
+                    static_cast<int>(Status::Unknown));
+}
+
+NIBBLER_TEST_CASE(diskCountsTheModelFilesThere)
+{
+    PcFacts facts = passingFacts();
+    facts.freeDiskBytes = 10 * kGiB;
+    facts.modelBytesPresent = static_cast<int64_t>(45 * kGiB);
+    const PcCheckItem* disk = find(PcCheck::evaluate(facts), "disk");
+    NIBBLER_COMPARE(static_cast<int>(disk->status), static_cast<int>(Status::Ok));
+    NIBBLER_COMPARE(disk->value, std::string("10.0 GB free on / (needs 5.0 GB; 45.0 GB of model files already there)"));
+}
+
+NIBBLER_TEST_CASE(unknownDoesNotBlock)
+{
+    PcFacts facts = passingFacts();
+    facts.freeDiskBytes = -1;
+    facts.installedMemoryBytes = 0;
+    facts.architecture.clear();
+    const std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
+    NIBBLER_COMPARE(static_cast<int>(find(items, "disk")->status), static_cast<int>(Status::Unknown));
+    NIBBLER_COMPARE(static_cast<int>(find(items, "memory")->status), static_cast<int>(Status::Unknown));
+    NIBBLER_COMPARE(static_cast<int>(find(items, "arm64")->status), static_cast<int>(Status::Unknown));
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+}
+
+// What this machine is, read for real; the rest depends on the machine, and
+// is printed.
+NIBBLER_TEST_CASE(gathersThisMachine)
+{
+    TempDir dir("nibbler-pccheck");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout target(Paths::fromFsPath(std::filesystem::path(dir.path())) + "/not/yet/there");
+    const PcFacts facts = PcCheck::gather(target, 1234, {});
+    NIBBLER_COMPARE(facts.architecture, std::string("aarch64"));
+    NIBBLER_VERIFY(facts.installedMemoryBytes > 0);
+    NIBBLER_VERIFY(facts.windowsFreeBytes > 0);
+    NIBBLER_VERIFY(facts.freeDiskBytes >= 0);
+    NIBBLER_VERIFY(!facts.diskName.empty() && facts.diskName.front() == '/');
+    NIBBLER_VERIFY(!facts.glibcVersion.empty());
+    NIBBLER_COMPARE(facts.modelBytesPresent, int64_t(1234));
+    std::cout << "   this machine: " << facts.architecture << (facts.wsl ? " (WSL)" : "") << ", nvidia-smi "
+              << (facts.nvidiaSmiFound ? "found" : "not found") << ", CUDA '" << facts.cudaSupported
+              << "', libcuda " << facts.libcudaFound << ", glibc " << facts.glibcVersion << '\n';
+    for (const GpuRow& gpu : facts.gpus)
+        std::cout << "   GPU: " << gpu.name << ", " << gpu.computeCap << ", driver " << gpu.driver << '\n';
+    for (const PcCheckItem& item : PcCheck::evaluate(facts))
+        std::cout << "   [" << (item.status == Status::Ok       ? "ok"
+                                : item.status == Status::Failed ? "FAIL"
+                                : item.status == Status::Warning ? "WARN"
+                                                                 : "?")
+                  << "] " << item.name << ": " << item.value << (item.fix.empty() ? "" : " -- " + item.fix)
+                  << '\n';
+}
+
+NIBBLER_TEST_CASE(runsAsync)
+{
+    TempDir dir("nibbler-pccheck");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout target(Paths::fromFsPath(std::filesystem::path(dir.path())));
+    Object context;
+    std::vector<PcCheckItem> received;
+    bool called = false;
+    bool onMainThread = false;
+    PcCheck::runAsync(&context, target, 0, [&](std::vector<PcCheckItem> items) {
+        called = true;
+        onMainThread = MainThread::isMainThread();
+        received = std::move(items);
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!called && std::chrono::steady_clock::now() < deadline) {
+        MainThread::drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    NIBBLER_VERIFY(called);
+    NIBBLER_VERIFY(onMainThread);
+    NIBBLER_VERIFY(find(received, "arm64") != nullptr);
+    NIBBLER_COMPARE(find(received, "arm64")->value, std::string("aarch64"));
+}
+#endif
 
 // A context gone before the result arrives hears nothing.
 NIBBLER_TEST_CASE(runsAsyncNotForAContextGone)

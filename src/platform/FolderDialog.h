@@ -10,6 +10,10 @@ class Window;
 // Windows' own dialogs for picking a folder (IFileOpenDialog with
 // FOS_PICKFOLDERS: the one Explorer's "Select folder" uses) and a file
 // (IFileOpenDialog as Open asks for one).
+//
+// On Linux the desktop's own file chooser, asked through
+// xdg-desktop-portal's FileChooser over the session bus; where no portal
+// is there, zenity's or kdialog's (FolderDialogLinux.cpp).
 namespace FolderDialog {
 
 // Asks for a folder, over `owner`, with `title` as the dialog's caption

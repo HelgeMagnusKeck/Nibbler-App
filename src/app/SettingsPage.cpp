@@ -1,9 +1,11 @@
 #include "SettingsPage.h"
 #include "CardBuilder.h"
 
+#include "MemoryBar.h"
 #include "PageKit.h"
 #include "ServerController.h"
 #include "core/utils/Paths.h"
+#include "core/utils/StringUtils.h"
 #include "platform/FolderDialog.h"
 #include "theme/PlatformStyle.h"
 #include "ui/Font.h"
@@ -33,6 +35,13 @@ constexpr int kNumberWidth = 160;
 constexpr int kPathWidth = 320;
 // Between two cards of a section, as on the Home page.
 constexpr int kCardGap = 12;
+
+std::string capitalised(std::string text)
+{
+    if (!text.empty() && text[0] >= 'a' && text[0] <= 'z')
+        text[0] = static_cast<char>(text[0] - 'a' + 'A');
+    return text;
+}
 
 bool blank(const std::string& text)
 {
@@ -174,6 +183,20 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     header->layout()->addWidget(m_title);
     m_where = PageKit::label(header, "", TextStyle::Body, TextRole::Secondary, true);
     header->layout()->addWidget(m_where);
+    // The Memory card's bars, smaller, where they stay in sight as the
+    // rows scroll (updateMemoryStrip()).
+    m_memoryStrip = PageKit::column(header, 4);
+    m_stripLine = PageKit::label(m_memoryStrip, "Memory", TextStyle::Caption, TextRole::Secondary);
+    m_memoryStrip->layout()->addWidget(m_stripLine);
+    Widget* stripBars = PageKit::row(m_memoryStrip, 24);
+    for (MemoryBar*& bar : m_stripBars) {
+        bar = new MemoryBar(stripBars);
+        bar->setCompact(true);
+        stripBars->layout()->addWidget(bar, 1);
+    }
+    m_memoryStrip->layout()->addWidget(stripBars);
+    m_memoryStrip->hide();
+    header->layout()->addWidget(m_memoryStrip);
     m_info = new InfoBar(header);
     m_info->hide();
     header->layout()->addWidget(m_info);
@@ -191,6 +214,8 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     // Two cards: what the server holds, then the options that change only
     // its speed.
     Widget* memory = group(m_content, "Model", ":/nibbler/icons/model.svg");
+    // What the settings take of this PC's memory, above them.
+    addMemoryCard(memory);
     Widget* model = card(memory, "Configuration");
     addContextRow(model);
     addSlotsRow(model);
@@ -396,11 +421,20 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
         refreshInfo();
     });
 
-    m_controller->statusChanged.connect(this, [this](const ServerStatus&) { refreshInfo(); });
+    m_controller->statusChanged.connect(this, [this](const ServerStatus&) {
+        refreshInfo();
+        // The model loaded or unloaded: the plans are of another state.
+        if (m_controller->serverActive() != m_planLoaded)
+            requestMemory();
+    });
     m_controller->serverOptionsChanged.connect(this, [this] {
         refreshRows();
         refreshInfo();
+        requestMemory();
     });
+    m_preview.changed.connect(this, [this] { refreshMemory(); });
+    m_scroll->scrolled.connect(this, [this] { updateMemoryStrip(); });
+    m_memoryHeader->toggled.connect(this, [this](bool) { updateMemoryStrip(); });
     m_controller->installationChanged.connect(this, [this] {
         // Taken up where nothing typed would be lost.
         if (m_form == m_saved)
@@ -751,6 +785,7 @@ void SettingsPage::formChanged()
     }
     refreshRows();
     refreshInfo();
+    requestMemory();
 }
 
 void SettingsPage::refreshRows()
@@ -948,6 +983,324 @@ void SettingsPage::showEvent()
     else
         formChanged();
     m_scroll->setScrollPosition(0);
+}
+
+// ---------------------------------------------------------------------
+// The Memory card
+// ---------------------------------------------------------------------
+
+void SettingsPage::addMemoryCard(Widget* section)
+{
+    const SettingsCardStyle cards = settingsCardStyle();
+    auto builder = std::make_unique<CardBuilder>(section);
+    // It opens and closes as the other cards do; its state in the header,
+    // as Home's Server card carries its own.
+    builder->setCollapsible(true);
+    const CardBuilder::Header head = builder->header("Memory", {}, true);
+    m_memoryHeader = static_cast<ExpanderHeader*>(head.part);
+    m_memoryStatus = head.status;
+    const Margins margins { cards.padding.left, cards.padding.top, cards.padding.left, cards.padding.bottom };
+
+    CardPart* verdict = builder->add(false, margins, CardBuilder::kRowHeight);
+    verdict->layout()->setSpacing(2);
+    m_memoryVerdict = PageKit::label(verdict, "", TextStyle::BodyStrong);
+    verdict->layout()->addWidget(m_memoryVerdict);
+    m_memoryDetail = PageKit::label(verdict, "", TextStyle::Caption, TextRole::Secondary, true);
+    verdict->layout()->addWidget(m_memoryDetail);
+    m_memoryNote = PageKit::label(verdict, "", TextStyle::Caption, TextRole::Secondary, true);
+    m_memoryNote->hide();
+    verdict->layout()->addWidget(m_memoryNote);
+
+    m_barsPart = builder->add(false, margins, CardBuilder::kRowHeight);
+    m_barsPart->layout()->setSpacing(16);
+    for (MemoryBar*& bar : m_bars) {
+        bar = new MemoryBar(m_barsPart);
+        m_barsPart->layout()->addWidget(bar);
+    }
+
+    m_resumePart = builder->add(false, margins, CardBuilder::kRowHeight);
+    m_resume = PageKit::label(m_resumePart, "", TextStyle::Caption, TextRole::Secondary, true);
+    m_resumePart->layout()->addWidget(m_resume, 0, AlignVCenter);
+
+    Widget* column = builder->finish();
+    section->layout()->addWidget(column);
+    m_memoryCardWidget = column;
+    m_builderOf[column] = builder.get();
+    m_builders.push_back(std::move(builder));
+    m_titled.emplace_back("Memory", column);
+    refreshMemory();
+}
+
+void SettingsPage::setPlanRunner(MemoryPreview::Runner runner)
+{
+    m_planRunner = std::move(runner);
+    m_preview.clear();
+    requestMemory();
+}
+
+void SettingsPage::requestMemory()
+{
+    const ServerController::Installation& installed = m_controller->installation();
+    const ServerOptions& options = m_controller->serverOptions();
+    // Asked only of a server that has the dry run, with its model there,
+    // while no job changes the installation, and while the page is on
+    // show: the plans are for someone looking at them.
+    if (!m_planRunner
+        && (!installed.ready() || m_controller->installing() || !options.supports("--plan"))) {
+        refreshMemory();
+        return;
+    }
+    if (!isVisible()) {
+        refreshMemory();
+        return;
+    }
+    const ServerSettings base = installed.settings;
+    MemoryPreview::Request request;
+    request.saved = base;
+    request.form = m_form.toSettings(base);
+    request.options = options;
+    request.loaded = m_controller->serverActive();
+    m_planLoaded = request.loaded;
+    // With the model loaded the dry run counts the running server as
+    // another program: an automatic cache would be sized from the little
+    // left free, and the resume points with it. Their sizes from a plan
+    // made with nothing loaded are passed instead, where they are known;
+    // where not, the page estimates them (MemoryView::asIfUnloaded()).
+    if (const std::optional<MemoryPlan>& setup = m_controller->memoryPlan(); setup && m_unloadedKvGib <= 0) {
+        if (setup->kvAuto)
+            m_unloadedKvGib = setup->kvGib;
+        if (setup->snapshotsAuto)
+            m_unloadedSnapshots = setup->snapshots;
+    }
+    m_kvPassed = request.loaded && m_unloadedKvGib > 0;
+    std::vector<std::string> extra;
+    if (request.loaded && m_unloadedSnapshots > 0 && options.supports("--snapshots"))
+        extra = { "--snapshots", std::to_string(m_unloadedSnapshots) };
+    const auto unloadedCache = [this](ServerSettings settings) {
+        if (m_kvPassed && settings.kvGib <= 0)
+            settings.kvGib = m_unloadedKvGib;
+        return settings;
+    };
+    request.saved = unloadedCache(request.saved);
+    request.form = unloadedCache(request.form);
+    if (m_planRunner) {
+        request.run = m_planRunner;
+    } else {
+        const ServerLayout layout = m_controller->layout();
+        request.run = [layout, options, extra](const ServerSettings& settings, std::string* error,
+                                               const std::function<bool()>& cancelled) {
+            return ServerMemory::runPlan(layout, settings, options, error, cancelled, extra);
+        };
+    }
+    m_preview.request(std::move(request));
+    refreshMemory();
+}
+
+void SettingsPage::refreshMemory()
+{
+    if (!m_memoryVerdict)
+        return;
+    const ServerController::Installation& installed = m_controller->installation();
+    const ServerOptions& options = m_controller->serverOptions();
+    // A plan of a cache passed for one the server sizes (the model
+    // loaded) is read as the server's own choice.
+    const auto read = [this](const MemoryPlan& raw, bool automatic) {
+        MemoryPlan plan = raw;
+        if (m_planLoaded && m_kvPassed && automatic) {
+            plan.kvAuto = true;
+            plan.kvFromUnloaded = true;
+        }
+        return plan;
+    };
+    const std::optional<MemoryPlan> plan =
+        m_preview.formPlan() ? std::optional<MemoryPlan>(read(*m_preview.formPlan(), m_form.kvAuto)) : std::nullopt;
+    // What a plan with nothing loaded chose by itself, for the plans made
+    // while the model is loaded.
+    if (!m_planLoaded && m_preview.savedPlan() && installed.settings.kvGib <= 0) {
+        if (m_preview.savedPlan()->kvAuto)
+            m_unloadedKvGib = m_preview.savedPlan()->kvGib;
+        if (m_preview.savedPlan()->snapshotsAuto)
+            m_unloadedSnapshots = m_preview.savedPlan()->snapshots;
+    }
+
+    std::string status;
+    std::string verdict;
+    std::string detail;
+    TextRole verdictRole = TextRole::Primary;
+    bool showBars = false;
+    std::string note;
+    std::string resume;
+
+    if (!m_planRunner && !installed.serverPresent()) {
+        verdict = "The memory figures appear once the server is installed.";
+    } else if (!m_planRunner && !options.known) {
+        verdict = "Asking the server what it takes";
+        detail = "The memory figures follow.";
+    } else if (!m_planRunner && !options.supports("--plan")) {
+        verdict = "The memory figures need server 0.4.3 or newer";
+        detail = "Update the server on Home to see what each setting takes of this PC's memory.";
+    } else if (!m_planRunner && !installed.modelsComplete()) {
+        verdict = "The memory figures appear once the model is installed.";
+    } else if (!plan) {
+        if (m_preview.busy()) {
+            status = "Checking";
+            verdict = "Checking the memory these settings take";
+        } else if (!m_preview.error().empty()) {
+            verdict = "The memory could not be checked";
+            detail = capitalised(m_preview.error()) + ".";
+        } else {
+            verdict = "The memory figures appear when the page is shown.";
+        }
+    } else {
+        const MemoryPicture now = MemoryView::picture(*plan, m_planLoaded);
+        showBars = true;
+        verdict = now.verdict;
+        // With the model loaded the dry run's verdict is no verdict: the
+        // needs against the whole memory, said plainly.
+        verdictRole = !now.fits ? TextRole::Critical : m_planLoaded ? TextRole::Primary : TextRole::Success;
+        detail = now.detail;
+        for (size_t i = 0; i < 2; ++i) {
+            const bool shown = i < now.bars.size();
+            m_bars[i]->setVisible(shown);
+            if (shown)
+                m_bars[i]->setModel(now.bars[i]);
+            m_bars[i]->setMarker(-1.0);
+        }
+        // The form against the settings saved: the difference, and where
+        // the bars ended before.
+        const bool edited = !(m_form.toSettings(installed.settings) == installed.settings);
+        if (edited && m_preview.savedPlan()) {
+            const MemoryPicture before =
+                MemoryView::picture(read(*m_preview.savedPlan(), installed.settings.kvGib <= 0), m_planLoaded);
+            const std::string delta = MemoryView::deltaText(MemoryView::difference(before, now));
+            status = delta.empty() ? std::string("After Save: no change") : "After Save: " + delta;
+            for (size_t i = 0; i < 2 && i < now.bars.size() && i < before.bars.size(); ++i)
+                m_bars[i]->setMarker(before.bars[i].othersBytes + before.bars[i].needBytes());
+            note = "The bars show the memory after Save; the mark on each is where it is now.";
+        } else if (edited) {
+            status = "After Save";
+            note = "The bars show the memory after Save.";
+        } else {
+            status = !now.fits ? "Does not fit" : m_planLoaded ? "With the model loaded" : "Fits";
+            // A line always: one that came and went would move the rows
+            // under a slider being dragged.
+            note = "The bars show the memory with the settings saved.";
+        }
+        if (m_preview.busy() || !m_preview.formCurrent())
+            status = "Checking";
+        if (now.snapshots > 0 || now.snapshotsBytes > 0)
+            resume = format("Resume points: %d%s, %s. Resume points let a conversation continue without "
+                            "reading it again.",
+                            now.snapshots, plan->snapshotsAuto ? " (chosen by the server)" : "",
+                            MemoryView::gb(now.snapshotsBytes).c_str());
+        if (!plan->hasParts)
+            note += std::string(note.empty() ? "" : " ")
+                  + "A newer server names the parts of each figure.";
+    }
+
+    m_memoryStatus->setText(status);
+    m_memoryVerdict->setText(verdict);
+    m_memoryVerdict->setTextRole(verdictRole);
+    m_memoryDetail->setText(detail);
+    m_memoryDetail->setVisible(!detail.empty());
+    m_memoryNote->setText(note);
+    m_memoryNote->setVisible(!note.empty());
+    // Through the header, which rounds the last part shown.
+    m_memoryHeader->setPartShown(m_barsPart, showBars);
+    m_resume->setText(resume);
+    m_memoryHeader->setPartShown(m_resumePart, !resume.empty());
+
+    // The bars under the heading: the card's, smaller; their line says
+    // what the card's header says. While new plans come the line keeps
+    // what it said, so it does not flicker.
+    m_barsShown = showBars;
+    for (size_t i = 0; i < 2; ++i) {
+        m_stripBars[i]->setVisible(showBars && !m_bars[i]->isHidden());
+        m_stripBars[i]->setModel(m_bars[i]->model());
+        m_stripBars[i]->setMarker(m_bars[i]->marker());
+    }
+    if (status != "Checking") {
+        m_stripLine->setText(status.empty() ? std::string("Memory") : "Memory \xc2\xb7 " + status);
+        m_stripLine->setTextRole(status.rfind("After Save", 0) == 0 ? TextRole::Accent : TextRole::Secondary);
+    }
+    updateMemoryStrip();
+    updateGeometry();
+}
+
+void SettingsPage::updateMemoryStrip()
+{
+    if (!m_memoryStrip)
+        return;
+    // Out of sight: the card closed, or the top of its first bar scrolled
+    // above the rows' top -- from the first cut on, so a bar is never
+    // half seen. Shown, the strip makes the rows' area shorter from the
+    // top, so what was out of sight stays so: no back and forth.
+    // Put away again only once the card's header is back in sight: the
+    // card's parts change height as plans come (a figure, a note), and
+    // the strip coming and going with them would move the rows under a
+    // slider being dragged; the header's place does not change.
+    bool away = !m_memoryHeader->isOpen();
+    if (!away && m_barsPart && !m_barsPart->isHidden()) {
+        const int position = m_scroll->scrollPosition();
+        if (m_memoryStrip->isHidden())
+            away = m_bars[0]->mapTo(m_content, Point(0, 0)).y < position;
+        else
+            away = m_memoryHeader->mapTo(m_content, Point(0, m_memoryHeader->height())).y <= position;
+    }
+    const bool shown = m_barsShown && away;
+    if (shown != !m_memoryStrip->isHidden()) {
+        m_memoryStrip->setVisible(shown);
+        updateGeometry();
+    }
+}
+
+bool SettingsPage::memoryStripShown() const
+{
+    return m_memoryStrip && !m_memoryStrip->isHidden();
+}
+
+std::string SettingsPage::memoryStripLine() const
+{
+    return m_stripLine ? m_stripLine->text() : std::string();
+}
+
+MemoryBar* SettingsPage::memoryStripBar(int index) const
+{
+    if (index < 0 || index > 1 || !memoryStripShown() || m_stripBars[index]->isHidden())
+        return nullptr;
+    return m_stripBars[index];
+}
+
+std::string SettingsPage::memoryStatus() const
+{
+    return m_memoryStatus ? m_memoryStatus->text() : std::string();
+}
+
+std::string SettingsPage::memoryVerdict() const
+{
+    return m_memoryVerdict ? m_memoryVerdict->text() : std::string();
+}
+
+std::string SettingsPage::memoryDetail() const
+{
+    return m_memoryDetail && !m_memoryDetail->isHidden() ? m_memoryDetail->text() : std::string();
+}
+
+std::string SettingsPage::memoryNote() const
+{
+    return m_memoryNote && !m_memoryNote->isHidden() ? m_memoryNote->text() : std::string();
+}
+
+std::string SettingsPage::resumePoints() const
+{
+    return m_resumePart && !m_resumePart->isHidden() ? m_resume->text() : std::string();
+}
+
+MemoryBar* SettingsPage::memoryBar(int index) const
+{
+    if (index < 0 || index > 1 || !m_barsPart || m_barsPart->isHidden() || m_bars[index]->isHidden())
+        return nullptr;
+    return m_bars[index];
 }
 
 } // namespace nibbler

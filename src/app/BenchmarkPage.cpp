@@ -179,6 +179,11 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
                                    "and up to as many requests at the same moment as the server takes at once.",
                                    TextStyle::Body, TextRole::Secondary, true));
 
+    // Its port follows the settings, so refresh() writes it.
+    m_otherHint = PageKit::label(m_page, benchmarkOtherServerHint(m_controller->servingPort()), TextStyle::Body,
+                                 TextRole::Secondary, true);
+    page->addWidget(m_otherHint);
+
     m_info = new InfoBar(m_page);
     page->addWidget(m_info);
 
@@ -724,6 +729,18 @@ bool BenchmarkPage::serverReady() const
     return m_controller->status().state == ServerState::Running || m_otherServer;
 }
 
+std::string benchmarkOtherServerHint(int port)
+{
+    // The probe and the run ask 127.0.0.1 at the serving port for /v1/models
+    // and /v1/chat/completions (server/Benchmark.cpp), so any engine there
+    // is measured the same way.
+    return "Tip: the same tests work with another engine. Unload the model here, then start the other "
+           "server on this PC at 127.0.0.1, port " + std::to_string(port) + ", with an OpenAI-compatible API "
+           "(llama.cpp's llama-server, for example). The page notices it within a few seconds, no restart "
+           "needed, and runs the tests against it; the "
+           "API key set under Network is sent along.";
+}
+
 void BenchmarkPage::probe()
 {
     // The application's own server needs no probe; a run keeps what was
@@ -752,6 +769,7 @@ void BenchmarkPage::refresh()
     const bool own = status.state == ServerState::Running;
     const bool running = own || m_otherServer;
     const bool active = m_run != nullptr;
+    m_otherHint->setText(benchmarkOtherServerHint(m_controller->servingPort()));
 
     for (Row& row : m_rows)
         row.check->setEnabled(!active);

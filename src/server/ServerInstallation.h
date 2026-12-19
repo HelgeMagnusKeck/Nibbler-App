@@ -18,6 +18,14 @@ struct InstalledServer {
     // package.json's vcRuntime has it ("14.44"); empty when it needs none,
     // which is what a server built with a static runtime says.
     std::string vcRuntime;
+#ifndef _WIN32
+    // What the Linux build needs of the machine, as its package.json says:
+    // the C library's version ("2.39") and the CUDA version it was built
+    // with ("13.5"), which the driver has to know. Empty where it does
+    // not say.
+    std::string glibc;
+    std::string cuda;
+#endif
     // models.json is there: the list of the model files this version
     // needs.
     bool hasManifest = false;
@@ -59,7 +67,8 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning = n
 // end; an option back at its default leaves the file, so the server's own
 // default holds again.
 //
-// UTF-8 without a byte order mark, Windows line ends, written to a
+// UTF-8 without a byte order mark, Windows line ends (Linux ones on
+// Linux, as install.sh writes them), written to a
 // temporary and renamed into place. A file there that is not a JSON
 // object is kept as settings.json.bad first, as the server's installer
 // keeps it. Makes the installation's folder if it is missing.

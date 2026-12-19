@@ -1,8 +1,8 @@
 // A stand-in for the Nibbler server, for the tests of ServerProcess: the
 // real one takes the GPU, and a test must never start it.
 //
-// The tests copy it to <folder>\bin\nibbler.exe, since the server is told
-// by its image's name. It takes the real server's arguments -- and, as the
+// The tests copy it to <folder>\bin\nibbler.exe (on Linux
+// <folder>/bin/nibbler), since the server is told by its image's name. It takes the real server's arguments -- and, as the
 // real one does, prints its usage and ends with 2 at one it does not know;
 // --help prints the same usage and ends with 0. It uses --port, --host,
 // --ctx, --slots, --api-key, --models and --w4-file and takes the rest
@@ -14,8 +14,8 @@
 // model files as the real loader does -- so that the process's read
 // counter moves -- and then answers /health, /slots and /metrics in the
 // real server's JSON, with counters that grow over time so that speeds
-// come out, until it is killed. Plain Win32 and Winsock: nothing of the
-// application's.
+// come out, until it is killed. Plain Win32 and Winsock, or POSIX on
+// Linux: nothing of the application's.
 //
 // The environment steers it:
 //
@@ -55,14 +55,29 @@
 //                                   without it, a plan that fits
 //
 // --plan, as the real one's, prints its answer on one line and ends
-// before it reads or listens: a plan of 1.0 GiB of cache per slot.
+// before it reads or listens: a plan of 1.0 GiB of cache per slot, in the
+// real one's parts, which follow the memory options (see the plan below).
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#else
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cwchar>
+#include <vector>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -90,6 +105,7 @@ struct Options {
     std::wstring w4File;
 };
 
+#ifdef _WIN32
 std::string narrow(const std::wstring& text)
 {
     if (text.empty())
@@ -101,6 +117,48 @@ std::string narrow(const std::wstring& text)
                         nullptr, nullptr);
     return out;
 }
+#else
+// UTF-32 to UTF-8, and back: the arguments are taken as the Windows
+// version takes them, wide.
+std::string narrow(const std::wstring& text)
+{
+    std::string out;
+    for (const wchar_t wide : text) {
+        const unsigned long c = static_cast<unsigned long>(wide);
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+        } else if (c < 0x800) {
+            out += static_cast<char>(0xC0 | (c >> 6));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else if (c < 0x10000) {
+            out += static_cast<char>(0xE0 | (c >> 12));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (c >> 18));
+            out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
+}
+
+std::wstring widen(const std::string& text)
+{
+    std::wstring out;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        const int extra = lead < 0x80 ? 0 : lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+        unsigned long c = extra == 0 ? lead : lead & (0x3F >> extra);
+        for (int k = 1; k <= extra && i + static_cast<size_t>(k) < text.size(); ++k)
+            c = (c << 6) | (static_cast<unsigned char>(text[i + static_cast<size_t>(k)]) & 0x3F);
+        out += static_cast<wchar_t>(c);
+        i += static_cast<size_t>(extra) + 1;
+    }
+    return out;
+}
+#endif
 
 int environmentNumber(const char* name, int fallback)
 {
@@ -241,6 +299,7 @@ void usage()
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 
+#ifdef _WIN32
 constexpr DWORD kPiece = 1u << 20;
 
 // One file through the cache, in pieces; the bytes read.
@@ -320,7 +379,52 @@ long long readAll(const std::wstring& folder, char* buffer, bool unbuffered, int
     return total;
 }
 
-bool sendAll(SOCKET s, const std::string& data)
+using Socket = SOCKET;
+#else
+constexpr size_t kPiece = 1u << 20;
+
+// One file in pieces, `delayMs` apart; the bytes read. O_DIRECT would be the
+// loader's way past the cache; the process's read counter shows either.
+long long readOne(const std::string& path, char* buffer, int delayMs)
+{
+    const int file = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (file < 0)
+        return 0;
+    long long total = 0;
+    ssize_t got = 0;
+    while ((got = read(file, buffer, kPiece)) > 0) {
+        total += got;
+        if (delayMs > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+    }
+    close(file);
+    return total;
+}
+
+long long readAll(const std::string& folder, char* buffer, int delayMs)
+{
+    long long total = 0;
+    DIR* directory = opendir(folder.c_str());
+    if (!directory)
+        return 0;
+    while (const dirent* entry = readdir(directory)) {
+        const std::string name = entry->d_name;
+        if (name == "." || name == "..")
+            continue;
+        const std::string path = folder + "/" + name;
+        struct stat info = {};
+        if (stat(path.c_str(), &info) != 0)
+            continue;
+        total += S_ISDIR(info.st_mode) ? readAll(path, buffer, delayMs) : readOne(path, buffer, delayMs);
+    }
+    closedir(directory);
+    return total;
+}
+
+using Socket = int;
+#endif
+
+bool sendAll(Socket s, const std::string& data)
 {
     size_t at = 0;
     while (at < data.size()) {
@@ -405,7 +509,7 @@ std::string metricsJson(const Options& options, double seconds, long long since)
     return out;
 }
 
-void serve(SOCKET client, const Options& options, Clock::time_point listening, long long since)
+void serve(Socket client, const Options& options, Clock::time_point listening, long long since)
 {
     std::string head;
     char buffer[4096];
@@ -467,13 +571,16 @@ void serve(SOCKET client, const Options& options, Clock::time_point listening, l
     out += "Connection: close\r\n\r\n";
     out += body;
     sendAll(client, out);
+#ifdef _WIN32
     shutdown(client, SD_SEND);
     closesocket(client);
+#else
+    shutdown(client, SHUT_WR);
+    close(client);
+#endif
 }
 
-} // namespace
-
-int wmain(int argc, wchar_t** argv)
+int run(int argc, wchar_t** argv)
 {
     // Unbuffered, as the log is read while the process runs, and a killed
     // process flushes nothing.
@@ -483,6 +590,17 @@ int wmain(int argc, wchar_t** argv)
     Options options;
     std::string arguments;
     bool plan = false;
+    // What the plan's memory follows.
+    struct {
+        bool vision = true;
+        bool kv8 = false;
+        bool qsaKey16 = false;
+        bool copyWide = false;
+        bool largeChunks = false;
+        double kvGib = 0;
+        double hostCacheGib = 0;
+        double imageCacheMib = 512;
+    } memory;
     for (int i = 1; i < argc; ++i) {
         const std::wstring name = argv[i];
         const Known* option = known(name);
@@ -495,25 +613,40 @@ int wmain(int argc, wchar_t** argv)
         arguments += (arguments.empty() ? "" : " ") + narrow(name);
         if (name == L"--plan")
             plan = true;
+        else if (name == L"--no-vision")
+            memory.vision = false;
+        else if (name == L"--kv8")
+            memory.kv8 = true;
+        else if (name == L"--qsa-key16")
+            memory.qsaKey16 = true;
         if (!option->takesValue)
             continue;
         const std::wstring value = argv[++i];
         arguments += " [" + (name == L"--api-key" ? std::string("key") : narrow(value)) + "]";
         if (name == L"--port")
-            options.port = _wtoi(value.c_str());
+            options.port = static_cast<int>(std::wcstol(value.c_str(), nullptr, 10));
         else if (name == L"--host")
             options.host = narrow(value);
         else if (name == L"--ctx")
-            options.ctx = _wtoi(value.c_str());
+            options.ctx = static_cast<int>(std::wcstol(value.c_str(), nullptr, 10));
         else if (name == L"--slots")
-            options.slots = _wtoi(value.c_str());
+            options.slots = static_cast<int>(std::wcstol(value.c_str(), nullptr, 10));
         else if (name == L"--api-key")
             options.apiKey = narrow(value);
         else if (name == L"--models")
             options.models = value;
         else if (name == L"--w4-file")
             options.w4File = value;
+        else if (name == L"--kv-gib")
+            memory.kvGib = std::wcstod(value.c_str(), nullptr);
+        else if (name == L"--host-cache-gib")
+            memory.hostCacheGib = std::wcstod(value.c_str(), nullptr);
+        else if (name == L"--image-cache-mib")
+            memory.imageCacheMib = std::wcstod(value.c_str(), nullptr);
+        else if (name == L"--copy-wide")
+            memory.copyWide = true;
         else if (name == L"--prompt-chunk") {
+            memory.largeChunks = value == L"16384";
             // As the real one: any other value ends it.
             const std::wstring_view allowed[] = { L"64", L"256", L"1024", L"4096", L"8192", L"16384" };
             if (std::find(std::begin(allowed), std::end(allowed), value) == std::end(allowed)) {
@@ -532,12 +665,35 @@ int wmain(int argc, wchar_t** argv)
             std::printf("%s\n", answer);
             return std::string(answer).find("\"ok\":true") != std::string::npos ? 0 : 1;
         }
+        // 30.0 GiB on the GPU and 22.5 GiB pinned at the defaults, in the
+        // real one's parts: weights 16, the engine's buffers 4.4 (0.4 more
+        // a million tokens of context past 192K, 0.5 more with wide copy
+        // rounds, 1.0 with the larger chunks), a cache of 1 GiB a slot
+        // unless set (49,344 tokens a GiB, twice with --kv8, 3 % fewer with
+        // --qsa-key16) and the vision tower's 1.1 GiB with its picture
+        // cache; pinned: tables 20, 32 snapshots of 74.4 MiB, buffers and
+        // the host tier.
+        const double gib = 1073741824.0;
+        const double kv = memory.kvGib > 0 ? memory.kvGib : static_cast<double>(options.slots);
+        const double rest = 4.4 + (options.ctx - 196608) / 1048576.0 * 0.4 + (memory.copyWide ? 0.5 : 0.0)
+            + (memory.largeChunks ? 1.0 : 0.0);
+        const double vision = memory.vision ? 1.1 + memory.imageCacheMib / 1024.0 : 0.0;
+        const double weights = 16.0;
+        const double tables = 20.0, snapshots = 32 * 74.4 / 1024.0, buffers = 0.175;
+        const double tokensPerGib = 49344.0 * (memory.kv8 ? 2.0 : 1.0) * (memory.qsaKey16 ? 0.97 : 1.0);
         std::printf("{\"format\":1,\"ok\":true,\"error\":\"\",\"system\":{\"gpuShare\":68719476736,"
-                    "\"sharedGpuMemory\":49905668096,\"ramTotal\":67085537280,\"ramFree\":53687091200,"
-                    "\"ramInstalled\":137438953472},\"need\":{\"device\":%.1f,\"pinned\":24159191040},"
-                    "\"plan\":{\"kvGib\":%d,\"kvAuto\":true,\"kvTokens\":%d,\"snapshots\":32,\"context\":%d,"
+                    "\"gpuShareUsed\":1610612736,\"sharedGpuMemory\":49905668096,\"sharedGpuMemoryUsed\":85899345,"
+                    "\"ramTotal\":67085537280,\"ramFree\":53687091200,\"ramInstalled\":137438953472},"
+                    "\"need\":{\"device\":%.1f,\"deviceWeights\":%.1f,\"deviceEngine\":%.1f,\"deviceVision\":%.1f,"
+                    "\"pinned\":%.1f,\"pinnedTables\":%.1f,\"pinnedSnapshots\":%.1f,\"pinnedHostTier\":%.1f,"
+                    "\"pinnedBuffers\":%.1f},"
+                    "\"plan\":{\"kvGib\":%.2f,\"kvAuto\":%s,\"kvTokens\":%lld,\"snapshots\":32,"
+                    "\"snapshotsAuto\":true,\"context\":%d,"
                     "\"slots\":%d},\"advice\":{\"minShareGb\":32,\"maxShareGb\":88,\"text\":\"\"}}\n",
-                    30.0 * 1073741824.0, options.slots, options.slots * 49344, options.ctx, options.slots);
+                    (weights + rest + kv + vision) * gib, weights * gib, (rest + kv) * gib, vision * gib,
+                    (tables + snapshots + buffers + memory.hostCacheGib) * gib, tables * gib, snapshots * gib,
+                    memory.hostCacheGib * gib, buffers * gib, kv, memory.kvGib > 0 ? "false" : "true",
+                    static_cast<long long>(kv * tokensPerGib), options.ctx, options.slots);
         return 0;
     }
 
@@ -558,6 +714,7 @@ int wmain(int argc, wchar_t** argv)
     const Clock::time_point loadBegan = Clock::now();
     long long read = 0;
     if (const int delay = environmentNumber("FAKE_NIBBLER_READ", -1); delay >= 0 && !options.models.empty()) {
+#ifdef _WIN32
         // Page-aligned, as reads past the cache want their buffer.
         void* buffer = VirtualAlloc(nullptr, kPiece, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if (buffer) {
@@ -565,13 +722,18 @@ int wmain(int argc, wchar_t** argv)
                            environmentNumber("FAKE_NIBBLER_UNBUFFERED", 0) != 0, delay);
             VirtualFree(buffer, 0, MEM_RELEASE);
         }
+#else
+        std::vector<char> buffer(kPiece);
+        read = readAll(narrow(options.models), buffer.data(), delay);
+#endif
     }
     if (const int delay = environmentNumber("FAKE_NIBBLER_DELAY_MS", 0); delay > 0)
-        Sleep(static_cast<DWORD>(delay));
+        std::this_thread::sleep_for(std::chrono::milliseconds(delay));
     const double loadSeconds = std::chrono::duration<double>(Clock::now() - loadBegan).count();
     std::printf("load %.2f s (%.2f GB/s), fake engine\n", loadSeconds,
                 loadSeconds > 0 ? static_cast<double>(read) / 1e9 / loadSeconds : 0.0);
 
+#ifdef _WIN32
     WSADATA data;
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
         std::fprintf(stderr, "nibbler: no sockets\n");
@@ -591,6 +753,25 @@ int wmain(int argc, wchar_t** argv)
                      options.port, WSAGetLastError());
         return 1;
     }
+#else
+    const int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    // As the real one on Linux: the port binds at once while the last
+    // run's connections linger in TIME_WAIT.
+    const int on = 1;
+    if (listener >= 0)
+        setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<uint16_t>(options.port));
+    if (inet_pton(AF_INET, options.host.c_str(), &address.sin_addr) != 1)
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (listener < 0 || bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0
+        || listen(listener, SOMAXCONN) != 0) {
+        std::fprintf(stderr, "nibbler: cannot listen on %s:%d (errno %d)\n", options.host.c_str(), options.port,
+                     errno);
+        return 1;
+    }
+#endif
     const Clock::time_point listening = Clock::now();
     const long long since = static_cast<long long>(std::time(nullptr));
     std::printf("nibbler: engine, fake on http://%s:%d, context %d\n", options.host.c_str(),
@@ -598,12 +779,17 @@ int wmain(int argc, wchar_t** argv)
 
     if (const int after = environmentNumber("FAKE_NIBBLER_EXIT_AFTER_MS", 0); after > 0) {
         std::thread([after] {
-            Sleep(static_cast<DWORD>(after));
+            std::this_thread::sleep_for(std::chrono::milliseconds(after));
             std::fprintf(stderr, "nibbler: fake engine failure after %d ms\n", after);
+#ifdef _WIN32
             ExitProcess(3);
+#else
+            std::_Exit(3);
+#endif
         }).detach();
     }
 
+#ifdef _WIN32
     while (true) {
         const SOCKET client = accept(listener, nullptr, nullptr);
         if (client == INVALID_SOCKET)
@@ -612,5 +798,38 @@ int wmain(int argc, wchar_t** argv)
     }
     closesocket(listener);
     WSACleanup();
+#else
+    while (true) {
+        const int client = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+        if (client < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        serve(client, options, listening, since);
+    }
+    close(listener);
+#endif
     return 0;
 }
+
+} // namespace
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv)
+{
+    return run(argc, argv);
+}
+#else
+int main(int argc, char** argv)
+{
+    std::vector<std::wstring> wide;
+    for (int i = 0; i < argc; ++i)
+        wide.push_back(widen(argv[i]));
+    std::vector<wchar_t*> pointers;
+    for (std::wstring& argument : wide)
+        pointers.push_back(argument.data());
+    pointers.push_back(nullptr);
+    return run(argc, pointers.data());
+}
+#endif

@@ -5,6 +5,10 @@
 *.cmd     text eol=crlf
 *.bat     text eol=crlf
 
+# bash stops at a CR: shell scripts stay LF in a Windows checkout too, so
+# WSL and Linux can run them from it.
+*.sh      text eol=lf
+
 # Never touch binary assets.
 *.png   binary
 *.ico   binary

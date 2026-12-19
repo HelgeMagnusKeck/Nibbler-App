@@ -4,8 +4,9 @@
 #
 # NIBBLER_SOURCES is everything but main.cpp, which is the executable's
 # own: the core (no UI framework at all), the ImGui toolkit drawn on it
-# (ui/, widgets/, theme/, icons/), the Windows platform layer (platform/)
-# and the application (app/). Every new source goes here.
+# (ui/, widgets/, theme/, icons/), the platform layer (platform/) and the
+# application (app/). Every new source goes here; a file of one platform's
+# alone goes in that platform's list at the end.
 # ---------------------------------------------------------------------
 
 get_filename_component(NIBBLER_SOURCE_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
@@ -28,6 +29,10 @@ set(NIBBLER_SOURCES
     "${NIBBLER_SOURCE_ROOT}/src/app/CardBuilder.h"
     "${NIBBLER_SOURCE_ROOT}/src/app/MainWindow.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/app/MainWindow.h"
+    "${NIBBLER_SOURCE_ROOT}/src/app/MemoryBar.cpp"
+    "${NIBBLER_SOURCE_ROOT}/src/app/MemoryBar.h"
+    "${NIBBLER_SOURCE_ROOT}/src/app/MemoryPreview.cpp"
+    "${NIBBLER_SOURCE_ROOT}/src/app/MemoryPreview.h"
     "${NIBBLER_SOURCE_ROOT}/src/app/ModelViewPage.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/app/ModelViewPage.h"
     "${NIBBLER_SOURCE_ROOT}/src/app/NibblerApp.cpp"
@@ -78,9 +83,7 @@ set(NIBBLER_SOURCES
     "${NIBBLER_SOURCE_ROOT}/src/core/utils/Paths.h"
     "${NIBBLER_SOURCE_ROOT}/src/core/utils/Resources.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/core/utils/Resources.h"
-    "${NIBBLER_SOURCE_ROOT}/src/core/utils/Sha256.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/core/utils/Sha256.h"
-    "${NIBBLER_SOURCE_ROOT}/src/core/utils/SingleInstanceGuard.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/core/utils/SingleInstanceGuard.h"
     "${NIBBLER_SOURCE_ROOT}/src/core/utils/StringUtils.h"
     "${NIBBLER_SOURCE_ROOT}/src/core/utils/WideString.cpp"
@@ -90,26 +93,15 @@ set(NIBBLER_SOURCES
     "${NIBBLER_SOURCE_ROOT}/src/icons/IconSpec.h"
     "${NIBBLER_SOURCE_ROOT}/src/net/GitHubRelease.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/net/GitHubRelease.h"
-    "${NIBBLER_SOURCE_ROOT}/src/net/HttpClient.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/net/HttpClient.h"
     "${NIBBLER_SOURCE_ROOT}/src/net/VerifiedDownload.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/net/VerifiedDownload.h"
-    "${NIBBLER_SOURCE_ROOT}/src/platform/D3D11Renderer.cpp"
-    "${NIBBLER_SOURCE_ROOT}/src/platform/D3D11Renderer.h"
     "${NIBBLER_SOURCE_ROOT}/src/platform/DisplayScale.h"
     "${NIBBLER_SOURCE_ROOT}/src/platform/DisplayScaleWin.cpp"
-    "${NIBBLER_SOURCE_ROOT}/src/platform/FolderDialog.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/platform/FolderDialog.h"
-    "${NIBBLER_SOURCE_ROOT}/src/platform/NativeAppIconWin.cpp"
-    "${NIBBLER_SOURCE_ROOT}/src/platform/NativeAppIconWin.h"
-    "${NIBBLER_SOURCE_ROOT}/src/platform/NativeWindow.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/platform/NativeWindow.h"
-    "${NIBBLER_SOURCE_ROOT}/src/platform/NativeWindowWin.cpp"
-    "${NIBBLER_SOURCE_ROOT}/src/platform/NativeWindowWin.h"
     "${NIBBLER_SOURCE_ROOT}/src/platform/Renderer.h"
-    "${NIBBLER_SOURCE_ROOT}/src/platform/ShellOpen.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/platform/ShellOpen.h"
-    "${NIBBLER_SOURCE_ROOT}/src/platform/TrayIcon.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/platform/TrayIcon.h"
     "${NIBBLER_SOURCE_ROOT}/src/server/ConsoleProgram.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/server/ConsoleProgram.h"
@@ -242,3 +234,53 @@ set(NIBBLER_SOURCES
     "${NIBBLER_SOURCE_ROOT}/src/widgets/WindowTitleBar.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/widgets/WindowTitleBar.h"
 )
+
+# The platform layer's files of one platform alone. DisplayScaleWin.cpp,
+# above, is plain GLFW and serves both: X11 gives physical pixels and a
+# content scale as Windows does.
+if(WIN32)
+    list(APPEND NIBBLER_SOURCES
+        "${NIBBLER_SOURCE_ROOT}/src/platform/D3D11Renderer.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/D3D11Renderer.h"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/FolderDialog.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/NativeAppIconWin.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/NativeAppIconWin.h"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/NativeWindow.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/NativeWindowWin.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/NativeWindowWin.h"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/ShellOpen.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/TrayIcon.cpp"
+    )
+else()
+    list(APPEND NIBBLER_SOURCES
+        "${NIBBLER_SOURCE_ROOT}/src/platform/FolderDialogLinux.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/GlRenderer.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/GlRenderer.h"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/NativeAppIconLinux.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/NativeAppIconLinux.h"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/NativeWindowLinux.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/ShellOpenLinux.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/platform/TrayIconLinux.cpp"
+    )
+endif()
+
+# The core's, the network's and the server layer's files of one platform
+# alone: WinHTTP, CNG and named pipes on Windows; libcurl, an own SHA-256,
+# an abstract Unix socket, /proc and systemd's user service on Linux.
+if(WIN32)
+    list(APPEND NIBBLER_SOURCES
+        "${NIBBLER_SOURCE_ROOT}/src/core/utils/Sha256.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/core/utils/SingleInstanceGuard.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/net/HttpClient.cpp"
+    )
+else()
+    list(APPEND NIBBLER_SOURCES
+        "${NIBBLER_SOURCE_ROOT}/src/core/utils/Sha256Linux.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/core/utils/SingleInstanceGuardLinux.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/net/HttpClientLinux.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/server/ProcessTableLinux.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/server/ProcessTableLinux.h"
+        "${NIBBLER_SOURCE_ROOT}/src/server/UserServiceLinux.cpp"
+        "${NIBBLER_SOURCE_ROOT}/src/server/UserServiceLinux.h"
+    )
+endif()

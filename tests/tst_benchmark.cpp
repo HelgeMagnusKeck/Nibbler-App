@@ -18,6 +18,7 @@
 #include "ui/Application.h"
 #include "ui/Painter.h"
 #include "widgets/CheckBox.h"
+#include "widgets/Label.h"
 
 #include <chrono>
 #include <cmath>
@@ -366,6 +367,34 @@ NIBBLER_TEST_CASE(noServerOnThePortIsNoServer)
 // A group's header has a check box with the group's name: clearing it
 // clears every test of the group and checking it checks them all; it is
 // checked while all its tests are, and the other groups keep theirs.
+NIBBLER_TEST_CASE(theIntroSaysHowToMeasureAnotherServer)
+{
+    TempDir dir("nibbler-benchmark-hint");
+    SettingsManager manager(dir.path() + "/settings.db");
+    manager.server()->setInstallFolder(dir.path() + "/Nibbler");
+    ServerController controller(manager.server());
+    BenchmarkPage page(&controller);
+
+    const std::string hint = benchmarkOtherServerHint(controller.servingPort());
+    NIBBLER_VERIFY(hint.find("127.0.0.1, port " + std::to_string(controller.servingPort())) != std::string::npos);
+    NIBBLER_VERIFY(hint.find("OpenAI-compatible") != std::string::npos);
+    NIBBLER_VERIFY(hint.find("Unload the model") != std::string::npos);
+    NIBBLER_VERIFY(hint.find("no restart needed") != std::string::npos);
+
+    // On the page, under the intro.
+    bool shown = false;
+    std::vector<Widget*> todo{ &page };
+    while (!todo.empty()) {
+        Widget* w = todo.back();
+        todo.pop_back();
+        if (auto* label = dynamic_cast<Label*>(w); label && label->text() == hint)
+            shown = true;
+        for (Widget* child : w->children())
+            todo.push_back(child);
+    }
+    NIBBLER_VERIFY(shown);
+}
+
 NIBBLER_TEST_CASE(aGroupsHeaderBoxPicksAllItsTests)
 {
     TempDir dir("nibbler-benchmark-page");

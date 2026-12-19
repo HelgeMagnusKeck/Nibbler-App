@@ -13,7 +13,9 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 using namespace nibbler;
 using nibbler::test::TempDir;
@@ -34,6 +36,10 @@ using nibbler::test::TempDir;
 //
 // The names are written as escapes: the compiler reads a source file in the
 // ANSI code page of the machine it runs on.
+//
+// On Linux a name is its UTF-8 bytes all the way down, and there is no code
+// page: the same names, the database and the log are checked there, the
+// code page's cases are Windows' alone.
 
 namespace {
 
@@ -65,6 +71,7 @@ std::string g_base;
 
 // `utf8` as the file system's name for it, converted here rather than by
 // the code under test.
+#ifdef _WIN32
 std::filesystem::path nativePath(const std::string& utf8)
 {
     const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
@@ -75,6 +82,12 @@ std::filesystem::path nativePath(const std::string& utf8)
                             static_cast<int>(utf8.size()), wide.data(), length);
     return std::filesystem::path(wide);
 }
+#else
+std::filesystem::path nativePath(const std::string& utf8)
+{
+    return std::filesystem::path(utf8);
+}
+#endif
 
 // The names in `folder`, as the file system has them, in UTF-8.
 std::vector<std::string> namesOnDisk(const std::string& folder)
@@ -82,6 +95,9 @@ std::vector<std::string> namesOnDisk(const std::string& folder)
     std::vector<std::string> found;
     std::error_code error;
     for (const auto& entry : std::filesystem::directory_iterator(nativePath(folder), error)) {
+#ifndef _WIN32
+        found.push_back(entry.path().filename().native());
+#else
         const std::wstring wide = entry.path().filename().native();
         const int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(),
                                                static_cast<int>(wide.size()), nullptr, 0,
@@ -91,6 +107,7 @@ std::vector<std::string> namesOnDisk(const std::string& folder)
             WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
                                 name.data(), length, nullptr, nullptr);
         found.push_back(name);
+#endif
     }
     return found;
 }
@@ -104,6 +121,7 @@ long long fileSize(const std::string& utf8)
     return error ? -1 : static_cast<long long>(size);
 }
 
+#ifdef _WIN32
 // The system's ANSI code page, which GetACP() answers only without the
 // manifest.
 UINT systemCodePage()
@@ -131,6 +149,7 @@ std::string inCodePage(const std::string& utf8, UINT codePage)
                         static_cast<int>(wide.size()), bytes.data(), length, nullptr, &usedDefault);
     return usedDefault ? std::string() : bytes;
 }
+#endif
 
 void checkFolderAndFile(const Name& name)
 {
@@ -293,10 +312,16 @@ NIBBLER_TEST_CASE(textInTheCodePageReadsAsUtf8)
     NIBBLER_VERIFY(isValidUtf8(Paths::asUtf8("\xED\xA0\x80")));   // a surrogate, encoded
 
     // "München" in Windows-1252, as a narrow string has it on a Western
-    // Windows that ignores the manifest.
+    // Windows that ignores the manifest. On Linux no code page reads it:
+    // still UTF-8 out, with U+FFFD for the byte.
     const std::string legacy = "M\xFCnchen";
     const std::string utf8 = "M\xC3\xBCnchen";
+#ifdef _WIN32
     const bool western = systemCodePage() == 1252;
+#else
+    const bool western = false;
+    NIBBLER_COMPARE(Paths::asUtf8(legacy), std::string("M\xEF\xBF\xBDnchen"));
+#endif
     if (western)
         NIBBLER_COMPARE(Paths::asUtf8(legacy), utf8);
     else
@@ -318,6 +343,7 @@ NIBBLER_TEST_CASE(textInTheCodePageReadsAsUtf8)
     NIBBLER_VERIFY(!document.dump().empty());
 }
 
+#ifdef _WIN32
 NIBBLER_TEST_CASE(aNameInTheCodePageFindsItsFolder)
 {
     // A path in the system's code page -- argv or the environment on a
@@ -337,6 +363,7 @@ NIBBLER_TEST_CASE(aNameInTheCodePageFindsItsFolder)
     if (tried == 0)
         NIBBLER_SKIP("the system's code page spells none of the names differently");
 }
+#endif
 
 NIBBLER_TEST_CASE(nothingThrowsForTextThatIsNoName)
 {
@@ -359,7 +386,9 @@ NIBBLER_TEST_CASE(nothingThrowsForTextThatIsNoName)
         (void)Paths::openFile(path + ".missing", "rb");
         NIBBLER_VERIFY(isValidUtf8(Paths::asUtf8(path)));
     }
+#ifdef _WIN32
     // A file name with an unpaired surrogate, which NTFS allows and UTF-8
     // cannot spell: no name rather than a wrong one.
     NIBBLER_COMPARE(Paths::fromFsPath(std::filesystem::path(L"a\xD800" L"b")), std::string());
+#endif
 }

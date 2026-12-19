@@ -30,7 +30,19 @@ std::string home();
 // folder itself instead. The tests set it to a folder of their run's own
 // (tests/NibblerTest.h), so the settings database and the log they write
 // are not the user's.
+//
+// On Linux the folder is ${XDG_CONFIG_HOME:-~/.config}/nibbler: the
+// settings are the user's configuration, and the server's own folder,
+// ${XDG_DATA_HOME:-~/.local/share}/nibbler, is another (ServerLayout).
 std::string appData();
+
+#ifndef _WIN32
+// The XDG base folders: $XDG_CONFIG_HOME and $XDG_DATA_HOME where the
+// environment sets them to absolute paths, else ~/.config and
+// ~/.local/share.
+std::string configHome();
+std::string dataHome();
+#endif
 
 // The folder the running program is in: where the installer put
 // Nibbler.exe, or the build's folder.
@@ -45,7 +57,8 @@ bool makePath(const std::string& path);
 std::string fileName(const std::string& path);
 std::string parentDir(const std::string& path);
 
-// Path separators as Windows writes them: backslashes.
+// Path separators as Windows writes them: backslashes. On Linux the path
+// as it is.
 std::string toNative(const std::string& path);
 
 // A path as std::filesystem takes it, and back with forward slashes: the

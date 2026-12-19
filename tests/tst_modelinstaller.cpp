@@ -17,9 +17,16 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 using namespace nibbler;
 using nibbler::test::LoopbackHttpServer;
@@ -52,6 +59,7 @@ bool writeFile(const std::string& path, const std::string& data)
 // Moves the file's last write time a second on, as a later change leaves
 // it: a file written twice within one tick of the clock keeps its time,
 // and the cache, which goes by size and time, could not tell.
+#ifdef _WIN32
 bool moveWriteTimeOn(const std::string& path)
 {
     HANDLE h = CreateFileW(toWide(path).c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
@@ -73,6 +81,17 @@ bool moveWriteTimeOn(const std::string& path)
     CloseHandle(h);
     return ok;
 }
+#else
+bool moveWriteTimeOn(const std::string& path)
+{
+    struct stat info {};
+    if (stat(path.c_str(), &info) != 0)
+        return false;
+    // The access time as it is, the write time a second on.
+    const timespec times[2] = { info.st_atim, { info.st_mtim.tv_sec + 1, info.st_mtim.tv_nsec } };
+    return utimensat(AT_FDCWD, path.c_str(), times, 0) == 0;
+}
+#endif
 
 std::string readFile(const std::string& path)
 {
@@ -82,7 +101,8 @@ std::string readFile(const std::string& path)
 }
 
 // The number of names the file has: 2 for a hard link and its source.
-DWORD linkCount(const std::string& path)
+#ifdef _WIN32
+int linkCount(const std::string& path)
 {
     HANDLE h = CreateFileW(toWide(path).c_str(), 0,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -92,8 +112,25 @@ DWORD linkCount(const std::string& path)
     BY_HANDLE_FILE_INFORMATION info = {};
     GetFileInformationByHandle(h, &info);
     CloseHandle(h);
-    return info.nNumberOfLinks;
+    return static_cast<int>(info.nNumberOfLinks);
 }
+
+bool removeFile(const std::string& path)
+{
+    return DeleteFileW(toWide(path).c_str()) != 0;
+}
+#else
+int linkCount(const std::string& path)
+{
+    struct stat info {};
+    return stat(path.c_str(), &info) == 0 ? static_cast<int>(info.st_nlink) : 0;
+}
+
+bool removeFile(const std::string& path)
+{
+    return unlink(path.c_str()) == 0;
+}
+#endif
 
 // A stand-in for Hugging Face: each file at /<repo>/resolve/<commit>/<path>,
 // with what a test wants of the way it is served.
@@ -391,7 +428,7 @@ NIBBLER_TEST_CASE(keepsTrustedFilesWithoutReadingThem)
 
     // The cache lost: every file hashed once, kept, and the cache written
     // again.
-    NIBBLER_VERIFY(DeleteFileW(toWide(s.layout.verifiedCacheFile()).c_str()));
+    NIBBLER_VERIFY(removeFile(s.layout.verifiedCacheFile()));
     Recorder lost;
     const ModelInstallResult recovered = runJob(s.options(), &lost);
     NIBBLER_VERIFY(recovered.ok);
@@ -577,7 +614,7 @@ NIBBLER_TEST_CASE(hardLinksFromASourceFolder)
     for (size_t i = 0; i < 3; ++i) {
         NIBBLER_VERIFY(s.isInPlace(i));
         NIBBLER_VERIFY(s.isCached(i));
-        NIBBLER_COMPARE(linkCount(s.dest(i)), DWORD(2));
+        NIBBLER_COMPARE(linkCount(s.dest(i)), 2);
     }
     NIBBLER_VERIFY(recorder.saw(Phase::Linking, s.file(0).key()));
     checkProgress(recorder, true);
@@ -604,7 +641,7 @@ NIBBLER_TEST_CASE(copiesFromASourceFolder)
     for (size_t i = 0; i < 3; ++i) {
         NIBBLER_VERIFY(s.isInPlace(i));
         NIBBLER_VERIFY(s.isCached(i));
-        NIBBLER_COMPARE(linkCount(s.dest(i)), DWORD(1));
+        NIBBLER_COMPARE(linkCount(s.dest(i)), 1);
         NIBBLER_VERIFY(!Paths::isFile(s.dest(i) + ".part"));
     }
     NIBBLER_VERIFY(recorder.saw(Phase::Copying, s.file(0).key()));
@@ -630,7 +667,7 @@ NIBBLER_TEST_CASE(skipsAWrongCandidate)
     NIBBLER_COMPARE(result.linked, 0);
     NIBBLER_COMPARE(result.downloaded, 3);
     NIBBLER_VERIFY(s.isInPlace(0));
-    NIBBLER_COMPARE(linkCount(s.dest(0)), DWORD(1));
+    NIBBLER_COMPARE(linkCount(s.dest(0)), 1);
     NIBBLER_VERIFY(readFile(candidate) == wrong);
     checkProgress(recorder, true);
     // The candidate's hashing, then the download.
@@ -953,7 +990,7 @@ NIBBLER_TEST_CASE(reportsThroughSignalsFromAWorker)
     const auto deadline = Clock::now() + std::chrono::seconds(30);
     while (finishedCount == 0 && Clock::now() < deadline) {
         MainThread::drain();
-        Sleep(10);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     MainThread::drain();
     NIBBLER_COMPARE(finishedCount, 1);
@@ -970,7 +1007,7 @@ NIBBLER_TEST_CASE(reportsThroughSignalsFromAWorker)
     const auto again = Clock::now() + std::chrono::seconds(30);
     while (finishedCount == 1 && Clock::now() < again) {
         MainThread::drain();
-        Sleep(10);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     NIBBLER_COMPARE(finishedCount, 2);
     NIBBLER_COMPARE(got.kept, 3);
@@ -989,7 +1026,7 @@ NIBBLER_TEST_CASE(destroyingTheInstallerCancelsTheJob)
         ModelInstaller installer(s.options());
         installer.finished.connect(&installer, [&](const ModelInstallResult&) { ++finishedCount; });
         installer.start();
-        Sleep(200);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
     MainThread::drain();
     NIBBLER_COMPARE(finishedCount, 0);
@@ -1178,11 +1215,19 @@ bool isCachedAt(const Setup& s, size_t i, const std::string& path)
     return cache.isVerified(s.file(i).key(), path, s.file(i).sha256);
 }
 
+#ifdef _WIN32
 bool isDirectoryAt(const std::string& path)
 {
     const DWORD attributes = GetFileAttributesW(toWide(path).c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
+#else
+bool isDirectoryAt(const std::string& path)
+{
+    struct stat info {};
+    return stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
+}
+#endif
 
 } // namespace
 
@@ -1229,7 +1274,7 @@ NIBBLER_TEST_CASE(aModelFolderIsUsedWhereItIs)
     NIBBLER_VERIFY(!Paths::isFile(s.dest(1)));
     NIBBLER_VERIFY(s.isInPlace(2));
     // One name each: used, not linked.
-    NIBBLER_COMPARE(linkCount(mine + "/" + s.file(0).name), DWORD(1));
+    NIBBLER_COMPARE(linkCount(mine + "/" + s.file(0).name), 1);
     NIBBLER_COMPARE(readFile(mine + "/" + s.file(0).name), s.bodies[0]);
     NIBBLER_COMPARE(readFile(mine + "/README.md"), std::string("the user's"));
     NIBBLER_COMPARE(readFile(mine + "/sub/notes.safetensors"), std::string("below, not beside"));
@@ -1353,7 +1398,7 @@ NIBBLER_TEST_CASE(aModelFolderWithOtherWeightsIsRefused)
 
     // Without the stranger the same folder is taken, and the user's .part
     // stays where it is.
-    NIBBLER_VERIFY(DeleteFileW(toWide(mine + "/Model-00001-of-00002.SafeTensors").c_str()));
+    NIBBLER_VERIFY(removeFile(mine + "/Model-00001-of-00002.SafeTensors"));
     const ModelInstallResult taken = runJob(options);
     NIBBLER_VERIFY(taken.ok);
     NIBBLER_COMPARE(taken.kept, 2);
@@ -1419,7 +1464,7 @@ NIBBLER_TEST_CASE(theCopyInTheModelsFolderGoesOnceTheFolderIsRight)
     NIBBLER_COMPARE(moved.downloaded, 0);
     NIBBLER_COMPARE(s.host.requestCount(), before);
     NIBBLER_COMPARE(readFile(mine + "/model-00001-of-00001.safetensors"), shardBody);
-    NIBBLER_COMPARE(linkCount(mine + "/model-00001-of-00001.safetensors"), DWORD(1));
+    NIBBLER_COMPARE(linkCount(mine + "/model-00001-of-00001.safetensors"), 1);
     NIBBLER_VERIFY(!Paths::isFile(m + "config.json"));
     NIBBLER_VERIFY(!Paths::isFile(m + "model-00001-of-00001.safetensors"));
     NIBBLER_VERIFY(!Paths::isFile(m + "model-00002-of-00002.safetensors.part"));
@@ -1434,7 +1479,7 @@ NIBBLER_TEST_CASE(theCopyInTheModelsFolderGoesOnceTheFolderIsRight)
     NIBBLER_VERIFY(ModelInstaller::inspect(s.layout, options.manifest, options.modelFolder).complete());
 
     // With nothing else in it, the folder goes too.
-    NIBBLER_VERIFY(DeleteFileW(toWide(m + "notes.txt").c_str()));
+    NIBBLER_VERIFY(removeFile(m + "notes.txt"));
     NIBBLER_VERIFY(writeFile(m + "config.json", "a copy again"));
     NIBBLER_VERIFY(runJob(options).ok);
     NIBBLER_VERIFY(!isDirectoryAt(s.layout.modelsDir() + "/m"));
@@ -1504,8 +1549,8 @@ NIBBLER_TEST_CASE(scanSourceFindsTheModelFolder)
     NIBBLER_COMPARE(scan.modelFound, 2);
 
     // Some of the files: the folder with them, and how many.
-    NIBBLER_VERIFY(DeleteFileW(toWide(whole + "/" + s.file(1).name).c_str()));
-    NIBBLER_VERIFY(DeleteFileW(toWide(picked + "/a/" + s.file(1).name).c_str()));
+    NIBBLER_VERIFY(removeFile(whole + "/" + s.file(1).name));
+    NIBBLER_VERIFY(removeFile(picked + "/a/" + s.file(1).name));
     scan = ModelInstaller::scanSource(picked, s.manifest, s.layout, {}, "m");
     NIBBLER_COMPARE(scan.modelFolder, whole);
     NIBBLER_COMPARE(scan.modelFound, 1);

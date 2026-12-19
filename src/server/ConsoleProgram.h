@@ -19,6 +19,12 @@ namespace nibbler {
 // starting programs at once would otherwise hand each other's pipes on,
 // and a pipe whose writing end lives on in another program never ends.
 //
+// On Linux -- tar, nvidia-smi, the server's --help and --plan -- the
+// same through posix_spawn: never a shell, its arguments handed over as
+// they are, its input /dev/null, and only its output pipe and /dev/null
+// among the descriptors it gets. It runs in a process group of its own,
+// and ending it (a cancel, a timeout) ends that group: tar's gzip too.
+//
 // Blocking: for worker threads.
 namespace ConsoleProgram {
 
@@ -63,8 +69,17 @@ Result run(const std::string& program, const std::vector<std::string>& arguments
 std::string quoteArgument(const std::string& argument);
 
 // The full path of `name` in Windows' System32 folder, forward slashes:
-// where tar.exe is, and where the NVIDIA driver puts nvidia-smi.exe.
+// where tar.exe is, and where the NVIDIA driver puts nvidia-smi.exe. On
+// Linux the first of /usr/bin, /bin, /usr/sbin and /sbin that has it as a
+// program (else /usr/bin/<name>): the system's folders, not PATH.
 std::string systemProgram(const std::string& name);
+
+#ifndef _WIN32
+// The first absolute folder of PATH that has `name` as a program, as a
+// shell's `command -v` finds it (relative entries skipped); empty for
+// none. For programs the server's own scripts find that way: systemctl.
+std::string onPath(const std::string& name);
+#endif
 
 } // namespace ConsoleProgram
 } // namespace nibbler

@@ -72,6 +72,15 @@ struct PackageResult {
 //
 // The temporary folder is removed at the end, whatever happened.
 //
+// On Linux the same steps follow install.sh's "Program" step: the release's
+// Nibbler-<version>-linux-arm64.tar.gz, unpacked by the system's tar; the
+// program is bin/nibbler and the scripts are start-nibbler.sh,
+// stop-nibbler.sh and uninstall.sh. Every file is written beside its
+// target as <name>.new and renamed over it, the programs in bin/ and the
+// scripts with mode 755, the rest 644. install.sh's systemd unit is left
+// out, as the sign-in entry is on Windows. A running server is found by
+// /proc (its program file's path or the file itself).
+//
 // Cancel is honoured until the copying begins. The copying takes a few
 // seconds (most of it one large library), and stopping part-way would
 // leave a program of two versions.

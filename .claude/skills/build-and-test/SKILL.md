@@ -1,6 +1,6 @@
 ---
 name: build-and-test
-description: Build Nibbler on this Windows on ARM machine, run its unit tests (all, one executable or one case) and the app, regenerate the icon, and make the release build and the installer. Use whenever Nibbler has to be compiled, tested, run or packaged; cmake is not on PATH here, so everything goes through tools\build.cmd.
+description: Build Nibbler on this Windows on ARM machine (and for Linux in WSL), run its unit tests (all, one executable or one case) and the app, regenerate the icon, and make the release build and the installer. Use whenever Nibbler has to be compiled, tested, run or packaged; cmake is not on PATH here, so everything goes through tools\build.cmd.
 ---
 
 # Build and test Nibbler
@@ -323,3 +323,39 @@ starting with `--updated`. That needs a release on GitHub newer than the
 installed version, which is the owner's to publish; then install the
 older version, click Update on Home, and check `%TEMP%\nibbler-update\setup.log`
 and that the server (Task Manager, `nibbler.exe`) kept running.
+
+## Linux (in WSL here)
+
+The Linux build runs in WSL 2 (`Ubuntu-24.04`, arm64), from this work
+tree, and builds out of it, under `~/nibbler-app-build/<the work tree's
+folder name>/<debug|release>`. From Git Bash, `MSYS_NO_PATHCONV=1` keeps
+the `/mnt/c/...` path whole:
+
+```sh
+MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -- bash /mnt/c/<work tree>/tools/build.sh debug --test
+```
+
+`tools/build.sh [debug|release] [--target T] [--test] [--clean]` works as
+`build.cmd` does and prints `BUILD OK` or `BUILD FAILED`. Inline shell in
+a `wsl.exe -- bash -c '...'` loses its `$variables` to Git Bash: put
+anything longer than one command into a script file and run that.
+
+Run the app under WSLg with a scratch profile, never the real one:
+
+```sh
+export HOME=/tmp/nibbler-scratch XDG_CONFIG_HOME=/tmp/nibbler-scratch/.config \
+       XDG_DATA_HOME=/tmp/nibbler-scratch/.local/share DISPLAY=:0
+unset WAYLAND_DISPLAY
+~/nibbler-app-build/<work tree folder>/debug/Nibbler
+```
+
+WSLg has no tray host, no notification server and no folder portal: the
+log says "no panel takes a tray icon", the window is the application and
+closing it quits. A screenshot: `xwd -name Nibbler -silent > shot.xwd`
+(x11-apps). WSLg's window manager puts every window at +32+32, whatever
+the application asks.
+
+The Linux package: `publish/Linux/package.sh` builds the release and
+writes `Nibbler-<version>-linux-arm64.tar.gz` beside the build (in
+`.../package/`); its `install.sh` and `uninstall.sh` can be tried in WSL
+with `HOME` set to a scratch folder.

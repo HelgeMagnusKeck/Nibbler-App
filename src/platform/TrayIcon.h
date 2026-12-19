@@ -36,9 +36,20 @@ namespace nibbler {
 // (MainThread::post): it runs where the application's other work does,
 // with the next frame, and never inside the window procedure, the menu's
 // modal loop or a call to the shell.
+//
+// On Linux the icon is a StatusNotifierItem on the session bus, which the
+// desktop's panel shows (GNOME through its AppIndicator extension, on by
+// default on Ubuntu and DGX OS), with its menu as a com.canonical.dbusmenu.
+// A click on it shows the flyout at the point the panel reports, the
+// middle click and the menu's Open open the window, the menu's Quit ends
+// the application. The bus is served on a thread of its own, and what it
+// hears is posted to the main thread as on Windows. Where no panel takes
+// items -- no StatusNotifierWatcher on the bus -- the icon is not
+// available and the application runs as its window.
 class TrayIcon
 {
 public:
+#ifdef _WIN32
     // What an event the shell reports for the icon asks for, as
     // NOTIFYICON_VERSION_4 reports them: a single click shows or hides the
     // flyout over the icon; a double click, Enter or Space on the icon from
@@ -58,6 +69,7 @@ public:
     // black on a light one. The icon is the application's mark in it.
     static bool taskbarIsLight();
     static unsigned glyphColorFor(bool lightTaskbar);
+#endif
 
     // Adds the icon, the executable's own (packaging/windows/Nibbler.ico)
     // in the taskbar's glyph colour, with `appName` as its tooltip and in
@@ -88,10 +100,12 @@ public:
     // flyout.
     bool iconRect(int rect[4]) const;
 
+#ifdef _WIN32
     // The window the shell reports to (an HWND), and the icon handed to
     // the shell (an HICON). For the tests.
     void* nativeHandle() const { return m_window; }
     void* iconHandle() const { return m_icon; }
+#endif
 
     // A single click on the icon. The application is allowed to take the
     // foreground with it.
@@ -107,6 +121,7 @@ public:
     Signal<bool> availabilityChanged;
 
 private:
+#ifdef _WIN32
     // Adds the icon, or adds it again after the taskbar was made anew;
     // `announce` emits availabilityChanged should that change whether it
     // is there.
@@ -137,6 +152,27 @@ private:
     bool m_attention = false;
     bool m_iconAttention = false;
     bool m_added = false;
+#else
+    // Runs `work` from the main thread's queue, unless this icon is gone by
+    // then; and a signal so. From the bus's thread.
+    void post(std::function<void(TrayIcon&)> work);
+    void postSignal(Signal<> TrayIcon::*signal);
+
+    // The bus side, in TrayIconLinux.cpp: the connection, its thread and
+    // what the panel reads of the icon.
+    struct Bus;
+    friend struct Bus;
+
+    std::string m_name;
+    std::unique_ptr<Bus> m_bus;
+    bool m_attention = false;
+    // Set on the main thread from what the bus's thread posts.
+    bool m_added = false;
+    // Where the panel last said the icon was clicked, in its pixels.
+    bool m_hasClick = false;
+    int m_clickX = 0;
+    int m_clickY = 0;
+#endif
     // Dropped with the icon, so work it posted that runs afterwards does
     // nothing.
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);

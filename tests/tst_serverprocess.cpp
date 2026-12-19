@@ -11,7 +11,18 @@
 #include "net/HttpClient.h"
 #include "server/ServerProcess.h"
 
+#ifdef _WIN32
 #include <tlhelp32.h>
+#else
+#include "server/ConsoleProgram.h"
+#include "server/ProcessTableLinux.h"
+
+#include <csignal>
+#include <cstdlib>
+#include <iostream>
+
+#include <sys/stat.h>
+#endif
 
 #include <chrono>
 #include <cwctype>
@@ -22,8 +33,9 @@
 #include <vector>
 
 // The real server is never started here: it takes the GPU. These cases
-// start tests/fake_nibbler in its place, copied to bin\nibbler.exe of an
-// installation of their own, as the server is told by its image's name.
+// start tests/fake_nibbler in its place, copied to bin\nibbler.exe (on
+// Linux bin/nibbler) of an installation of their own, as the server is told
+// by its image's name.
 
 using namespace nibbler;
 using nibbler::test::LoopbackHttpServer;
@@ -41,8 +53,24 @@ const char* const kSwitches[] = { "FAKE_NIBBLER_READ", "FAKE_NIBBLER_UNBUFFERED"
 // the server it starts inherits; empty removes it.
 void setSwitch(const char* name, const std::string& value)
 {
+#ifdef _WIN32
     SetEnvironmentVariableW(toWide(name).c_str(), value.empty() ? nullptr : toWide(value).c_str());
+#else
+    if (value.empty())
+        ::unsetenv(name);
+    else
+        ::setenv(name, value.c_str(), 1);
+#endif
 }
+
+// The server's program as messages name it.
+#ifdef _WIN32
+const char* const kServerProgram = "nibbler.exe";
+const char* const kThisProgram = "tst_serverprocess.exe";
+#else
+const char* const kServerProgram = "nibbler";
+const char* const kThisProgram = "tst_serverprocess";
+#endif
 
 // Runs the main thread's queue until `done` holds, or `ms` have passed.
 bool waitFor(const std::function<bool()>& done, int ms)
@@ -60,6 +88,7 @@ bool waitFor(const std::function<bool()>& done, int ms)
 
 // A port of the system's choosing that nothing listens on, so that runs
 // at once do not collide.
+#ifdef _WIN32
 int freePort()
 {
     WSADATA data;
@@ -145,6 +174,59 @@ void endFakesUnder(const std::string& folder)
     }
     CloseHandle(snapshot);
 }
+#else
+int freePort()
+{
+    const int s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int port = 0;
+    if (s >= 0 && ::bind(s, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0) {
+        socklen_t length = sizeof(address);
+        ::getsockname(s, reinterpret_cast<sockaddr*>(&address), &length);
+        port = ntohs(address.sin_port);
+    }
+    if (s >= 0)
+        ::close(s);
+    return port;
+}
+
+// Running, and not a zombie waiting for its parent.
+bool isAlive(int pid)
+{
+    if (pid <= 0 || ::kill(pid, 0) != 0)
+        return false;
+    std::string stat;
+    if (!Paths::readFile("/proc/" + std::to_string(pid) + "/stat", &stat))
+        return false;
+    const size_t close = stat.rfind(')');
+    return close == std::string::npos || close + 2 >= stat.size() || stat[close + 2] != 'Z';
+}
+
+bool waitGone(int pid, int ms)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (isAlive(pid)) {
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return true;
+}
+
+// Ends every fake that runs from under `folder`, and nothing else.
+void endFakesUnder(const std::string& folder)
+{
+    const std::string prefix = folder + "/";
+    for (const int pid : ProcessTable::named("nibbler")) {
+        if (ProcessTable::executable(pid).rfind(prefix, 0) != 0)
+            continue;
+        ::kill(pid, SIGKILL);
+        waitGone(pid, 5000);
+    }
+}
+#endif
 
 bool writeFile(const std::string& path, int64_t size)
 {
@@ -207,6 +289,7 @@ private:
 };
 
 // Starts the fake as the Start Menu would: not through ServerProcess.
+#ifdef _WIN32
 int launchElsewhere(const ServerLayout& layout, int port)
 {
     std::wstring line = L"\"" + toWide(Paths::toNative(layout.exe())) + L"\" --port " + std::to_wstring(port)
@@ -221,6 +304,18 @@ int launchElsewhere(const ServerLayout& layout, int port)
     CloseHandle(info.hProcess);
     return static_cast<int>(info.dwProcessId);
 }
+#else
+// A shell starts it in the background and ends, so it is not this
+// process's child -- as one started by start-nibbler.sh is not.
+int launchElsewhere(const ServerLayout& layout, int port)
+{
+    const ConsoleProgram::Result result = ConsoleProgram::run(
+        ConsoleProgram::systemProgram("sh"),
+        { "-c", "\"$0\" --port \"$1\" --models \"$2\" </dev/null >/dev/null 2>&1 & echo $!", layout.exe(),
+          std::to_string(port), layout.modelsDir() });
+    return result.ok() ? std::atoi(result.output.c_str()) : 0;
+}
+#endif
 
 bool answersHealth(int port, int ms)
 {
@@ -260,6 +355,7 @@ bool contains(const std::string& text, const std::string& part)
 
 NIBBLER_INIT_TEST_CASE()
 {
+#ifdef _WIN32
     // Every process this run starts goes into a job that ends them with
     // the run, however it ends: no fake survives the tests, not even
     // after a crash. Nesting under a job of the caller's own may be
@@ -271,6 +367,9 @@ NIBBLER_INIT_TEST_CASE()
         SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
         AssignProcessToJobObject(job, GetCurrentProcess());
     }
+#endif
+    // On Linux the server runs in a session of its own and outlives what
+    // started it, so the cases end their fakes themselves (Install).
     NIBBLER_VERIFY(Paths::isFile(FAKE_NIBBLER_EXE));
 }
 
@@ -487,7 +586,7 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
 {
     Install install;
     NIBBLER_VERIFY(install.ready);
-    SetEnvironmentVariableW(L"NIBBLER_PROMPT_K8", nullptr);
+    setSwitch("NIBBLER_PROMPT_K8", "");
 
     ServerProcess process;
     ServerSettings settings = settingsFor(freePort());
@@ -860,7 +959,11 @@ NIBBLER_TEST_CASE(startRefusesAPortAnotherProgramHolds)
     NIBBLER_COMPARE(process.status().state, ServerState::Failed);
     const std::string& error = process.status().error;
     NIBBLER_VERIFY(contains(error, "Port " + std::to_string(other.port())));
-    NIBBLER_VERIFY(contains(error, "tst_serverprocess.exe (PID " + std::to_string(GetCurrentProcessId()) + ")"));
+#ifdef _WIN32
+    NIBBLER_VERIFY(contains(error, std::string(kThisProgram) + " (PID " + std::to_string(GetCurrentProcessId()) + ")"));
+#else
+    NIBBLER_VERIFY(contains(error, std::string(kThisProgram) + " (PID " + std::to_string(::getpid()) + ")"));
+#endif
     NIBBLER_VERIFY(!Paths::isFile(install.layout.logFile(other.port())));
 }
 
@@ -973,7 +1076,7 @@ NIBBLER_TEST_CASE(missingServerFails)
     process.start();
     NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 10000));
     NIBBLER_COMPARE(process.status().state, ServerState::Failed);
-    NIBBLER_VERIFY(contains(process.status().error, "there is no nibbler.exe in"));
+    NIBBLER_VERIFY(contains(process.status().error, std::string("there is no ") + kServerProgram + " in"));
 
     // Failed, a start may be tried again.
     process.start();
@@ -1127,3 +1230,344 @@ NIBBLER_TEST_CASE(startPassesTheModelFolder)
     process.stop();
     NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
 }
+
+#ifndef _WIN32
+// ---------------------------------------------------------------------
+// nibbler.service, the server's systemd user service, with a stand-in
+// for systemctl (and journalctl) first on PATH: its "service" is the fake
+// server, started in a session of its own as systemd would start it.
+// ---------------------------------------------------------------------
+
+namespace {
+
+// systemctl's stand-in. The state is the folder's: pid (the running main
+// process), enabled (UnitFileState), code and status (how the last one
+// ended, as systemd would have collected it), calls (every call), journal
+// (the server's output), start-fails (a refused start).
+const char* const kFakeSystemctl = R"sh(#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >> "$here/calls"
+[ "$1" = --user ] || exit 1
+pid=$(cat "$here/pid" 2>/dev/null || echo 0)
+case "$2" in
+  show)
+    if [ "$pid" != 0 ] && kill -0 "$pid" 2>/dev/null; then active=active; else active=inactive; pid=0; fi
+    echo "MainPID=$pid"
+    echo "ActiveState=$active"
+    echo "UnitFileState=$(cat "$here/enabled")"
+    echo "ExecMainPID=$(cat "$here/lastpid" 2>/dev/null || echo 0)"
+    echo "ExecMainCode=$(cat "$here/code" 2>/dev/null || echo 0)"
+    echo "ExecMainStatus=$(cat "$here/status" 2>/dev/null || echo 0)" ;;
+  start)
+    if [ -f "$here/start-fails" ]; then cat "$here/start-fails" >&2; exit 1; fi
+    setsid "$FAKE_SERVICE_EXE" --port "$FAKE_SERVICE_PORT" --models "$FAKE_SERVICE_MODELS" \
+        </dev/null >>"$here/journal" 2>&1 &
+    echo $! > "$here/pid"
+    echo $! > "$here/lastpid" ;;
+  stop)
+    [ "$pid" != 0 ] && kill -TERM "$pid" 2>/dev/null
+    rm -f "$here/pid" ;;
+  *) exit 1 ;;
+esac
+exit 0
+)sh";
+
+const char* const kFakeJournalctl = R"sh(#!/bin/sh
+cat "$(dirname "$0")/journal" 2>/dev/null
+exit 0
+)sh";
+
+// Sets an environment variable for one scope, and puts back what was there.
+class EnvironmentScope
+{
+public:
+    EnvironmentScope(const char* name, const std::string& value) : m_name(name)
+    {
+        if (const char* old = std::getenv(name)) {
+            m_had = true;
+            m_old = old;
+        }
+        ::setenv(name, value.c_str(), 1);
+    }
+    ~EnvironmentScope()
+    {
+        if (m_had)
+            ::setenv(m_name, m_old.c_str(), 1);
+        else
+            ::unsetenv(m_name);
+    }
+    EnvironmentScope(const EnvironmentScope&) = delete;
+    EnvironmentScope& operator=(const EnvironmentScope&) = delete;
+
+private:
+    const char* m_name;
+    bool m_had = false;
+    std::string m_old;
+};
+
+bool writeText(const std::string& path, const std::string& text)
+{
+    return Paths::writeFileAtomically(path, text);
+}
+
+std::string readText(const std::string& path)
+{
+    std::string text;
+    Paths::readFile(path, &text);
+    return text;
+}
+
+// The stand-ins in a folder of their own, first on PATH, and a unit file
+// for `layout` (or `execStart`) in a config folder of their own.
+class FakeSystemd
+{
+public:
+    FakeSystemd(const Install& install, int port, const std::string& enabled,
+                const std::string& execStart = std::string())
+        : m_dir("nibbler-systemd")
+        , m_path("PATH", m_dir.path() + ":" + (std::getenv("PATH") ? std::getenv("PATH") : "/usr/bin:/bin"))
+        , m_config("XDG_CONFIG_HOME", m_dir.path() + "/config")
+        , m_exe("FAKE_SERVICE_EXE", install.layout.exe())
+        , m_port("FAKE_SERVICE_PORT", std::to_string(port))
+        , m_models("FAKE_SERVICE_MODELS", install.layout.modelsDir())
+    {
+        const std::string start = execStart.empty() ? install.layout.root + "/start-nibbler.sh" : execStart;
+        ready = m_dir.isValid() && writeText(m_dir.path() + "/systemctl", kFakeSystemctl)
+                && writeText(m_dir.path() + "/journalctl", kFakeJournalctl)
+                && ::chmod((m_dir.path() + "/systemctl").c_str(), 0755) == 0
+                && ::chmod((m_dir.path() + "/journalctl").c_str(), 0755) == 0
+                && writeText(m_dir.path() + "/enabled", enabled + "\n")
+                && Paths::makePath(m_dir.path() + "/config/systemd/user")
+                && writeText(m_dir.path() + "/config/systemd/user/nibbler.service",
+                             "[Service]\nType=exec\nExecStart=\"" + start + "\"\nKillSignal=SIGTERM\n");
+    }
+
+    ~FakeSystemd()
+    {
+        const int pid = mainPid();
+        if (pid > 0) {
+            ::kill(pid, SIGKILL);
+            waitGone(pid, 5000);
+        }
+    }
+
+    FakeSystemd(const FakeSystemd&) = delete;
+    FakeSystemd& operator=(const FakeSystemd&) = delete;
+
+    // Starts the "service" as the session would, not through the object.
+    bool startService() const
+    {
+        return ConsoleProgram::run(m_dir.path() + "/systemctl", { "--user", "start", "nibbler.service" }).ok();
+    }
+
+    int mainPid() const { return std::atoi(readText(m_dir.path() + "/pid").c_str()); }
+    std::string calls() const { return readText(m_dir.path() + "/calls"); }
+    void set(const std::string& name, const std::string& text) const { writeText(m_dir.path() + "/" + name, text); }
+
+    bool ready = false;
+
+private:
+    TempDir m_dir;
+    EnvironmentScope m_path;
+    EnvironmentScope m_config;
+    EnvironmentScope m_exe;
+    EnvironmentScope m_port;
+    EnvironmentScope m_models;
+};
+
+int fakesUnder(const std::string& folder)
+{
+    int count = 0;
+    for (const int pid : ProcessTable::named("nibbler"))
+        if (ProcessTable::executable(pid).rfind(folder + "/", 0) == 0 && isAlive(pid))
+            ++count;
+    return count;
+}
+
+} // namespace
+
+// The installation's service, enabled (install.sh --autostart): the start
+// is systemd's, and so is the stop. The output is the journal's, so the
+// log file stays untouched.
+NIBBLER_TEST_CASE(anEnabledServiceStartsAndStopsThroughSystemd)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    const int port = freePort();
+    FakeSystemd systemd(install, port, "enabled");
+    NIBBLER_VERIFY(systemd.ready);
+
+    ServerProcess process;
+    process.setLayout(install.layout);
+    process.setSettings(settingsFor(port));
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().error, std::string());
+    NIBBLER_COMPARE(process.status().state, ServerState::Running);
+    const int pid = systemd.mainPid();
+    NIBBLER_VERIFY(pid > 0);
+    NIBBLER_COMPARE(process.status().pid, pid);
+    NIBBLER_VERIFY(process.status().startedHere);
+    NIBBLER_VERIFY(contains(systemd.calls(), "--user start nibbler.service\n"));
+    NIBBLER_VERIFY(!Paths::isFile(install.layout.logFile(port)));
+    NIBBLER_COMPARE(fakesUnder(install.layout.root), 1);
+
+    process.stop();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Stopping; }, 30000));
+    NIBBLER_COMPARE(process.status().state, ServerState::Stopped);
+    std::cout << systemd.calls();
+    NIBBLER_VERIFY(contains(systemd.calls(), "--user stop --no-block nibbler.service\n"));
+    NIBBLER_VERIFY(waitGone(pid, 5000));
+}
+
+// The service already starting (with the session): its server is taken
+// up while it loads, never started a second time, and stopped through
+// systemd.
+NIBBLER_TEST_CASE(aServiceThatIsStartingIsTakenUp)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    const int port = freePort();
+    FakeSystemd systemd(install, port, "enabled");
+    NIBBLER_VERIFY(systemd.ready);
+    setSwitch("FAKE_NIBBLER_DELAY_MS", "1500");
+    NIBBLER_VERIFY(systemd.startService());
+    const int pid = systemd.mainPid();
+    NIBBLER_VERIFY(pid > 0);
+
+    ServerProcess process;
+    Recorder recorder(process);
+    process.setLayout(install.layout);
+    process.setSettings(settingsFor(port));
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().state, ServerState::Running);
+    NIBBLER_COMPARE(process.status().pid, pid);
+    bool sawStarting = false;
+    for (const ServerStatus& s : recorder.seen)
+        sawStarting = sawStarting || (s.state == ServerState::Starting && s.pid == pid);
+    NIBBLER_VERIFY(sawStarting);
+    // One start, the session's.
+    const std::string calls = systemd.calls();
+    NIBBLER_VERIFY(calls.find("start nibbler.service") == calls.rfind("start nibbler.service"));
+    NIBBLER_COMPARE(fakesUnder(install.layout.root), 1);
+
+    process.stop();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
+    NIBBLER_VERIFY(contains(systemd.calls(), "stop --no-block nibbler.service"));
+    NIBBLER_VERIFY(waitGone(pid, 5000));
+}
+
+// The service's server running already, found on its port: adopted, and
+// its stop is systemd's; a refresh after it finds nothing.
+NIBBLER_TEST_CASE(aRunningServiceIsStoppedThroughSystemd)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    const int port = freePort();
+    FakeSystemd systemd(install, port, "disabled");
+    NIBBLER_VERIFY(systemd.ready);
+    NIBBLER_VERIFY(systemd.startService());
+    const int pid = systemd.mainPid();
+    NIBBLER_VERIFY(answersHealth(port, 10000));
+
+    ServerProcess process;
+    process.setLayout(install.layout);
+    process.setSettings(settingsFor(port));
+    process.refresh();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Running; }, 10000));
+    NIBBLER_COMPARE(process.status().pid, pid);
+    NIBBLER_VERIFY(!process.status().startedHere);
+    process.stop();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
+    NIBBLER_VERIFY(contains(systemd.calls(), "stop --no-block nibbler.service"));
+    NIBBLER_VERIFY(waitGone(pid, 5000));
+}
+
+// The service's server dying: how, as systemd has it, and the journal's
+// last lines.
+NIBBLER_TEST_CASE(theServicesServerDyingSaysHow)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    const int port = freePort();
+    FakeSystemd systemd(install, port, "enabled");
+    NIBBLER_VERIFY(systemd.ready);
+
+    ServerProcess process;
+    process.setLayout(install.layout);
+    process.setSettings(settingsFor(port));
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().state, ServerState::Running);
+    const int pid = systemd.mainPid();
+    systemd.set("code", "2\n");
+    systemd.set("status", "9\n");
+    ::kill(pid, SIGKILL);
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Failed; }, 10000));
+    const std::string error = process.status().error;
+    std::cout << "   " << error << '\n';
+    NIBBLER_VERIFY(contains(error, "stopped unexpectedly (signal 9"));
+    NIBBLER_VERIFY(contains(error, "The server's log ends with:"));
+    NIBBLER_VERIFY(contains(error, "nibbler"));
+}
+
+// A start that fails in the service: the server's own words, from the
+// journal; and a start systemd refuses says so.
+NIBBLER_TEST_CASE(aFailingServiceStartSaysWhatTheJournalSays)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    const int port = freePort();
+    FakeSystemd systemd(install, port, "enabled");
+    NIBBLER_VERIFY(systemd.ready);
+    setSwitch("FAKE_NIBBLER_FAIL", "Not enough memory for the model on this machine.");
+
+    ServerProcess process;
+    process.setLayout(install.layout);
+    process.setSettings(settingsFor(port));
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().state, ServerState::Failed);
+    std::cout << "   " << process.status().error << '\n';
+    NIBBLER_VERIFY(contains(process.status().error, "stopped while it was starting"));
+    NIBBLER_VERIFY(contains(process.status().error, "Not enough memory for the model on this machine."));
+    setSwitch("FAKE_NIBBLER_FAIL", "");
+
+    systemd.set("start-fails", "Job for nibbler.service failed because the control process exited.\n");
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Failed
+                                         && contains(process.status().error, "could not be started"); },
+                           10000));
+    NIBBLER_VERIFY(contains(process.status().error, "Job for nibbler.service failed"));
+    NIBBLER_VERIFY(contains(process.status().error, "journalctl --user -u nibbler.service"));
+    NIBBLER_COMPARE(fakesUnder(install.layout.root), 0);
+}
+
+// A service that is not enabled, or another installation's: the server is
+// started here, as without systemd.
+NIBBLER_TEST_CASE(aServiceNotEnabledOrNotThisInstallationsIsLeftAlone)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    for (const bool other : { false, true }) {
+        NIBBLER_DATA_ROW(other ? "another installation's" : "not enabled");
+        const int port = freePort();
+        FakeSystemd systemd(install, port, other ? "enabled" : "disabled",
+                            other ? std::string("/opt/elsewhere/start-nibbler.sh") : std::string());
+        NIBBLER_VERIFY(systemd.ready);
+        ServerProcess process;
+        process.setLayout(install.layout);
+        process.setSettings(settingsFor(port));
+        process.start();
+        NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+        NIBBLER_COMPARE(process.status().state, ServerState::Running);
+        NIBBLER_VERIFY(!contains(systemd.calls(), "start nibbler.service"));
+        NIBBLER_VERIFY(contains(install.logText(port), "fake: arguments: --port"));
+        NIBBLER_COMPARE(systemd.mainPid(), 0);
+        process.stop();
+        NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
+        NIBBLER_VERIFY(!contains(systemd.calls(), "stop --no-block"));
+    }
+}
+#endif

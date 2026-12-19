@@ -20,10 +20,19 @@
 #include <system_error>
 #include <utility>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+#endif
 
 namespace nibbler {
 
@@ -35,7 +44,11 @@ using Phase = ModelInstallProgress::Phase;
 
 // The piece a copy or a hash reads at a time: large, since the file system
 // reads ahead and each call costs the same whatever its size.
+#ifdef _WIN32
 constexpr DWORD kChunk = 8u << 20;
+#else
+constexpr size_t kChunk = 8u << 20;
+#endif
 // Progress is reported at most this often, phase and file changes aside.
 constexpr auto kReportEvery = std::chrono::milliseconds(100);
 // A download that fails this many times in a row without a byte of
@@ -44,6 +57,7 @@ constexpr auto kReportEvery = std::chrono::milliseconds(100);
 // still finishes.
 constexpr int kMaxFailedAttempts = 5;
 
+#ifdef _WIN32
 // ---------------------------------------------------------------------
 // Files, through Win32: the paths here are UTF-8 with forward slashes.
 // ---------------------------------------------------------------------
@@ -148,6 +162,195 @@ std::string volumeOf(const std::string& path)
     return toLower(volumeRoot(path));
 }
 
+// The file a copy is written to: CREATE_ALWAYS, sequential. The handle,
+// kNoOutput where it could not be made (`why` says why).
+using OutputFile = HANDLE;
+const OutputFile kNoOutput = INVALID_HANDLE_VALUE;
+
+OutputFile createOutput(const std::string& path, std::string* why)
+{
+    const HANDLE out = CreateFileW(wide(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (out == INVALID_HANDLE_VALUE)
+        *why = systemMessage(GetLastError());
+    return out;
+}
+
+void closeOutput(OutputFile file)
+{
+    CloseHandle(file);
+}
+
+// A hard link at `link` to the file `target`; false with the reason.
+bool hardLink(const std::string& link, const std::string& target, std::string* why)
+{
+    if (CreateHardLinkW(wide(link).c_str(), wide(target).c_str(), nullptr))
+        return true;
+    *why = systemMessage(GetLastError());
+    return false;
+}
+
+// The bytes this user may still write in the folder `probe`; false where
+// that cannot be read.
+bool freeBytes(const std::string& probe, uint64_t* bytes)
+{
+    ULARGE_INTEGER available {};
+    if (!GetDiskFreeSpaceExW(wide(probe + "/").c_str(), &available, nullptr, nullptr))
+        return false;
+    *bytes = available.QuadPart;
+    return true;
+}
+#else
+// ---------------------------------------------------------------------
+// Files, through POSIX: the paths here are UTF-8 as the system takes them.
+// ---------------------------------------------------------------------
+
+std::string systemMessage(int code)
+{
+    switch (code) {
+    case ENOSPC:
+    case EDQUOT: return "the disk is full";
+    case ETXTBSY:
+    case EBUSY: return "the file is in use by another program (is the server running?)";
+    case EACCES:
+    case EPERM:
+    case EROFS: return "access was denied";
+    case ENOENT:
+    case ENOTDIR: return "the file is not there";
+    case EXDEV: return "the files are on different drives";
+    default: return format("system error %d (%s)", code, std::strerror(code));
+    }
+}
+
+// The size of the file at `path` (a link's target's); -1 when there is
+// none (or a folder).
+int64_t fileSize(const std::string& path)
+{
+    struct stat info {};
+    if (::stat(path.c_str(), &info) != 0 || S_ISDIR(info.st_mode))
+        return -1;
+    return static_cast<int64_t>(info.st_size);
+}
+
+bool exists(const std::string& path)
+{
+    struct stat info {};
+    return ::lstat(path.c_str(), &info) == 0;
+}
+
+bool isDirectory(const std::string& path)
+{
+    struct stat info {};
+    return ::stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+// Deletes a file. True when it is gone (or was never there); `why` says
+// otherwise.
+bool removeFile(const std::string& path, std::string* why = nullptr)
+{
+    if (::unlink(path.c_str()) == 0 || errno == ENOENT)
+        return true;
+    if (why)
+        *why = systemMessage(errno);
+    return false;
+}
+
+// Renames `from` to `to`, replacing what is there.
+bool moveInto(const std::string& from, const std::string& to, std::string* why)
+{
+    if (::rename(from.c_str(), to.c_str()) == 0)
+        return true;
+    *why = systemMessage(errno);
+    return false;
+}
+
+// The nearest folder at or above `path` that exists, with its stat: a path
+// not made yet lies on the file system of that one.
+bool nearestExisting(const std::string& path, std::string* at, struct stat* info)
+{
+    *at = path;
+    while (!at->empty()) {
+        if (::stat(at->c_str(), info) == 0)
+            return true;
+        const std::string parent = Paths::parentDir(*at);
+        if (parent == *at)
+            break;
+        *at = parent;
+    }
+    return false;
+}
+
+// The file system `path` is on, as its mount point ("/", "/data"): the
+// highest folder above it that is still on the same device.
+std::string volumeRoot(const std::string& path)
+{
+    std::string at;
+    struct stat info {};
+    if (!nearestExisting(path, &at, &info))
+        return {};
+    if (!S_ISDIR(info.st_mode))
+        at = Paths::parentDir(at);
+    while (at != "/" && !at.empty()) {
+        const std::string parent = Paths::parentDir(at);
+        struct stat above {};
+        if (parent.empty() || parent == at || ::stat(parent.c_str(), &above) != 0 || above.st_dev != info.st_dev)
+            break;
+        at = parent;
+    }
+    return at;
+}
+
+// The same as a key to compare: the device the file system is on, which
+// is what a hard link needs to be shared.
+std::string volumeOf(const std::string& path)
+{
+    std::string at;
+    struct stat info {};
+    if (!nearestExisting(path, &at, &info))
+        return {};
+    return format("dev:%llu", static_cast<unsigned long long>(info.st_dev));
+}
+
+// The file a copy is written to, emptied. The descriptor, kNoOutput where
+// it could not be made (`why` says why).
+using OutputFile = int;
+constexpr OutputFile kNoOutput = -1;
+
+OutputFile createOutput(const std::string& path, std::string* why)
+{
+    const int out = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (out < 0)
+        *why = systemMessage(errno);
+    return out;
+}
+
+void closeOutput(OutputFile file)
+{
+    ::close(file);
+}
+
+// A hard link at `link` to the file `target` -- to what a link there
+// points to, as install.sh's `ln -L` makes it; false with the reason.
+bool hardLink(const std::string& link, const std::string& target, std::string* why)
+{
+    if (::linkat(AT_FDCWD, target.c_str(), AT_FDCWD, link.c_str(), AT_SYMLINK_FOLLOW) == 0)
+        return true;
+    *why = systemMessage(errno);
+    return false;
+}
+
+// The bytes this user may still write in the folder `probe`; false where
+// that cannot be read.
+bool freeBytes(const std::string& probe, uint64_t* bytes)
+{
+    struct statvfs info {};
+    if (::statvfs(probe.c_str(), &info) != 0)
+        return false;
+    *bytes = static_cast<uint64_t>(info.f_bavail) * static_cast<uint64_t>(info.f_frsize);
+    return true;
+}
+#endif
+
 // `path` as an absolute path with forward slashes and no trailing one.
 std::string absolutePath(const std::string& path)
 {
@@ -159,6 +362,7 @@ std::string absolutePath(const std::string& path)
     return out;
 }
 
+#ifdef _WIN32
 // Whether `path` is `folder` or inside it, case ignored as Windows does.
 bool isInside(const std::string& path, const std::string& folder)
 {
@@ -166,6 +370,13 @@ bool isInside(const std::string& path, const std::string& folder)
     const std::string f = toLower(folder);
     return p == f || startsWith(p, f.back() == '/' ? f : f + "/");
 }
+#else
+// Whether `path` is `folder` or inside it; Linux names keep their case.
+bool isInside(const std::string& path, const std::string& folder)
+{
+    return path == folder || startsWith(path, folder.back() == '/' ? folder : folder + "/");
+}
+#endif
 
 std::string gigabytes(int64_t bytes)
 {
@@ -180,6 +391,7 @@ bool sameName(const std::string& a, const std::string& b)
 // Whether two folders are one on disk, whatever their paths say: a
 // junction, a mapped drive or a subst reach the same folder under another
 // name. False where either cannot be opened.
+#ifdef _WIN32
 bool sameDirectory(const std::string& a, const std::string& b)
 {
     const auto identity = [](const std::string& path, BY_HANDLE_FILE_INFORMATION* info) {
@@ -199,6 +411,16 @@ bool sameDirectory(const std::string& a, const std::string& b)
         && first.nFileIndexHigh == second.nFileIndexHigh
         && first.nFileIndexLow == second.nFileIndexLow;
 }
+#else
+bool sameDirectory(const std::string& a, const std::string& b)
+{
+    // A link or a bind mount reaches the same folder under another name.
+    struct stat first {};
+    struct stat second {};
+    return ::stat(a.c_str(), &first) == 0 && ::stat(b.c_str(), &second) == 0
+        && first.st_dev == second.st_dev && first.st_ino == second.st_ino;
+}
+#endif
 
 bool isWeightsName(const std::string& lowerName)
 {
@@ -263,6 +485,7 @@ struct StreamResult {
 // into `hash`, writing each piece to `to` as well where one is given:
 // one read serves both the copy and its check. `onPiece` hears the size
 // of each piece once it is through.
+#ifdef _WIN32
 StreamResult stream(const std::string& from, HANDLE to, Sha256& hash, int64_t limit,
                     const std::function<bool()>& cancelled,
                     const std::function<void(int64_t)>& onPiece)
@@ -311,6 +534,63 @@ StreamResult stream(const std::string& from, HANDLE to, Sha256& hash, int64_t li
     r.ok = !r.cancelled && r.error.empty();
     return r;
 }
+#else
+StreamResult stream(const std::string& from, OutputFile to, Sha256& hash, int64_t limit,
+                    const std::function<bool()>& cancelled,
+                    const std::function<void(int64_t)>& onPiece)
+{
+    StreamResult r;
+    const int in = ::open(from.c_str(), O_RDONLY | O_CLOEXEC);
+    if (in < 0) {
+        r.error = "it could not be read: " + systemMessage(errno);
+        return r;
+    }
+    ::posix_fadvise(in, 0, 0, POSIX_FADV_SEQUENTIAL);
+    std::unique_ptr<char[]> buffer(new char[kChunk]);
+    while (limit < 0 || r.bytes < limit) {
+        if (cancelled && cancelled()) {
+            r.cancelled = true;
+            break;
+        }
+        const size_t want = limit < 0 ? kChunk : static_cast<size_t>(std::min<int64_t>(kChunk, limit - r.bytes));
+        const ssize_t got = ::read(in, buffer.get(), want);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got < 0) {
+            r.error = "it could not be read: " + systemMessage(errno);
+            break;
+        }
+        if (got == 0) {
+            if (limit >= 0)
+                r.error = "it ended early";
+            break;
+        }
+        if (to != kNoOutput) {
+            bool failed = false;
+            for (ssize_t written = 0; written < got;) {
+                const ssize_t n = ::write(to, buffer.get() + written, static_cast<size_t>(got - written));
+                if (n < 0 && errno == EINTR)
+                    continue;
+                if (n <= 0) {
+                    r.error = "the copy could not be written: " + systemMessage(n < 0 ? errno : ENOSPC);
+                    failed = true;
+                    break;
+                }
+                written += n;
+            }
+            if (failed)
+                break;
+        }
+        hash.update(buffer.get(), static_cast<size_t>(got));
+        r.bytes += got;
+        if (onPiece)
+            onPiece(got);
+    }
+    ::close(in);
+    r.ok = !r.cancelled && r.error.empty();
+    return r;
+}
+#endif
 
 // Waits `ms`, or until cancelled. True when cancelled.
 bool pause(int ms, const std::function<bool()>& cancelled)
@@ -319,7 +599,11 @@ bool pause(int ms, const std::function<bool()>& cancelled)
     while (Clock::now() < until) {
         if (cancelled && cancelled())
             return true;
+#ifdef _WIN32
         Sleep(20);
+#else
+        ::usleep(20 * 1000);
+#endif
     }
     return cancelled && cancelled();
 }
@@ -644,7 +928,7 @@ std::string hashFile(Job& job, const std::string& path, int64_t size, Phase phas
     job.tracker.phase(phase, size);
     Sha256 hash;
     int64_t done = 0;
-    *r = stream(path, INVALID_HANDLE_VALUE, hash, -1, job.cancelled, [&](int64_t piece) {
+    *r = stream(path, kNoOutput, hash, -1, job.cancelled, [&](int64_t piece) {
         done += piece;
         job.tracker.setFileDone(done);
         job.tracker.consume(piece);
@@ -661,10 +945,8 @@ Outcome fromCandidate(Job& job, const Plan& plan, const Candidate& candidate)
     job.tracker.ensure(file.size);
 
     if (job.options.link && candidate.sameVolume) {
-        const BOOL linked =
-            CreateHardLinkW(wide(plan.dest).c_str(), wide(candidate.path).c_str(), nullptr);
-        const DWORD linkError = linked ? ERROR_SUCCESS : GetLastError();
-        if (linked) {
+        std::string linkError;
+        if (hardLink(plan.dest, candidate.path, &linkError)) {
             StreamResult r;
             const std::string digest = hashFile(job, plan.dest, file.size, Phase::Linking, &r);
             if (r.cancelled) {
@@ -687,16 +969,15 @@ Outcome fromCandidate(Job& job, const Plan& plan, const Candidate& candidate)
             return Outcome::Failed;
         }
         logWarning(lcServer) << "model file" << plan.key << "could not be hard linked ("
-                                    + systemMessage(linkError) + "); copying it";
+                                    + linkError + "); copying it";
         job.tracker.ensure(file.size);
     }
 
     job.tracker.phase(Phase::Copying, file.size);
-    HANDLE out = CreateFileW(wide(plan.part).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (out == INVALID_HANDLE_VALUE) {
-        logWarning(lcServer) << "model file" << plan.key << "could not be copied:"
-                             << systemMessage(GetLastError());
+    std::string createError;
+    const OutputFile out = createOutput(plan.part, &createError);
+    if (out == kNoOutput) {
+        logWarning(lcServer) << "model file" << plan.key << "could not be copied:" << createError;
         return Outcome::Failed;
     }
     Sha256 hash;
@@ -706,7 +987,7 @@ Outcome fromCandidate(Job& job, const Plan& plan, const Candidate& candidate)
         job.tracker.setFileDone(done);
         job.tracker.consume(piece);
     });
-    CloseHandle(out);
+    closeOutput(out);
     if (r.cancelled) {
         removeFile(plan.part);
         return Outcome::Cancelled;
@@ -761,7 +1042,7 @@ Outcome download(Job& job, const Plan& plan, std::string* reason)
             job.tracker.consume(piece);
         };
         const StreamResult r =
-            stream(plan.part, INVALID_HANDLE_VALUE, hash, partSize, job.cancelled, onPiece);
+            stream(plan.part, kNoOutput, hash, partSize, job.cancelled, onPiece);
         if (r.cancelled)
             return Outcome::Cancelled;
         if (r.ok) {
@@ -1062,7 +1343,11 @@ void removeOwnCopy(const ModelInstallOptions& options, const ModelFolder& place)
         }
     }
     // Only an empty folder goes; one that holds anything else stays.
+#ifdef _WIN32
     RemoveDirectoryW(wide(folder).c_str());
+#else
+    ::rmdir(folder.c_str());
+#endif
     if (removed > 0)
         logInfo(lcServer) << "model files: removed the copy in models/" + place.dir
                           << "(" + std::to_string(removed) + " files, " + gigabytes(bytes)
@@ -1100,10 +1385,18 @@ std::string ModelFolder::normalized(const std::string& path)
     return text.empty() ? std::string() : absolutePath(text);
 }
 
+#ifdef _WIN32
 bool ModelFolder::same(const std::string& a, const std::string& b)
 {
     return toLower(normalized(a)) == toLower(normalized(b));
 }
+#else
+// Linux names keep their case: /data/Models and /data/models are two.
+bool ModelFolder::same(const std::string& a, const std::string& b)
+{
+    return normalized(a) == normalized(b);
+}
+#endif
 
 // ---------------------------------------------------------------------
 // ModelInstaller
@@ -1314,12 +1607,11 @@ ModelInstallResult ModelInstaller::run(
 
     // Enough room for what is still to come, before any of it comes.
     for (const auto& [volume, room] : rooms) {
-        ULARGE_INTEGER available {};
-        if (room.needed <= 0
-            || !GetDiskFreeSpaceExW(wide(room.probe + "/").c_str(), &available, nullptr, nullptr))
+        uint64_t available = 0;
+        if (room.needed <= 0 || !freeBytes(room.probe, &available))
             continue;
         const int64_t free = static_cast<int64_t>(
-            std::min<uint64_t>(available.QuadPart,
+            std::min<uint64_t>(available,
                                static_cast<uint64_t>(std::numeric_limits<int64_t>::max())));
         if (room.needed <= free + room.reclaimed)
             continue;

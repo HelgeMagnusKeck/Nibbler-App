@@ -11,7 +11,8 @@ namespace nibbler {
 
 // HTTP and HTTPS through the system's own client (WinHTTP): its TLS, its
 // certificate store and the proxy the user has set, so nothing about
-// either has to be carried here.
+// either has to be carried here. On Linux the same through libcurl
+// (HttpClientLinux.cpp), with the proxy the environment names.
 //
 // Every call blocks until it is answered, fails or is cancelled: they are
 // for worker threads, never the main one. Redirects are followed, as the

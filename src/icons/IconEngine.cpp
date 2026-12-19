@@ -2,7 +2,11 @@
 
 #include "core/logging/LogCategories.h"
 #include "core/utils/Resources.h"
+#ifdef _WIN32
 #include "platform/NativeAppIconWin.h"
+#else
+#include "platform/NativeAppIconLinux.h"
+#endif
 #include "platform/Renderer.h"
 
 #define NANOSVG_IMPLEMENTATION
@@ -13,6 +17,16 @@
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wsign-compare"
+#elif defined(__GNUC__)
+// GCC on Linux, at -Wall -Wextra: the same comparison, and its unused
+// parameters and fall-throughs, and at -O3 a transform it reads as unset.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 #else
 #pragma warning(push)
 #pragma warning(disable : 4244 4456 4702)
@@ -21,6 +35,8 @@
 #include <nanosvgrast.h>
 #if defined(__clang__)
 #pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
 #else
 #pragma warning(pop)
 #endif
@@ -183,7 +199,12 @@ const Texture& applicationIcon(int logicalSize, float devicePixelRatio)
     // The executable's icon at this size: the .ico's small images are each
     // drawn for their size, the grid on whole pixels, which the large one
     // scaled down would blur.
+#ifdef _WIN32
     NibblerWin::IconPixels own = NibblerWin::applicationIcon(pixelSize);
+#else
+    // No icon resource in a Linux executable: the mark drawn for the size.
+    NibblerLinux::IconPixels own = NibblerLinux::applicationIcon(pixelSize);
+#endif
     Pixels pixels;
     pixels.width = own.width;
     pixels.height = own.height;

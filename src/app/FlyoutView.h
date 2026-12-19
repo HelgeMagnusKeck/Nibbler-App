@@ -139,6 +139,7 @@ private:
 
     Footer* m_footer;
     FooterTile* m_toggle;
+    Layout* m_footerLine;
     FooterText* m_state;
     FooterText* m_address;
     FooterTile* m_settings;

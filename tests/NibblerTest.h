@@ -386,9 +386,13 @@ public:
 private:
     static bool point(const char* name, const std::filesystem::path& folder)
     {
+#ifdef _WIN32
         // Wide, as Paths reads it back.
         const std::wstring wideName(name, name + std::strlen(name));
         return _wputenv_s(wideName.c_str(), folder.wstring().c_str()) == 0;
+#else
+        return ::setenv(name, folder.c_str(), 1) == 0;
+#endif
     }
 
     std::filesystem::path m_root;

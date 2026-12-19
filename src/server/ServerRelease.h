@@ -19,7 +19,9 @@ struct ServerReleaseInfo {
     // The release's page on GitHub, for its notes.
     std::string pageUrl;
     // The asset "Nibbler-<version>-win-arm64.zip", and where to download
-    // it (its browser_download_url, which redirects to the bytes).
+    // it (its browser_download_url, which redirects to the bytes). On
+    // Linux the asset "Nibbler-<version>-linux-arm64.tar.gz", in the same
+    // fields.
     std::string zipName;
     std::string zipUrl;
     int64_t zipSize = 0;

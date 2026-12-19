@@ -6,7 +6,11 @@
 #include "core/utils/WideString.h"
 #include "server/ServerCommand.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+#endif
 
 #include <algorithm>
 #include <filesystem>
@@ -23,6 +27,16 @@ using namespace nibbler;
 using nibbler::test::TempDir;
 
 namespace {
+
+// An installation's folder, and its models folder as the server is given
+// it: native, with a space in it.
+#ifdef _WIN32
+const char* const kRoot = "C:/Nibbler Server";
+const char* const kRootModels = "C:\\Nibbler Server\\models";
+#else
+const char* const kRoot = "/opt/Nibbler Server";
+const char* const kRootModels = "/opt/Nibbler Server/models";
+#endif
 
 // The 0.2.1 server's usage, as it prints it.
 const char* const kHelp021 =
@@ -198,10 +212,20 @@ int countOf(const std::vector<std::string>& args, const std::string& option)
     return static_cast<int>(std::count(args.begin(), args.end(), option));
 }
 
+#ifdef _WIN32
 void setVariable(const char* name, const char* value)
 {
     SetEnvironmentVariableW(toWide(name).c_str(), value ? toWide(value).c_str() : nullptr);
 }
+#else
+void setVariable(const char* name, const char* value)
+{
+    if (value)
+        setenv(name, value, 1);
+    else
+        unsetenv(name);
+}
+#endif
 
 } // namespace
 
@@ -341,14 +365,14 @@ NIBBLER_TEST_CASE(theListIsKeptAsOneLine)
 
 NIBBLER_TEST_CASE(theDefaultsPassOnlyTheInstallersOptions)
 {
-    const ServerLayout layout("C:/Nibbler Server");
+    const ServerLayout layout(kRoot);
     const ServerSettings defaults;
     const std::vector<std::string> args = ServerCommand::arguments(layout, defaults, everything());
     // The two-term experts, on by default, are said: a 0.4.1 server runs
     // them only when told.
     const std::vector<std::string> expected = { "--port", "8085",      "--ctx",  "196608",
                                                 "--slots", "8",        "--host", "127.0.0.1",
-                                                "--models", "C:\\Nibbler Server\\models",
+                                                "--models", kRootModels,
                                                 "--prompt-k4x2" };
     NIBBLER_COMPARE(args.size(), expected.size());
     NIBBLER_VERIFY(args == expected);
@@ -900,7 +924,7 @@ NIBBLER_TEST_CASE(aMissingW4FileIsNotPassed)
 NIBBLER_TEST_CASE(theModelFolderIsPassedWhereItIsThereAndTaken)
 {
     TempDir dir("nibbler-command");
-    const ServerLayout layout("C:/Nibbler Server");
+    const ServerLayout layout(kRoot);
     const std::string folder = dir.path() + "/My Models/nvidia-Qwen4-35B-NVFP4";
     std::filesystem::create_directories(Paths::toFsPath(folder));
 
@@ -914,7 +938,7 @@ NIBBLER_TEST_CASE(theModelFolderIsPassedWhereItIsThereAndTaken)
         NIBBLER_COMPARE(countOf(args, "--model-dir"), 1);
         NIBBLER_COMPARE(valueOf(args, "--model-dir"), Paths::toNative(folder));
         // The drafter and the side file are still the models folder's.
-        NIBBLER_COMPARE(valueOf(args, "--models"), std::string("C:\\Nibbler Server\\models"));
+        NIBBLER_COMPARE(valueOf(args, "--models"), std::string(kRootModels));
     }
     const std::string line = ServerCommand::commandLine(layout, s, everything());
     NIBBLER_VERIFY(line.find(" --model-dir \"" + Paths::toNative(folder) + "\"") != std::string::npos);
@@ -948,7 +972,7 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     // The fake answers --help as the real server does; it is never the
     // real one here.
     TempDir dir("nibbler-command");
-    const std::string exe = dir.path() + "/bin/nibbler.exe";
+    const std::string exe = dir.path() + "/bin/" + kServerExeName;
     std::filesystem::create_directories(Paths::toFsPath(dir.path() + "/bin"));
     std::error_code error;
     std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(exe), error);

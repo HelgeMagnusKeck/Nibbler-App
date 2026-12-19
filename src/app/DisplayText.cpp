@@ -404,6 +404,11 @@ std::string appUpdateState(const AppUpdateStatus& status)
         const std::string day = releaseDate(status.release ? status.release->publishedAt : std::string());
         std::string line = "Version " + version + " is available"
                            + (day.empty() ? std::string(".") : ", released " + day + ".");
+#ifndef _WIN32
+        // Nibbler updates itself on Windows alone, through its installer.
+        line += " On Linux Nibbler does not update itself: download the new version from its "
+                "release page.";
+#endif
         if (!status.message.empty())
             line += "\n" + status.message;
         return line;

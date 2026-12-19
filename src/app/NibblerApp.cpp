@@ -19,10 +19,12 @@
 #include "widgets/NavigationView.h"
 #include "widgets/WindowTitleBar.h"
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#endif
 
 namespace nibbler {
 
@@ -162,8 +164,10 @@ void NibblerApp::start()
     showHome();
     // Started by the update the user clicked on Home: Home again, with
     // the version it brought.
+#ifdef _WIN32
     if (AppUpdate::startedByUpdate(GetCommandLineW()))
         m_window->present();
+#endif
     // A start takes on a server already serving the port as well.
     if (m_settings->startOnLaunch() && m_controller->installation().ready())
         m_controller->start();

@@ -166,6 +166,7 @@ void ScrollArea::setScrollPosition(int position)
     m_scroll = clamped;
     place();
     update();
+    scrolled.emit();
 }
 
 void ScrollArea::ensureVisible(const Widget* widget, int margin)
@@ -197,8 +198,11 @@ void ScrollArea::arrangeChildren()
 {
     // The content may have grown or shrunk below the place it was
     // scrolled to.
+    const int before = m_scroll;
     m_scroll = std::clamp(m_scroll, 0, maximumScroll());
     place();
+    if (m_scroll != before)
+        scrolled.emit();
 }
 
 void ScrollArea::place()

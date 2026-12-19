@@ -25,6 +25,11 @@ namespace nibbler {
 //
 // Keys are compared as the installer's PowerShell hashtable compares them,
 // case ignored. Not thread-safe; one job owns one instance.
+//
+// On Linux the file is install.sh's: the same keys and fields, but
+// "mtime" the file's modification time as `stat -L -c %.9Y` prints it
+// (seconds since 1970 with nine decimals, "1734567890.123456789"), the
+// size and time those of the file a link points to, and Linux line ends.
 class VerifiedCache
 {
 public:
@@ -77,6 +82,11 @@ public:
     // reads them (GetFileAttributesExW), so the two installers agree to the
     // 100 ns. False when the file cannot be read or is a folder.
     static bool stamp(const std::string& path, int64_t* size, int64_t* ticks);
+#ifndef _WIN32
+    // The size and modification time as install.sh records them: the
+    // bytes and "<seconds>.<nine digits>", of the file a link points to.
+    static bool stampText(const std::string& path, std::string* size, std::string* mtime);
+#endif
 
 private:
     // Keys case ignored, so "DFlash2/config.json" finds "dflash2/config.json".

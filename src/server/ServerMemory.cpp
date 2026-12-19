@@ -8,12 +8,19 @@
 
 #include <nlohmann/json.hpp>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
 #include <dxgi.h>
 #include <wrl/client.h>
+#else
+#include "ProcessTableLinux.h"
+#include "core/utils/Paths.h"
+
+#include <cstdlib>
+#endif
 
 namespace nibbler::ServerMemory {
 
@@ -59,7 +66,9 @@ constexpr double kShareSlackGb = 0.5;
 constexpr double kLegacyGrowsGb = 44;
 constexpr double kLegacyRestGb = 38;
 
+#ifdef _WIN32
 constexpr UINT kNvidiaVendor = 0x10de;
+#endif
 
 std::string gb(double bytes)
 {
@@ -129,6 +138,7 @@ ServerNeed need(const ServerSettings& settings, int snapshots)
     return out;
 }
 
+#ifdef _WIN32
 MemoryFacts read()
 {
     MemoryFacts facts;
@@ -158,6 +168,44 @@ MemoryFacts read()
     }
     return facts;
 }
+#else
+MemoryFacts fromMeminfo(std::string_view meminfo)
+{
+    MemoryFacts facts;
+    for (const std::string& line : split(meminfo, '\n')) {
+        // "MemTotal:       130766584 kB"
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos)
+            continue;
+        const std::string key = line.substr(0, colon);
+        if (key != "MemTotal" && key != "MemAvailable")
+            continue;
+        const std::string rest = trimmed(std::string_view(line).substr(colon + 1));
+        char* end = nullptr;
+        const double value = std::strtod(rest.c_str(), &end);
+        if (end == rest.c_str() || value < 0)
+            continue;
+        const std::string unit = trimmed(std::string_view(end));
+        const double bytes = unit == "kB" ? value * 1024.0 : value;
+        if (key == "MemTotal") {
+            facts.installedBytes = bytes;
+            facts.windowsBytes = bytes;
+        } else {
+            facts.windowsFreeBytes = bytes;
+        }
+    }
+    return facts;
+}
+
+MemoryFacts read()
+{
+    std::string meminfo;
+    MemoryFacts facts = Paths::readFile("/proc/meminfo", &meminfo) ? fromMeminfo(meminfo) : MemoryFacts();
+    const std::vector<int> servers = ProcessTable::named("nibbler");
+    facts.serverPid = servers.empty() ? 0 : servers.front();
+    return facts;
+}
+#endif
 
 MemoryFacts fromPc(const PcFacts& pc)
 {
@@ -167,6 +215,9 @@ MemoryFacts fromPc(const PcFacts& pc)
     facts.windowsBytes = pc.windowsMemoryBytes;
     facts.windowsFreeBytes = pc.windowsFreeBytes;
     facts.sharedGpuBytes = pc.sharedGpuMemoryBytes;
+#ifndef _WIN32
+    facts.serverPid = pc.serverPid;
+#endif
     return facts;
 }
 
@@ -223,6 +274,7 @@ std::string shareAdvice(const MemoryFacts& facts, const ShareRange& range)
                   range.minGb, range.maxGb);
 }
 
+#ifdef _WIN32
 PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings)
 {
     PcCheckItem item;
@@ -261,6 +313,45 @@ PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings)
     }
     return item;
 }
+#else
+PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings)
+{
+    PcCheckItem item;
+    item.id = "memoryFree";
+    item.name = "Memory free now";
+    if (facts.serverPid > 0) {
+        item.status = PcCheckItem::Status::Ok;
+        item.value = format("not checked while Nibbler runs (process %d): it holds part of that memory, "
+                            "and checks it at every start",
+                            facts.serverPid);
+        return item;
+    }
+    if (facts.windowsBytes <= 0 || facts.windowsFreeBytes <= 0) {
+        item.status = PcCheckItem::Status::Unknown;
+        item.value = "could not be read";
+        return item;
+    }
+    // The model on the GPU and the pinned tables, from the one memory.
+    const ServerNeed needs = need(settings);
+    const double start = needs.deviceBytes + needs.pinnedBytes;
+    item.value = format("%s available of %s; a start takes about %s", gb(facts.windowsFreeBytes).c_str(),
+                        gb(facts.windowsBytes).c_str(), gb(start).c_str());
+    if (facts.windowsBytes < start + kWindowsMarginBytes) {
+        item.status = PcCheckItem::Status::Warning;
+        item.fix = format("This machine has too little memory for the model: a start takes about %s, and it "
+                          "has %s.",
+                          gb(start).c_str(), gb(facts.windowsBytes).c_str());
+    } else if (facts.windowsFreeBytes < start + kFreeMarginBytes) {
+        item.status = PcCheckItem::Status::Warning;
+        item.fix = format("Before the model is loaded, stop programs that hold memory, other model servers "
+                          "above all: it needs about %s, and %s is available now.",
+                          gb(start + kFreeMarginBytes).c_str(), gb(facts.windowsFreeBytes).c_str());
+    } else {
+        item.status = PcCheckItem::Status::Ok;
+    }
+    return item;
+}
+#endif
 
 double legacyCacheGib(const MemoryFacts& facts, const ServerSettings& settings, const ServerOptions& options)
 {
@@ -295,14 +386,45 @@ std::optional<MemoryPlan> parsePlan(std::string_view json, std::string* error)
     plan.facts.windowsBytes = numberOf(system, "ramTotal");
     plan.facts.windowsFreeBytes = numberOf(system, "ramFree");
     plan.facts.installedBytes = numberOf(system, "ramInstalled");
+    plan.gpuShareUsedBytes = numberOf(system, "gpuShareUsed");
+    plan.sharedGpuUsedBytes = numberOf(system, "sharedGpuMemoryUsed");
+    plan.unified = boolOf(system, "unified");
     const Json& needs = member(root, "need");
     plan.deviceBytes = numberOf(needs, "device");
     plan.pinnedBytes = numberOf(needs, "pinned");
+    // The parts, where the server names them: all of the GPU's three, or
+    // none is taken (a part missing would leave a sum that does not add up).
+    plan.hasParts = needs.is_object() && needs.contains("deviceWeights") && needs.contains("deviceEngine")
+        && needs.contains("deviceVision") && needs.contains("pinnedTables");
+    if (plan.hasParts) {
+        plan.deviceWeightsBytes = numberOf(needs, "deviceWeights");
+        plan.deviceEngineBytes = numberOf(needs, "deviceEngine");
+        plan.deviceVisionBytes = numberOf(needs, "deviceVision");
+        plan.pinnedTablesBytes = numberOf(needs, "pinnedTables");
+        plan.pinnedSnapshotsBytes = numberOf(needs, "pinnedSnapshots");
+        plan.pinnedHostTierBytes = numberOf(needs, "pinnedHostTier");
+        plan.pinnedBuffersBytes = numberOf(needs, "pinnedBuffers");
+        // The finer parts, each where it is named.
+        const auto named = [&](const char* key) {
+            return needs.contains(key) && needs[key].is_number() ? needs[key].get<double>() : -1.0;
+        };
+        plan.deviceTablesBytes = named("deviceTables");
+        plan.engineRowsBytes = named("engineRows");
+        plan.enginePromptBytes = named("enginePrompt");
+        plan.engineSlotsBytes = named("engineSlots");
+        plan.engineDrafterBytes = named("engineDrafter");
+        plan.engineKvPoolBytes = named("engineKvPool");
+        plan.engineKey16Bytes = named("engineKey16");
+        plan.engineOtherBytes = named("engineOther");
+    }
     const Json& chosen = member(root, "plan");
     plan.kvGib = numberOf(chosen, "kvGib");
     plan.kvAuto = boolOf(chosen, "kvAuto");
     plan.kvTokens = static_cast<int64_t>(numberOf(chosen, "kvTokens"));
     plan.snapshots = static_cast<int>(numberOf(chosen, "snapshots"));
+    plan.snapshotsAuto = boolOf(chosen, "snapshotsAuto");
+    plan.contextTokens = static_cast<int64_t>(numberOf(chosen, "context"));
+    plan.slots = static_cast<int>(numberOf(chosen, "slots"));
     const Json& advice = member(root, "advice");
     plan.minShareGb = static_cast<int>(numberOf(advice, "minShareGb"));
     plan.maxShareGb = static_cast<int>(numberOf(advice, "maxShareGb"));
@@ -314,7 +436,7 @@ std::optional<MemoryPlan> parsePlan(std::string_view json, std::string* error)
 
 std::optional<MemoryPlan> runPlan(const ServerLayout& layout, const ServerSettings& settings,
                                   const ServerOptions& options, std::string* error,
-                                  std::function<bool()> cancelled)
+                                  std::function<bool()> cancelled, const std::vector<std::string>& extra)
 {
     if (!options.supports("--plan")) {
         if (error)
@@ -322,6 +444,7 @@ std::optional<MemoryPlan> runPlan(const ServerLayout& layout, const ServerSettin
         return std::nullopt;
     }
     std::vector<std::string> arguments = ServerCommand::arguments(layout, settings, options);
+    arguments.insert(arguments.end(), extra.begin(), extra.end());
     arguments.push_back("--plan");
     ConsoleProgram::Options run;
     // It reads the headers of the model's files: a second or two.
@@ -334,7 +457,7 @@ std::optional<MemoryPlan> runPlan(const ServerLayout& layout, const ServerSettin
     const ConsoleProgram::Result result = ConsoleProgram::run(layout.exe(), arguments, run);
     if (!result.started || result.timedOut || result.cancelled) {
         if (error)
-            *error = result.error.empty() ? std::string("nibbler.exe --plan did not run") : result.error;
+            *error = result.error.empty() ? std::string(kServerExeName) + " --plan did not run" : result.error;
         return std::nullopt;
     }
     // The answer stands whatever the exit code: 1 says the start would fail.

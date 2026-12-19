@@ -12,10 +12,14 @@
 #include <set>
 #include <string_view>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 namespace nibbler {
 
@@ -115,7 +119,12 @@ std::string VerifiedCache::toJson() const
     // CRLF, as the installer's ConvertTo-Json and WriteAllText leave it.
     const std::string text =
         root.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
+#ifdef _WIN32
     return replaceAll(text, "\n", "\r\n") + "\r\n";
+#else
+    // LF, as install.sh's json.dump leaves it.
+    return text + "\n";
+#endif
 }
 
 bool VerifiedCache::save(const std::string& path, std::string* error) const
@@ -129,16 +138,25 @@ bool VerifiedCache::isVerified(const std::string& key, const std::string& path,
     const Entry* recorded = entry(key);
     if (!recorded || sha256.empty() || toLower(recorded->sha256) != toLower(sha256))
         return false;
+#ifdef _WIN32
     int64_t size = 0;
     int64_t ticks = 0;
     if (!stamp(path, &size, &ticks))
         return false;
     return recorded->size == std::to_string(size) && recorded->mtime == std::to_string(ticks);
+#else
+    std::string size;
+    std::string mtime;
+    if (!stampText(path, &size, &mtime))
+        return false;
+    return recorded->size == size && recorded->mtime == mtime;
+#endif
 }
 
 bool VerifiedCache::markVerified(const std::string& key, const std::string& path,
                                  const std::string& sha256)
 {
+#ifdef _WIN32
     int64_t size = 0;
     int64_t ticks = 0;
     if (!stamp(path, &size, &ticks))
@@ -147,6 +165,16 @@ bool VerifiedCache::markVerified(const std::string& key, const std::string& path
     m_entries.erase(key);
     m_entries.emplace(key, Entry { std::to_string(size), std::to_string(ticks), toLower(sha256) });
     return true;
+#else
+    std::string size;
+    std::string mtime;
+    if (!stampText(path, &size, &mtime))
+        return false;
+    // Erased first, so the key is kept as it is spelled now.
+    m_entries.erase(key);
+    m_entries.emplace(key, Entry { size, mtime, toLower(sha256) });
+    return true;
+#endif
 }
 
 void VerifiedCache::remove(const std::string& key)
@@ -202,6 +230,7 @@ uint64_t VerifiedCache::fileTimeFromTicks(int64_t ticks)
     return ticks <= kTicksAt1601 ? 0 : static_cast<uint64_t>(ticks - kTicksAt1601);
 }
 
+#ifdef _WIN32
 bool VerifiedCache::stamp(const std::string& path, int64_t* size, int64_t* ticks)
 {
     WIN32_FILE_ATTRIBUTE_DATA data {};
@@ -216,5 +245,41 @@ bool VerifiedCache::stamp(const std::string& path, int64_t* size, int64_t* ticks
     *ticks = ticksFromFileTime(fileTime);
     return true;
 }
+#else
+namespace {
+
+// .NET's ticks at 1970-01-01, where a Linux time counts from.
+constexpr int64_t kTicksAt1970 = 621355968000000000LL;
+
+// The file a link points to, as install.sh's `stat -L` reads it.
+bool statOf(const std::string& path, struct stat* info)
+{
+    return ::stat(path.c_str(), info) == 0 && !S_ISDIR(info->st_mode);
+}
+
+} // namespace
+
+bool VerifiedCache::stamp(const std::string& path, int64_t* size, int64_t* ticks)
+{
+    struct stat info {};
+    if (!statOf(path, &info))
+        return false;
+    *size = static_cast<int64_t>(info.st_size);
+    *ticks = kTicksAt1970 + static_cast<int64_t>(info.st_mtim.tv_sec) * 10000000LL
+           + static_cast<int64_t>(info.st_mtim.tv_nsec) / 100;
+    return true;
+}
+
+bool VerifiedCache::stampText(const std::string& path, std::string* size, std::string* mtime)
+{
+    struct stat info {};
+    if (!statOf(path, &info))
+        return false;
+    *size = std::to_string(static_cast<long long>(info.st_size));
+    *mtime = format("%lld.%09ld", static_cast<long long>(info.st_mtim.tv_sec),
+                    static_cast<long>(info.st_mtim.tv_nsec));
+    return true;
+}
+#endif
 
 } // namespace nibbler

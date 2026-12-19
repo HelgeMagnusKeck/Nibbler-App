@@ -12,10 +12,14 @@
 #include <iostream>
 #include <string>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <cstdlib>
+#endif
 
 using namespace nibbler;
 using nibbler::test::TempDir;
@@ -26,7 +30,9 @@ using Status = PcCheckItem::Status;
 // same class whose server did not start with a 96 GB share (17.5 of 30.5
 // GB free for Windows) and with an 80 GB share (46.5 GB for Windows) as it
 // chose 64 snapshots; and the server's dry run (--plan), read from its
-// answer and from the stand-in server.
+// answer and from the stand-in server. On Linux (the DGX Spark: one
+// memory, no share) the check of what is free now, from /proc/meminfo's
+// text.
 
 namespace {
 
@@ -37,10 +43,38 @@ bool contains(const std::string& text, const std::string& part)
     return text.find(part) != std::string::npos;
 }
 
+#ifdef _WIN32
 void setVariable(const char* name, const char* value)
 {
     SetEnvironmentVariableW(toWide(name).c_str(), value ? toWide(value).c_str() : nullptr);
 }
+#else
+void setVariable(const char* name, const char* value)
+{
+    if (value)
+        setenv(name, value, 1);
+    else
+        unsetenv(name);
+}
+
+// /proc/meminfo of a DGX Spark (128 GB, 119.7 GiB for Linux), with 100 GiB
+// available, trimmed to the lines around the two that count.
+const char* const kSparkMeminfo =
+    "MemTotal:       125515776 kB\n"
+    "MemFree:        101234560 kB\n"
+    "MemAvailable:   104857600 kB\n"
+    "Buffers:          123456 kB\n"
+    "Cached:          3456789 kB\n"
+    "SwapTotal:             0 kB\n"
+    "HugePages_Total:       0\n"
+    "Hugepagesize:       2048 kB\n";
+
+// The same machine with another model server holding 80 GiB.
+const char* const kBusyMeminfo =
+    "MemTotal:       125515776 kB\n"
+    "MemFree:         18874368 kB\n"
+    "MemAvailable:    20971520 kB\n";
+#endif
 
 // The laptop this is made for, 2026-12-18: 64 GB share, Windows 62.5 GB,
 // 50 free, the GPU maps 46.5 GB of it (three quarters).
@@ -175,6 +209,7 @@ NIBBLER_TEST_CASE(theShareRange)
     NIBBLER_VERIFY(contains(ServerMemory::shareAdvice(tiny, none), "too little memory"));
 }
 
+#ifdef _WIN32
 // The setup's check: a warning with the NVIDIA app's setting where the
 // share is too large, one to close programs where too little is free.
 NIBBLER_TEST_CASE(theCheckOfWindowsMemory)
@@ -219,6 +254,92 @@ NIBBLER_TEST_CASE(theCheckOfWindowsMemory)
     NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
     NIBBLER_VERIFY(contains(item.fix, "too little memory"));
 }
+#else
+// /proc/meminfo read: MemTotal and MemAvailable in bytes, whatever the
+// order, the spacing or the other lines; a value without its unit is bytes.
+NIBBLER_TEST_CASE(meminfoIsRead)
+{
+    MemoryFacts facts = ServerMemory::fromMeminfo(kSparkMeminfo);
+    NIBBLER_COMPARE(facts.installedBytes, 125515776.0 * 1024);
+    NIBBLER_COMPARE(facts.windowsBytes, 125515776.0 * 1024);
+    NIBBLER_COMPARE(facts.windowsFreeBytes, 100 * kGiB);
+    // One memory: no share, nothing the GPU maps apart.
+    NIBBLER_COMPARE(facts.gpuShareBytes, 0.0);
+    NIBBLER_COMPARE(facts.sharedGpuBytes, 0.0);
+    NIBBLER_COMPARE(facts.serverPid, 0);
+
+    facts = ServerMemory::fromMeminfo("MemAvailable:\t2048 kB\nnoise\n:\nMemTotal: 4096\n");
+    NIBBLER_COMPARE(facts.windowsFreeBytes, 2048.0 * 1024);
+    NIBBLER_COMPARE(facts.windowsBytes, 4096.0);
+
+    // Nothing readable: nothing known.
+    facts = ServerMemory::fromMeminfo("MemTotal: lots\nMemAvailable:\n");
+    NIBBLER_COMPARE(facts.windowsBytes, 0.0);
+    NIBBLER_COMPARE(facts.windowsFreeBytes, 0.0);
+    NIBBLER_COMPARE(ServerMemory::fromMeminfo("").windowsBytes, 0.0);
+}
+
+// The setup's check on Linux: what is available now holds the model on
+// the GPU and the server's pinned tables, or it warns with what to do.
+NIBBLER_TEST_CASE(theCheckOfFreeMemory)
+{
+    PcCheckItem item = ServerMemory::check(ServerMemory::fromMeminfo(kSparkMeminfo));
+    std::cout << "   spark: " << item.value << '\n';
+    NIBBLER_COMPARE(item.id, std::string("memoryFree"));
+    NIBBLER_COMPARE(item.name, std::string("Memory free now"));
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
+    NIBBLER_VERIFY(contains(item.value, "100.0 GB available of 119.7 GB"));
+    NIBBLER_VERIFY(contains(item.value, "a start takes about"));
+    NIBBLER_COMPARE(item.fix, std::string());
+    // Nothing of the share, the NVIDIA app or Windows on Linux.
+    NIBBLER_VERIFY(!contains(item.value + item.fix, "Windows"));
+    NIBBLER_VERIFY(!contains(item.value + item.fix, "NVIDIA app"));
+
+    item = ServerMemory::check(ServerMemory::fromMeminfo(kBusyMeminfo));
+    std::cout << "   busy: " << item.fix << '\n';
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(contains(item.fix, "other model servers"));
+    NIBBLER_VERIFY(contains(item.fix, "20.0 GB is available now"));
+
+    // A larger cache set by hand needs more.
+    ServerSettings big;
+    big.kvGib = 64;
+    item = ServerMemory::check(ServerMemory::fromMeminfo(kSparkMeminfo), big);
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
+
+    // A machine too small for the model at all.
+    MemoryFacts small;
+    small.installedBytes = small.windowsBytes = 32 * kGiB;
+    small.windowsFreeBytes = 30 * kGiB;
+    item = ServerMemory::check(small);
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(contains(item.fix, "too little memory"));
+
+    // While a server runs it holds that memory itself: not judged.
+    MemoryFacts running = ServerMemory::fromMeminfo(kBusyMeminfo);
+    running.serverPid = 4242;
+    item = ServerMemory::check(running);
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
+    NIBBLER_VERIFY(contains(item.value, "process 4242"));
+
+    // Unread: unknown.
+    NIBBLER_COMPARE(static_cast<int>(ServerMemory::check(MemoryFacts()).status), static_cast<int>(Status::Unknown));
+    MemoryFacts noFree = ServerMemory::fromMeminfo("MemTotal: 125515776 kB\n");
+    NIBBLER_COMPARE(static_cast<int>(ServerMemory::check(noFree).status), static_cast<int>(Status::Unknown));
+}
+
+// The PC check's facts carry the running server to the check.
+NIBBLER_TEST_CASE(thePcChecksFactsCarryTheServer)
+{
+    PcFacts pc;
+    pc.installedMemoryBytes = pc.windowsMemoryBytes = 119.7 * kGiB;
+    pc.windowsFreeBytes = 100 * kGiB;
+    pc.serverPid = 77;
+    const MemoryFacts facts = ServerMemory::fromPc(pc);
+    NIBBLER_COMPARE(facts.windowsFreeBytes, 100 * kGiB);
+    NIBBLER_COMPARE(facts.serverPid, 77);
+}
+#endif
 
 // A 0.4.2 server with the cache left to it gets a cache of a set size
 // where its 64 snapshots would not fit what the GPU can map: on the
@@ -375,6 +496,12 @@ NIBBLER_TEST_CASE(thePlanIsAskedWithTheModelFolder)
 NIBBLER_TEST_CASE(readsThisPc)
 {
     const MemoryFacts facts = ServerMemory::read();
+#ifndef _WIN32
+    // Linux reads the system's memory alone, and whether a server runs.
+    NIBBLER_COMPARE(facts.gpuShareBytes, 0.0);
+    NIBBLER_COMPARE(facts.installedBytes, facts.windowsBytes);
+    std::cout << "   a nibbler running: " << (facts.serverPid > 0 ? std::to_string(facts.serverPid) : "none") << '\n';
+#endif
     NIBBLER_VERIFY(facts.windowsBytes > 0);
     NIBBLER_VERIFY(facts.windowsFreeBytes > 0);
     NIBBLER_VERIFY(facts.installedBytes >= facts.windowsBytes);
