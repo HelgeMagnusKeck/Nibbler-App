@@ -87,7 +87,7 @@ struct PcFacts {
     // ("13.0"); empty where it does not say.
     std::string cudaSupported;
     // The CUDA version the server was built with (its package.json; the
-    // installer's 13.5 before one is installed).
+    // installer's 13.0 before one is installed).
     std::string cudaNeeded;
     // libcuda.so.1, the driver's library the server loads, among the
     // system's (ldconfig -p): 1 found, 0 not, -1 not known.
@@ -108,6 +108,10 @@ struct PcFacts {
 struct PcCheckLimits {
 #ifdef _WIN32
     double minMemoryGB = 120;
+    // From here up to minMemoryGB a warning rather than a failure: a PC
+    // with 64 GB runs the server only with the settings for it
+    // (experimental).
+    double experimentalMemoryGB = 60;
     double minShareGB = 32;
     double minDiskGB = 50;
     std::string minDriver = "616.41";
@@ -115,13 +119,18 @@ struct PcCheckLimits {
 #else
     // install.sh's: MemTotal is a few GB less than the 128 GB of modules,
     // so 100 only tells the DGX Spark from smaller machines; no driver
-    // version of its own, the CUDA version decides.
+    // version of its own, the CUDA version decides: the server package's
+    // (package.json "cuda"), 13.0 before one is installed, which DGX OS
+    // 7's driver 580 runs.
     double minMemoryGB = 100;
+    // A machine with 64 GB (MemTotal a few GB less): a warning, as on
+    // Windows.
+    double experimentalMemoryGB = 56;
     double minShareGB = 0;
     double minDiskGB = 50;
     std::string minDriver;
     std::string computeCap = "12.1";
-    std::string defaultCuda = "13.5";
+    std::string defaultCuda = "13.0";
 #endif
 };
 
@@ -131,13 +140,17 @@ struct PcCheckLimits {
 // it, the Visual C++ runtime where the server needs one, and the free
 // disk space; and after the share, the memory it leaves Windows for the
 // server's pinned tables (ServerMemory::check()). GB here is 2^30 bytes,
-// as PowerShell's 1GB is.
+// as PowerShell's 1GB is. A PC with 64 GB warns rather than fails (the
+// server runs there only with the settings for it, experimental), and the
+// memory for Windows is then judged with those settings: the tables in the
+// share, which needs to be larger for them (48 GB).
 //
 // On Linux the checks are those of the server's install.sh: Arm Linux,
 // the GPU (compute capability 12.1), its driver by the CUDA version it
 // supports against the one the server was built with, the driver's
 // library, the C library, the memory (one pool for Linux and the GPU:
-// there is no share to set), what of it is free now, and the disk.
+// there is no share to set; 64 GB warns, as on Windows), what of it is
+// free now (with 64 GB: for the settings for it), and the disk.
 namespace PcCheck {
 
 // Reads the facts from the system. Blocking -- nvidia-smi takes a moment
@@ -168,6 +181,11 @@ bool versionAtLeast(const std::string& have, const std::string& need);
 
 // No check failed. Unknown and Warning pass.
 bool allPassed(const std::vector<PcCheckItem>& items);
+
+// The check found a PC with 64 GB (the memory's row warns: experimental),
+// which the server runs only with the settings for it
+// (ServerMemory::sixtyFourGbSettings()).
+bool sixtyFourGb(const std::vector<PcCheckItem>& items);
 
 // gather() and evaluate() on a worker thread, the items handed to `done`
 // on the main thread -- unless `context` is gone by then, when nothing

@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -492,6 +493,8 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     settings.snapStride = true;
     settings.hostCacheGib = 1.5;
     settings.qsaKey16 = true;
+    settings.snapshots = 8;
+    settings.tablesGpu = true;
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
 
     const std::string text = fileText(layout.settingsFile());
@@ -537,6 +540,11 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     NIBBLER_COMPARE(json["hostCacheGib"].get<double>(), 1.5);
     NIBBLER_VERIFY(json["qsaKey16"].is_boolean());
     NIBBLER_COMPARE(json["qsaKey16"].get<bool>(), true);
+    // A number, as the start scripts' [int] and int() take it.
+    NIBBLER_VERIFY(json["snapshots"].is_number_integer());
+    NIBBLER_COMPARE(json["snapshots"].get<int>(), 8);
+    NIBBLER_VERIFY(json["tablesGpu"].is_boolean());
+    NIBBLER_COMPARE(json["tablesGpu"].get<bool>(), true);
 
     std::string warning;
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == settings);
@@ -547,6 +555,55 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == ServerSettings());
+}
+
+// snapshots: a whole number from 0 (none) to the settings' most is kept,
+// 0 as a value; left out, null, empty or "auto" is the server's own
+// choice, quietly; anything else is the server's own choice, and said. At
+// the server's own choice the key goes from the file.
+NIBBLER_TEST_CASE(theResumePointsAreANumberOrTheServersChoice)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+
+    struct Case {
+        const char* value;
+        std::optional<int> expected;
+        bool warned;
+    };
+    const Case cases[] = {
+        { nullptr, std::nullopt, false }, { "null", std::nullopt, false },  { "\"\"", std::nullopt, false },
+        { "\"auto\"", std::nullopt, false }, { "\" AUTO \"", std::nullopt, false },
+        { "0", 0, false },                { "8", 8, false },               { "64", 64, false },
+        { "\"16\"", 16, false },          { "256", 256, false },           { "257", std::nullopt, true },
+        { "-1", std::nullopt, true },     { "8.5", std::nullopt, true },   { "true", std::nullopt, true },
+        { "\"many\"", std::nullopt, true }, { "[8]", std::nullopt, true },
+    };
+    for (const Case& c : cases) {
+        const std::string json = c.value ? "{\"snapshots\": " + std::string(c.value) + "}" : std::string("{}");
+        NIBBLER_DATA_ROW(json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), json));
+        std::string warning;
+        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_VERIFY(settings.snapshots == c.expected);
+        NIBBLER_COMPARE(warning.find("snapshots") != std::string::npos, c.warned);
+        ServerSettings others = settings;
+        others.snapshots.reset();
+        NIBBLER_VERIFY(others == ServerSettings());
+    }
+
+    // Written: the number where set, nought too; at the server's own choice
+    // the key goes, other keys kept.
+    ServerSettings set;
+    set.snapshots = 0;
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), "{\"snapshots\": \"auto\", \"mine\": 1}"));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, set));
+    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("\"snapshots\": 0") != std::string::npos);
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout).snapshots == std::optional<int>(0));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine" }));
 }
 
 // promptChunk: 16384 is on; left out, null, 0 or anything else is off,
@@ -759,6 +816,7 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreOnOnlyAtTrue)
         { "promptGdnc", &ServerSettings::promptGdnc },
         { "promptA16", &ServerSettings::promptA16 },
         { "qsaKey16", &ServerSettings::qsaKey16 },
+        { "tablesGpu", &ServerSettings::tablesGpu },
     };
     struct Case {
         const char* value;

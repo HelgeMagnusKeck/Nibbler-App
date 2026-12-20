@@ -128,6 +128,7 @@ ServerController::~ServerController()
     m_scanTask.stop();
     m_optionsTask.stop();
     m_memoryTask.stop();
+    m_pcPlanTask.stop();
 }
 
 // ---------------------------------------------------------------------
@@ -351,18 +352,70 @@ void ServerController::checkPc()
     // the parts of those it stopped in.
     const ModelInstaller::Status& models = m_installation.models;
     PcCheck::runAsync(this, layout(), models.bytesPresent + models.bytesPartial,
-                      [this](std::vector<PcCheckItem> items) {
-                          m_pcCheck = std::move(items);
-                          m_pcCheckRunning = false;
-                          pcChecked.emit();
-                      });
+                      [this](std::vector<PcCheckItem> items) { finishPcCheck(std::move(items)); });
 }
 
 void ServerController::setPcCheck(std::vector<PcCheckItem> items)
 {
-    m_pcCheck = std::move(items);
-    m_pcCheckRunning = false;
-    pcChecked.emit();
+    finishPcCheck(std::move(items));
+}
+
+void ServerController::finishPcCheck(std::vector<PcCheckItem> items)
+{
+    // The row of the memory the model needs, which the server's dry run
+    // can judge with its own figures.
+#ifdef _WIN32
+    static constexpr const char* kMemoryRow = "windowsMemory";
+#else
+    static constexpr const char* kMemoryRow = "memoryFree";
+#endif
+    const bool hasRow = std::any_of(items.begin(), items.end(),
+                                    [](const PcCheckItem& item) { return item.id == kMemoryRow; });
+    if (!PcCheck::sixtyFourGb(items) || !hasRow || !m_installation.ready() || busy() || !canPlanBesideServer()
+        || !m_serverOptions.supports("--plan") || !m_serverOptions.supports("--tables-gpu")) {
+        m_pcCheck = std::move(items);
+        m_pcCheckRunning = false;
+        pcChecked.emit();
+        return;
+    }
+    // A PC with 64 GB: the server is asked what the settings it is to
+    // start with take -- those for 64 GB, which the setup applies, unless
+    // the user's own -- and the share they need, before the check is
+    // through.
+    m_pcCheckRunning = true;
+    const ServerLayout where = layout();
+    const ServerSettings saved = m_installation.settings;
+    const ServerOptions options = m_serverOptions;
+    const ServerMemory::SixtyFourGbChoice choice = ServerMemory::sixtyFourGb(saved, options);
+    ServerSettings settings = choice.own ? saved : choice.settings;
+    settings.port = servingPort();
+    const bool running = serverActive();
+    m_pcPlanTask.start([this, where, settings, options, running,
+                        items = std::move(items)](const std::atomic<bool>& cancelled) mutable {
+        std::string error;
+        std::optional<MemoryPlan> plan = ServerMemory::runPlan(where, settings, options, &error,
+                                                                [&cancelled] { return cancelled.load(); });
+        if (cancelled.load())
+            return;
+        postSelf([this, plan = std::move(plan), items = std::move(items), error = std::move(error),
+                  running]() mutable {
+            if (plan && running && !plan->runningCounted) {
+                // Its figures hold the running server's memory: the row by
+                // the app's own figures stays.
+                logInfo(lcServer) << "the server's plan for 64 GB did not count the running server as stopped";
+            } else if (plan) {
+                for (PcCheckItem& item : items)
+                    if (item.id == kMemoryRow)
+                        item = ServerMemory::check(*plan);
+            } else {
+                // The row by the app's own figures stays.
+                logWarning(lcServer) << "the server's plan for 64 GB could not be had:" << error;
+            }
+            m_pcCheck = std::move(items);
+            m_pcCheckRunning = false;
+            pcChecked.emit();
+        });
+    });
 }
 
 // ---------------------------------------------------------------------
@@ -373,7 +426,7 @@ void ServerController::checkMemory()
 {
     if (m_memoryChecking)
         return;
-    if (!m_installation.ready() || busy() || serverActive() || !m_serverOptions.supports("--plan")) {
+    if (!m_installation.ready() || busy() || !canPlanBesideServer() || !m_serverOptions.supports("--plan")) {
         if (m_memoryPlan) {
             m_memoryPlan.reset();
             memoryChecked.emit();
@@ -383,18 +436,28 @@ void ServerController::checkMemory()
     m_memoryChecking = true;
     memoryChecked.emit();
     const ServerLayout where = layout();
-    const ServerSettings settings = m_installation.settings;
+    ServerSettings settings = m_installation.settings;
+    // As every plan: the port of a server that runs, which servers from
+    // 0.4.6 count as stopped.
+    settings.port = servingPort();
     const ServerOptions options = m_serverOptions;
-    m_memoryTask.start([this, where, settings, options](const std::atomic<bool>& cancelled) {
+    const bool running = serverActive();
+    m_memoryTask.start([this, where, settings, options, running](const std::atomic<bool>& cancelled) {
         std::string error;
         std::optional<MemoryPlan> plan = ServerMemory::runPlan(where, settings, options, &error,
                                                                 [&cancelled] { return cancelled.load(); });
         if (cancelled.load())
             return;
-        postSelf([this, plan = std::move(plan), error = std::move(error)] {
+        postSelf([this, plan = std::move(plan), error = std::move(error), running] {
             m_memoryChecking = false;
             m_memoryPlan = plan;
-            if (!plan)
+            // Beside a running server that was not counted as stopped
+            // (an older server, Linux's) the figures hold its memory and
+            // say nothing of a start: none, as before.
+            if (plan && running && !plan->runningCounted) {
+                logInfo(lcServer) << "memory plan: the running server was not counted as stopped; not shown";
+                m_memoryPlan.reset();
+            } else if (!plan)
                 logWarning(lcServer) << "the server's memory plan could not be had:" << error;
             else if (plan->ok)
                 logInfo(lcServer) << format("memory plan: %.1f GiB of the GPU's share, %.1f GiB pinned, a "
@@ -701,6 +764,13 @@ bool ServerController::serverActive() const
         || state == ServerState::Stopping;
 }
 
+bool ServerController::canPlanBesideServer() const
+{
+    // While a server starts or stops its memory moves: no plan says
+    // anything then.
+    return !serverActive() || status().state == ServerState::Running;
+}
+
 bool ServerController::canStart() const
 {
     return m_installation.ready() && !busy();
@@ -782,6 +852,7 @@ void ServerController::shutdown()
     m_scanTask.cancel();
     m_optionsTask.cancel();
     m_memoryTask.cancel();
+    m_pcPlanTask.cancel();
     m_restartPending = false;
     if (m_packageInstaller)
         m_packageInstaller->cancel();

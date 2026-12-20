@@ -35,6 +35,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -976,6 +977,148 @@ NIBBLER_TEST_CASE(aWarningInThePcCheckLetsTheSetupGoOn)
     NIBBLER_VERIFY(!shown(labelSaying(&page, windows.fix), &page));
     std::cout << "   and a failure: " << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
     NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32);
+}
+
+namespace {
+
+// The stand-in server installed in `root` with the model's files in place
+// (from an earlier installation), and its options read.
+bool installStandIn(ServerController& controller, const std::string& root, const std::string& dir)
+{
+    Paths::makePath(root + "/bin");
+    std::error_code copied;
+    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(root + "/bin/nibbler.exe"),
+                               copied);
+    if (copied)
+        return false;
+    writeText(root + "/package.json", R"({"version": "0.4.3", "commit": "abc1234"})");
+    writeManifest(root, false);
+    const std::string source = dir + "/Earlier";
+    writeText(source + "/model-00001-of-00011.safetensors", kRadixShard);
+    writeText(source + "/model.safetensors", kDrafter);
+    controller.reinspect();
+    bool finished = false;
+    ScopedConnection connection =
+        controller.modelInstallFinished.connect([&](const ModelInstallResult&) { finished = true; });
+    return controller.installModels(source) && waitFor([&finished] { return finished; })
+        && controller.installation().ready() && waitFor([&] { return controller.serverOptions().known; });
+}
+
+// The PC check of a PC with 64 GB, made up: the memory's row warns.
+std::vector<PcCheckItem> pcWith64Gb()
+{
+    const auto made = [](const char* id, const char* name, PcCheckItem::Status status, const std::string& value) {
+        PcCheckItem item;
+        item.id = id;
+        item.name = name;
+        item.status = status;
+        item.value = value;
+        return item;
+    };
+    using Status = PcCheckItem::Status;
+    return { made("arm64", "Windows on Arm", Status::Ok, "ARM64"),
+             made("memory", "Memory", Status::Warning, "64.0 GB installed (needs 120 GB; 64 GB is experimental)"),
+             made("gpuShare", "GPU memory share", Status::Ok, "48.0 GB (needs 32 GB; from DXGI)"),
+             made("windowsMemory", "Memory for Windows", Status::Ok, "14.7 GB for Windows") };
+}
+
+} // namespace
+
+// A PC with 64 GB: the setup saves the server's settings for it as soon
+// as the server has said which options it takes, and its last step says
+// so, with the open issue; settings of the user's own are kept, and a
+// check after that does not change them.
+NIBBLER_TEST_CASE(aPcWith64GbGetsTheSettingsForItFromTheSetup)
+{
+    TempDir dir("nibbler-setup");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    ServerController controller(settings.server());
+    NIBBLER_VERIFY(installStandIn(controller, root, dir.path()));
+    SetupPage page(&controller, settings.server(), nullptr);
+    page.setGeometry(Rect(0, 0, 900, 680));
+    page.showStep(SetupPage::PcStep);
+    NIBBLER_VERIFY(waitFor([&] { return !controller.pcCheckRunning(); }));
+    // The defaults so far: this laptop has 128 GB.
+    NIBBLER_COMPARE(controller.installation().settings.ctx, ServerSettings().ctx);
+
+    controller.setPcCheck(pcWith64Gb());
+    NIBBLER_VERIFY(waitFor([&] { return !controller.pcCheckRunning(); }));
+    const ServerSettings saved = ServerInstallation::readSettings(ServerLayout(root));
+    NIBBLER_VERIFY(saved.tablesGpu);
+    NIBBLER_COMPARE(saved.ctx, 65536);
+    NIBBLER_COMPARE(saved.slots, 1);
+    NIBBLER_VERIFY(saved.kv8);
+    NIBBLER_COMPARE(saved.kvGib, 1.0);
+    NIBBLER_VERIFY(!saved.images);
+    NIBBLER_VERIFY(saved.snapshots == std::optional<int>(8));
+    NIBBLER_VERIFY(saved == ServerMemory::sixtyFourGbSettings(saved));
+
+    page.showStep(SetupPage::DoneStep);
+    NIBBLER_VERIFY(waitFor([&] { return !controller.memoryCheckRunning() && controller.memoryPlan().has_value(); }));
+    page.activateLayout();
+    const std::string used = "64 GB machine: the experimental 64 GB settings are used; you can change them under "
+                             "Settings. Not yet tested on such a machine: the start may still fail while the "
+                             "server builds its CUDA graphs (being fixed).";
+    NIBBLER_VERIFY(shown(labelSaying(&page, used), &page));
+    // The plan was made with them: one request at a time.
+    NIBBLER_COMPARE(controller.memoryPlan()->slots, 1);
+    std::cout << "   Done step with the line: " << page.heightForWidth(900) << " of " << 820 - 32 - 80 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
+
+    // Settings of the user's own: kept, and said so.
+    ServerSettings own = saved;
+    own.ctx = 131072;
+    NIBBLER_VERIFY(controller.saveSettings(own));
+    page.activateLayout();
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, "64 GB machine: your own settings are kept", true));
+    controller.setPcCheck(pcWith64Gb());
+    NIBBLER_VERIFY(waitFor([&] { return !controller.pcCheckRunning(); }));
+    NIBBLER_COMPARE(ServerInstallation::readSettings(ServerLayout(root)).ctx, 131072);
+
+    // Not a PC with 64 GB: no line.
+    std::vector<PcCheckItem> big = pcWith64Gb();
+    big[1].status = PcCheckItem::Status::Ok;
+    controller.setPcCheck(big);
+    page.activateLayout();
+    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "64 GB machine", true));
+}
+
+// An older server (0.4.2: no --tables-gpu, no --snapshots, no dry run):
+// what it takes of the settings for 64 GB is saved, and the last step
+// names what it does not take.
+NIBBLER_TEST_CASE(anOlderServerOnA64GbPcIsToldWhatItLacks)
+{
+    TempDir dir("nibbler-setup");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    SetEnvironmentVariableW(L"FAKE_NIBBLER_HELP", L"0.4.2");
+    ServerController controller(settings.server());
+    const bool installed = installStandIn(controller, root, dir.path());
+    SetEnvironmentVariableW(L"FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(installed);
+    NIBBLER_VERIFY(!controller.serverOptions().supports("--tables-gpu"));
+    SetupPage page(&controller, settings.server(), nullptr);
+    page.setGeometry(Rect(0, 0, 900, 680));
+    page.showStep(SetupPage::PcStep);
+    NIBBLER_VERIFY(waitFor([&] { return !controller.pcCheckRunning(); }));
+    controller.setPcCheck(pcWith64Gb());
+    NIBBLER_VERIFY(!controller.pcCheckRunning());
+    const ServerSettings saved = ServerInstallation::readSettings(ServerLayout(root));
+    NIBBLER_COMPARE(saved.ctx, 65536);
+    NIBBLER_COMPARE(saved.slots, 1);
+    NIBBLER_VERIFY(!saved.tablesGpu);
+    NIBBLER_VERIFY(!saved.snapshots.has_value());
+
+    page.showStep(SetupPage::DoneStep);
+    page.activateLayout();
+    NIBBLER_VERIFY(anyLabelStartsWith(&page,
+                                      "64 GB machine: the installed server does not take --tables-gpu and "
+                                      "--snapshots yet, which the experimental 64 GB settings need; a newer "
+                                      "server does.",
+                                      true));
 }
 
 // ---------------------------------------------------------------------

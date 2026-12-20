@@ -121,8 +121,8 @@ struct FakeRunner {
 
     MemoryPreview::Runner runner() const
     {
-        return [*this](const ServerSettings& settings, std::string*, const std::function<bool()>& cancelled)
-                   -> std::optional<MemoryPlan> {
+        return [*this](const ServerSettings& settings, const std::vector<std::string>&, std::string*,
+                       const std::function<bool()>& cancelled) -> std::optional<MemoryPlan> {
             ++*calls;
             {
                 std::lock_guard<std::mutex> guard(*lock);
@@ -300,6 +300,25 @@ NIBBLER_TEST_CASE(aPlanWithTheModelLoadedIsReadAsIfUnloaded)
     NIBBLER_VERIFY(!MemoryView::picture(small, true).fits);
 }
 
+// A server from 0.4.6 that counted the running one as stopped planned as
+// with the model not loaded: its plan is taken as it is, nothing
+// estimated, and the picture is not one of the model loaded.
+NIBBLER_TEST_CASE(aPlanThatCountedTheRunningServerIsTakenAsItIs)
+{
+    MemoryPlan counted = loadedPlan();
+    counted.runningPid = 4242;
+    counted.runningCounted = true;
+    const MemoryPicture picture = MemoryView::picture(counted, true);
+    NIBBLER_VERIFY(!picture.loaded);
+    NIBBLER_COMPARE(picture.kvGib, counted.kvGib);
+    NIBBLER_COMPARE(picture.verdict, MemoryView::picture(counted, false).verdict);
+    // Found but not counted (Linux): still estimated.
+    MemoryPlan found = loadedPlan();
+    found.runningPid = 4242;
+    NIBBLER_VERIFY(MemoryView::picture(found, true).loaded);
+    NIBBLER_COMPARE(MemoryView::picture(found, true).kvGib, 16.0);
+}
+
 // The difference a change makes, in words.
 NIBBLER_TEST_CASE(theDifferenceIsSaidInGb)
 {
@@ -394,7 +413,8 @@ NIBBLER_TEST_CASE(aNewerRequestWaitsForTheOneRunning)
     // A plan that could not be had says why; clear() drops everything.
     MemoryPreview::Request failing = third;
     failing.form.ctx = 65536;
-    failing.run = [](const ServerSettings&, std::string* error, const std::function<bool()>&) {
+    failing.run = [](const ServerSettings&, const std::vector<std::string>&, std::string* error,
+                     const std::function<bool()>&) {
         *error = "the server did not answer";
         return std::optional<MemoryPlan>();
     };
@@ -481,7 +501,7 @@ NIBBLER_TEST_CASE(finerPartsAreUsedWhereNamed)
     NIBBLER_VERIFY(parsed(kPlanOk).deviceTablesBytes < 0);
     const MemoryPlan plan = parsed(
         R"({"ok":true,"system":{"gpuShare":68719476736,"sharedGpuMemory":49905668096},)"
-        R"("need":{"device":66571993088,"deviceWeights":23289275392,"deviceEngine":20036464640,)"
+        R"("need":{"device":66571993088,"deviceWeights":45041132544,"deviceEngine":20036464640,)"
         R"("deviceVision":1717986918.4,"deviceTables":21751857152,"engineRows":100000000,)"
         R"("enginePrompt":1073741824,"engineSlots":644245094.4,"engineDrafter":200000000,)"
         R"("engineKvPool":17179869184,"engineKey16":858993459.2,"engineOther":1,)"
@@ -495,6 +515,9 @@ NIBBLER_TEST_CASE(finerPartsAreUsedWhereNamed)
     const MemoryPicture picture = MemoryView::picture(plan);
     const MemoryBarModel& gpu = picture.bars[0];
     NIBBLER_VERIFY(part(gpu, "Model tables") && part(gpu, "Model tables")->bytes == 21751857152.0);
+    // deviceWeights holds the tables, as the server counts them: the model's
+    // part is the rest, so nothing is counted twice.
+    NIBBLER_COMPARE(part(gpu, "Model")->bytes, 23289275392.0);
     NIBBLER_COMPARE(part(gpu, "Conversation cache")->bytes, 17179869184.0);
 
 }

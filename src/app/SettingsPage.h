@@ -117,6 +117,10 @@ public:
     PushButton* discardButton() const { return m_discard; }
     PushButton* resetAllButton() const { return m_resetAll; }
     ComboBox* presetBox() const { return m_preset; }
+    // The settings for 64 GB machines: the row's Apply, and what it says
+    // under it.
+    PushButton* apply64GbButton() const { return m_apply64Gb; }
+    std::string apply64GbMessage() const;
     InfoBar* infoBar() const { return m_info; }
     ScrollArea* scrollArea() const { return m_scroll; }
     // The Memory card: its header's state, verdict, detail, note and the
@@ -137,7 +141,9 @@ public:
     std::string resumePoints() const;
     MemoryBar* memoryBar(int index) const;
     MemoryPreview& memoryPreview() { return m_preview; }
-    // Plans from `runner` instead of the installed server's dry run.
+    // Plans from `runner` instead of the installed server's dry run: it is
+    // given the settings and the arguments after them the real one would
+    // be (the stand-ins of plans made with the model loaded among them).
     void setPlanRunner(MemoryPreview::Runner runner);
 
 protected:
@@ -170,6 +176,10 @@ private:
                  bool open = true);
     Row& addRow(Widget* group, SettingsField field, const char* name, const char* note,
                 Widget* control);
+    // A row's part of its card, the control at its right edge; its note
+    // and its message line (hidden) handed back where asked for.
+    CardPart* addPart(Widget* group, const char* name, const char* note, Widget* control,
+                      Label** noteOut, Label** messageOut);
     TextField* addTextRow(Widget* group, SettingsField field, const char* name, const char* note,
                           int width, const std::string& placeholder = {});
     ToggleSwitch* addSwitchRow(Widget* group, SettingsField field, const char* name,
@@ -235,6 +245,9 @@ private:
     // The Performance card's presets.
     ComboBox* m_preset = nullptr;
     Label* m_portNote = nullptr;
+    // The settings for 64 GB machines.
+    PushButton* m_apply64Gb = nullptr;
+    Label* m_apply64GbMessage = nullptr;
 
     // ---- the Memory card ----
     MemoryPreview m_preview;
@@ -246,6 +259,12 @@ private:
     double m_unloadedKvGib = 0;
     int m_unloadedSnapshots = 0;
     bool m_kvPassed = false;
+    // The process of the running server the installed one counted as
+    // stopped (a plan said so, MemoryPlan::runningCounted; -1 where it
+    // named no process), 0 for none: plans made while the model is loaded
+    // need none of the stand-ins above. Learned anew for each server
+    // process and program.
+    int m_countedPid = 0;
     Widget* m_memoryCardWidget = nullptr;
     ExpanderHeader* m_memoryHeader = nullptr;
     Label* m_memoryStatus = nullptr;

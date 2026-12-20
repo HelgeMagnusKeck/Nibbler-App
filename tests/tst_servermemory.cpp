@@ -3,14 +3,18 @@
 #include "TempDir.h"
 
 #include "core/utils/Paths.h"
+#include "core/utils/StringUtils.h"
 #include "core/utils/WideString.h"
 #include "server/ConsoleProgram.h"
 #include "server/ServerCommand.h"
 #include "server/ServerMemory.h"
 
+#include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -207,6 +211,175 @@ NIBBLER_TEST_CASE(theShareRange)
     const ShareRange none = ServerMemory::shareRange(tiny, ServerMemory::need());
     NIBBLER_VERIFY(none.maxGb < none.minGb);
     NIBBLER_VERIFY(contains(ServerMemory::shareAdvice(tiny, none), "too little memory"));
+}
+
+namespace {
+
+// A PC with 64 GB as one user reported it: a 32 GB share, Windows 30.7 GiB
+// of which the GPU maps half; and with the 48 GB share the settings for
+// 64 GB need (the server's docs/memory.md).
+MemoryFacts pc64(double shareGb)
+{
+    MemoryFacts m;
+    m.installedBytes = 64 * kGiB;
+    m.gpuShareBytes = shareGb * kGiB;
+    m.windowsBytes = (shareGb < 40 ? 30.7 : 14.7) * kGiB;
+    m.windowsFreeBytes = (shareGb < 40 ? 24.0 : 8.0) * kGiB;
+    m.sharedGpuBytes = m.windowsBytes / 2;
+    return m;
+}
+
+// Every option the settings for 64 GB use, as the newest server lists them.
+ServerOptions newestServer()
+{
+    return ServerOptions::parseHelp("  --port N\n  --kv-gib G\n  --ctx N\n  --slots N\n  --kv8\n  --no-vision\n"
+                                    "  --plan\n  --snapshots N\n  --tables-gpu\n");
+}
+
+} // namespace
+
+// The settings for 64 GB, as the server's plan of them has it: 44.85 GiB
+// on the GPU (the weights with the tables 41.95, the engine 2.90 with its
+// 1 GiB cache) and 0.74 GiB pinned (8 snapshots, the buffers); so a share
+// of at least 48 GB, and on that PC at most about 53.
+NIBBLER_TEST_CASE(theSettingsFor64GbNeedA48GbShare)
+{
+    const ServerSettings recipe = ServerMemory::sixtyFourGbSettings();
+    NIBBLER_VERIFY(recipe.tablesGpu && recipe.kv8 && !recipe.images);
+    NIBBLER_COMPARE(recipe.ctx, 65536);
+    NIBBLER_COMPARE(recipe.slots, 1);
+    NIBBLER_COMPARE(recipe.kvGib, 1.0);
+    NIBBLER_VERIFY(recipe.snapshots == std::optional<int>(8));
+    const ServerNeed needs = ServerMemory::need(recipe);
+    std::cout << "   needs: " << needs.deviceBytes / kGiB << " GiB on the GPU, " << needs.pinnedBytes / kGiB
+              << " GiB pinned\n";
+    NIBBLER_VERIFY(needs.deviceBytes > 44.7 * kGiB && needs.deviceBytes < 45.0 * kGiB);
+    NIBBLER_VERIFY(needs.pinnedBytes > 0.7 * kGiB && needs.pinnedBytes < 0.8 * kGiB);
+    // The tables move, nothing else: the same sum as pinned.
+    ServerSettings pinned = recipe;
+    pinned.tablesGpu = false;
+    const ServerNeed before = ServerMemory::need(pinned);
+    NIBBLER_VERIFY(std::abs(before.deviceBytes + before.pinnedBytes - needs.deviceBytes - needs.pinnedBytes) < 1e6);
+
+    const ShareRange reported = ServerMemory::shareRange(pc64(32), needs);
+    std::cout << "   64 GB PC: " << reported.minGb << " to " << reported.maxGb << " GB\n";
+    NIBBLER_COMPARE(reported.minGb, 48);
+    NIBBLER_VERIFY(reported.maxGb >= 50 && reported.maxGb <= 55);
+    const std::string larger = ServerMemory::shareAdvice(pc64(32), reported);
+    NIBBLER_VERIFY(contains(larger, "larger memory share") && contains(larger, "at least 48 GB"));
+    NIBBLER_COMPARE(ServerMemory::shareAdvice(pc64(48), ServerMemory::shareRange(pc64(48), needs)), std::string());
+}
+
+// What the setup saves on a PC with 64 GB: the recipe over the defaults,
+// the settings of no matter to memory kept; nothing over settings of the
+// user's own; for an older server what it takes, the rest named, and with
+// a newer one the rest.
+NIBBLER_TEST_CASE(theSetupsChoiceOfTheSettingsFor64Gb)
+{
+    const ServerSettings recipe = ServerMemory::sixtyFourGbSettings();
+    ServerMemory::SixtyFourGbChoice choice = ServerMemory::sixtyFourGb({}, newestServer());
+    NIBBLER_VERIFY(!choice.own);
+    NIBBLER_VERIFY(choice.missing.empty());
+    NIBBLER_VERIFY(choice.settings == recipe);
+
+    // The port, the key, the model's folder and a speed option: no matter.
+    ServerSettings network;
+    network.port = 9000;
+    network.apiKey = "key";
+    network.modelDir = "D:\\Models\\Qwen";
+    network.promptR16 = true;
+    choice = ServerMemory::sixtyFourGb(network, newestServer());
+    NIBBLER_VERIFY(!choice.own);
+    NIBBLER_VERIFY(choice.settings == ServerMemory::sixtyFourGbSettings(network));
+    NIBBLER_COMPARE(choice.settings.port, 9000);
+    NIBBLER_COMPARE(choice.settings.modelDir, std::string("D:\\Models\\Qwen"));
+
+    // A context of the user's own, or another setting that takes memory:
+    // kept as it is.
+    ServerSettings context;
+    context.ctx = 131072;
+    choice = ServerMemory::sixtyFourGb(context, newestServer());
+    NIBBLER_VERIFY(choice.own);
+    NIBBLER_VERIFY(choice.settings == context);
+    ServerSettings wide;
+    wide.copyWide = true;
+    NIBBLER_VERIFY(ServerMemory::sixtyFourGb(wide, newestServer()).own);
+    ServerSettings host;
+    host.hostCacheGib = 8;
+    NIBBLER_VERIFY(ServerMemory::sixtyFourGb(host, newestServer()).own);
+
+    // 0.4.2 takes neither --tables-gpu nor --snapshots (nor --kv8 or
+    // --no-vision in this list): what it takes is applied, the rest named.
+    choice = ServerMemory::sixtyFourGb({}, server042());
+    NIBBLER_VERIFY(!choice.own);
+    NIBBLER_COMPARE(choice.missing,
+                    (std::vector<std::string>{ "--tables-gpu", "--kv8", "--no-vision", "--snapshots" }));
+    NIBBLER_COMPARE(choice.settings.ctx, 65536);
+    NIBBLER_COMPARE(choice.settings.slots, 1);
+    NIBBLER_COMPARE(choice.settings.kvGib, 1.0);
+    NIBBLER_VERIFY(!choice.settings.tablesGpu);
+    NIBBLER_VERIFY(!choice.settings.snapshots.has_value());
+    // That part is the setup's, not the user's: a newer server gets the rest.
+    const ServerMemory::SixtyFourGbChoice later = ServerMemory::sixtyFourGb(choice.settings, newestServer());
+    NIBBLER_VERIFY(!later.own);
+    NIBBLER_VERIFY(later.missing.empty());
+    NIBBLER_VERIFY(later.settings == recipe);
+    // And the recipe in place changes nothing.
+    NIBBLER_VERIFY(ServerMemory::sixtyFourGb(recipe, newestServer()).settings == recipe);
+}
+
+// The setup's row judged with the server's own figures: its needs, its
+// share range and what it saw; a start it refuses warns with its sentence.
+NIBBLER_TEST_CASE(theCheckFromTheServersPlan)
+{
+    const auto planFor = [](double shareGib, double ramGib, double freeGib, bool ok, const std::string& error) {
+        const std::string json = format(
+            "{\"format\":1,\"ok\":%s,\"error\":\"%s\",\"system\":{\"gpuShare\":%.0f,\"sharedGpuMemory\":%.0f,"
+            "\"ramTotal\":%.0f,\"ramFree\":%.0f,\"ramInstalled\":%.0f},"
+            "\"need\":{\"device\":%.0f,\"deviceWeights\":%.0f,\"deviceTables\":%.0f,\"deviceEngine\":%.0f,"
+            "\"deviceVision\":0,\"pinned\":%.0f,\"pinnedTables\":0,\"pinnedSnapshots\":%.0f,\"pinnedHostTier\":0,"
+            "\"pinnedBuffers\":%.0f},\"plan\":{\"kvGib\":1,\"kvAuto\":false,\"kvTokens\":91904,\"snapshots\":8,"
+            "\"context\":65536,\"slots\":1},\"advice\":{\"minShareGb\":48,\"maxShareGb\":53,\"text\":\"\"}}",
+            ok ? "true" : "false", error.c_str(), shareGib * kGiB, ramGib / 2 * kGiB, ramGib * kGiB, freeGib * kGiB,
+            64 * kGiB, 44.85 * kGiB, 41.95 * kGiB, 20.26 * kGiB, 2.90 * kGiB, 0.74 * kGiB, 0.58 * kGiB, 0.16 * kGiB);
+        std::string why;
+        const std::optional<MemoryPlan> plan = ServerMemory::parsePlan(json, &why);
+        if (!plan)
+            std::cout << "   not read: " << why << '\n';
+        return plan.value_or(MemoryPlan());
+    };
+#ifdef _WIN32
+    // A 48 GB share: inside the server's range.
+    PcCheckItem item = ServerMemory::check(planFor(48, 14.7, 8, true, ""));
+    std::cout << "   48 GB: " << item.value << '\n';
+    NIBBLER_COMPARE(item.id, std::string("windowsMemory"));
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
+    NIBBLER_VERIFY(contains(item.value, "14.7 GB for Windows, 8.0 GB free"));
+    NIBBLER_VERIFY(contains(item.value, "its lookup tables in the GPU share (the server's plan)"));
+    // 32 GB: below the server's 48, with its range.
+    item = ServerMemory::check(planFor(32, 30.7, 24, true, ""));
+    std::cout << "   32 GB: " << item.fix << '\n';
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(contains(item.fix, "at least 48 GB (at most 53 GB"));
+    // 60 GB: above the server's 53.
+    item = ServerMemory::check(planFor(60, 4, 2, true, ""));
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(contains(item.fix, "at most 53 GB"));
+#else
+    // One pool: the start's sum against what is available.
+    PcCheckItem item = ServerMemory::check(planFor(0, 60, 50, true, ""));
+    std::cout << "   60 GB: " << item.value << '\n';
+    NIBBLER_COMPARE(item.id, std::string("memoryFree"));
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
+    NIBBLER_VERIFY(contains(item.value, "a start takes about 45.6 GB (the server's plan)"));
+    item = ServerMemory::check(planFor(0, 60, 40, true, ""));
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(contains(item.fix, "40.0 GB is available now"));
+#endif
+    // A start it refuses: its own sentence, whatever the rest says.
+    item = ServerMemory::check(planFor(48, 60, 50, false, "not enough free memory for the model"));
+    NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
+    NIBBLER_COMPARE(item.fix, std::string("Not enough free memory for the model."));
 }
 
 #ifdef _WIN32
@@ -453,6 +626,53 @@ NIBBLER_TEST_CASE(thePlanIsAskedOfTheServer)
     NIBBLER_VERIFY(older.known && !older.supports("--plan"));
     NIBBLER_VERIFY(!ServerMemory::runPlan(layout, settings, older, &error).has_value());
     NIBBLER_VERIFY(contains(error, "--plan"));
+}
+
+// The plan is asked with the settings' port, always: a server from 0.4.6
+// counts the one running on that port as stopped and says so
+// (system.runningServer), or on Linux names it uncounted; one on another
+// port is another program, not named.
+NIBBLER_TEST_CASE(thePlanIsAskedWithTheRunningServersPort)
+{
+    TempDir dir("nibbler-memory");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(dir.path());
+    std::filesystem::create_directories(Paths::toFsPath(layout.binDir()));
+    std::error_code copied;
+    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(layout.exe()), copied);
+    NIBBLER_VERIFY(!copied);
+    std::string why;
+    const ServerOptions options = ServerOptions::probe(layout.exe(), &why);
+    NIBBLER_VERIFY(options.supports("--plan"));
+
+    ServerSettings settings;
+    settings.port = 8095;
+    std::string error;
+    setVariable("FAKE_NIBBLER_RUNNING", "8095");
+    std::optional<MemoryPlan> plan = ServerMemory::runPlan(layout, settings, options, &error);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_COMPARE(plan->runningPid, 4242);
+    NIBBLER_VERIFY(plan->runningCounted);
+    NIBBLER_COMPARE(plan->runningDeviceBytes, 46300000000.0);
+    NIBBLER_COMPARE(plan->runningPinnedBytes, 27000000000.0);
+    NIBBLER_COMPARE(plan->runningRamBytes, 1200000000.0);
+
+    // Another port: another program.
+    settings.port = 8096;
+    plan = ServerMemory::runPlan(layout, settings, options, &error);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_COMPARE(plan->runningPid, 0);
+    NIBBLER_VERIFY(!plan->runningCounted);
+
+    // Found, not counted (Linux).
+    setVariable("FAKE_NIBBLER_RUNNING", "8095:uncounted");
+    settings.port = 8095;
+    plan = ServerMemory::runPlan(layout, settings, options, &error);
+    setVariable("FAKE_NIBBLER_RUNNING", nullptr);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_COMPARE(plan->runningPid, 4242);
+    NIBBLER_VERIFY(!plan->runningCounted);
+    NIBBLER_COMPARE(plan->runningDeviceBytes, 0.0);
 }
 
 // The dry run plans the start that would follow: with the model folder of

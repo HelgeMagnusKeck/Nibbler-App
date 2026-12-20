@@ -116,16 +116,28 @@ public:
     const std::vector<PcCheckItem>& pcCheck() const { return m_pcCheck; }
     // Takes `items` as the last check's answer, as a check does: for the
     // tests.
+    //
+    // On a PC with 64 GB (PcCheck::sixtyFourGb) whose server is installed
+    // and takes --plan and --tables-gpu, with the model there and the
+    // server not starting or stopping, the check is through only once the
+    // server's dry run of the settings it is to start with has judged the
+    // row of the memory the model needs ("windowsMemory"; "memoryFree" on
+    // Linux): its share range and needs rather than the application's
+    // estimate. Beside a running server the dry run is asked with its port
+    // and taken only where it counted that server as stopped.
     void setPcCheck(std::vector<PcCheckItem> items);
     Signal<> pcChecked;
 
     // ---- the memory the model takes ----
     // Asks the installed server what a start with the saved settings would
     // take of this PC's memory as it is now (its dry run, --plan), on a
-    // thread. Nothing -- the last answer dropped -- where the server does
-    // not take --plan (0.4.2 and before) or has not said yet what it
-    // takes, where it runs (its memory is taken then), a job runs, or the
-    // model is not all there.
+    // thread, with the port of a server that runs (servingPort()). Nothing
+    // -- the last answer dropped -- where the server does not take --plan
+    // (0.4.2 and before) or has not said yet what it takes, where it is
+    // starting or stopping, a job runs, or the model is not all there; nor
+    // where it runs and the plan did not count it as stopped
+    // (MemoryPlan::runningCounted: servers from 0.4.6 under Windows), as
+    // its figures then hold the running server's memory.
     void checkMemory();
     bool memoryCheckRunning() const { return m_memoryChecking; }
     // The last answer; nothing before the first, or where none was had.
@@ -276,12 +288,19 @@ private:
     // Finds out what the installed server takes: from the settings where
     // they know this program, from the program itself otherwise.
     void detectServerOptions();
+    // The PC check's answer taken, the server's dry run asked first where
+    // setPcCheck() says.
+    void finishPcCheck(std::vector<PcCheckItem> items);
+    // No server, or one that runs: not one starting or stopping, whose
+    // memory moves while a plan is made.
+    bool canPlanBesideServer() const;
 
     ServerAppSettings* m_settings;
     Installation m_installation;
 
     std::vector<PcCheckItem> m_pcCheck;
     bool m_pcCheckRunning = false;
+    BackgroundTask m_pcPlanTask;
 
     BackgroundTask m_memoryTask;
     bool m_memoryChecking = false;

@@ -38,6 +38,9 @@ constexpr double kSnapshotBytes = 74.4 * kMiB;
 constexpr double kBuffersBytes = 160 * kMiB;
 constexpr double kWeightsBytes = 21.69 * kGiB;
 constexpr double kEngineBytes = 2.7 * kGiB;
+// One request at a time: the server's plan of the settings for 64 GB (its
+// docs/memory.md: an engine of 2.90 GiB with its 1 GiB cache).
+constexpr double kEngineOneRequestBytes = 1.9 * kGiB;
 constexpr double kLeastCacheBytes = 1.0 * kGiB;
 // The vision tower without its cache: weights and workspace.
 constexpr double kVisionBytes = 1.1 * kGiB;
@@ -129,13 +132,71 @@ ServerNeed need(const ServerSettings& settings, int snapshots)
 {
     ServerNeed out;
     const double history = 4.0 * std::max(1, settings.slots) * static_cast<double>(std::max(0, settings.ctx));
-    out.pinnedBytes = kTablesBytes + std::max(0, snapshots) * kSnapshotBytes + kBuffersBytes + history;
+    // Resume points set in the settings are what the server takes.
+    const int resumePoints = std::max(0, settings.snapshots.value_or(snapshots));
+    const double pinnedTables = settings.tablesGpu ? 0.0 : kTablesBytes;
+    out.pinnedBytes = pinnedTables + resumePoints * kSnapshotBytes + kBuffersBytes + history;
     const double cache = settings.kvGib > 0 ? settings.kvGib * kGiB : kLeastCacheBytes;
     const double vision = settings.images
         ? kVisionBytes + settings.imageCacheMib.value_or(static_cast<int>(kVisionCacheMiB)) * kMiB
         : 0.0;
-    out.deviceBytes = kWeightsBytes + kEngineBytes + cache + vision;
+    const double engine = settings.slots <= 1 ? kEngineOneRequestBytes : kEngineBytes;
+    out.deviceBytes = kWeightsBytes + (kTablesBytes - pinnedTables) + engine + cache + vision;
     return out;
+}
+
+ServerSettings sixtyFourGbSettings(ServerSettings base)
+{
+    base.tablesGpu = true;
+    base.ctx = 65536;
+    base.slots = 1;
+    base.kv8 = true;
+    base.kvGib = 1;
+    base.images = false;
+    base.snapshots = 8;
+    return base;
+}
+
+SixtyFourGbChoice sixtyFourGb(const ServerSettings& saved, const ServerOptions& options)
+{
+    const ServerSettings defaults;
+    const ServerSettings recipe = sixtyFourGbSettings();
+    SixtyFourGbChoice choice;
+    choice.settings = saved;
+
+    // The user's own where a setting that changes what a start takes is
+    // neither the default nor the recipe's. The network, the key, the
+    // folders and the speed options are no matter of memory here.
+    const auto byHand = [](const auto& field, const auto& recipeValue, const auto& defaultValue) {
+        return !(field == recipeValue) && !(field == defaultValue);
+    };
+    choice.own = byHand(saved.tablesGpu, recipe.tablesGpu, defaults.tablesGpu)
+        || byHand(saved.ctx, recipe.ctx, defaults.ctx) || byHand(saved.slots, recipe.slots, defaults.slots)
+        || byHand(saved.kv8, recipe.kv8, defaults.kv8) || byHand(saved.kvGib, recipe.kvGib, defaults.kvGib)
+        || byHand(saved.images, recipe.images, defaults.images)
+        || byHand(saved.snapshots, recipe.snapshots, defaults.snapshots)
+        || saved.imageCacheMib != defaults.imageCacheMib || saved.copyWide != defaults.copyWide
+        || saved.hostCacheGib != defaults.hostCacheGib || saved.promptChunk != defaults.promptChunk;
+    if (choice.own)
+        return choice;
+
+    // Each setting of the recipe by the option that passes it: where the
+    // server does not take the option, the setting would not reach it.
+    ServerSettings& out = choice.settings;
+    const auto take = [&](const char* flag, auto& field, const auto& value) {
+        if (options.supports(flag))
+            field = value;
+        else
+            choice.missing.push_back(flag);
+    };
+    take("--tables-gpu", out.tablesGpu, recipe.tablesGpu);
+    take("--ctx", out.ctx, recipe.ctx);
+    take("--slots", out.slots, recipe.slots);
+    take("--kv8", out.kv8, recipe.kv8);
+    take("--kv-gib", out.kvGib, recipe.kvGib);
+    take("--no-vision", out.images, recipe.images);
+    take("--snapshots", out.snapshots, recipe.snapshots);
+    return choice;
 }
 
 #ifdef _WIN32
@@ -274,8 +335,15 @@ std::string shareAdvice(const MemoryFacts& facts, const ShareRange& range)
                   range.minGb, range.maxGb);
 }
 
+namespace {
+
+// What the setup's row says the figures came from, where it was the
+// installed server's dry run.
+constexpr const char* kByThePlan = " (the server's plan)";
+
 #ifdef _WIN32
-PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings)
+PcCheckItem windowsCheck(const MemoryFacts& facts, const ServerNeed& needs, const ShareRange& range, bool tablesGpu,
+                         const char* source)
 {
     PcCheckItem item;
     item.id = "windowsMemory";
@@ -285,22 +353,26 @@ PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings)
         item.value = "could not be read";
         return item;
     }
-    const ServerNeed needs = need(settings);
-    const ShareRange range = shareRange(facts, needs);
     item.value = format("%s for Windows, %s free; the model keeps about %s there", gb(facts.windowsBytes).c_str(),
                         gb(facts.windowsFreeBytes).c_str(), gb(needs.pinnedBytes).c_str());
+    if (tablesGpu)
+        item.value += ", its lookup tables in the GPU share";
     // Where the GPU's mappable part is what limits, it is named.
-    if (facts.sharedGpuBytes > 0 && facts.sharedGpuBytes < facts.windowsFreeBytes
-        && facts.sharedGpuBytes < needs.pinnedBytes + kSegmentNamedBytes)
+    else if (facts.sharedGpuBytes > 0 && facts.sharedGpuBytes < facts.windowsFreeBytes
+             && facts.sharedGpuBytes < needs.pinnedBytes + kSegmentNamedBytes)
         item.value += format(", in the %s the GPU can map", gb(facts.sharedGpuBytes).c_str());
+    item.value += source;
 
     const std::string advice = shareAdvice(facts, range);
     const double share = facts.gpuShareBytes / kGiB;
     if (range.maxGb < range.minGb) {
         item.status = PcCheckItem::Status::Warning;
         item.fix = advice;
-    } else if (facts.gpuShareBytes > 0 && share > range.maxGb + kShareSlackGb) {
+    } else if (facts.gpuShareBytes > 0
+               && (share > range.maxGb + kShareSlackGb || share + kShareSlackGb < range.minGb)) {
         // The setting decides, not the moment: the model would not load.
+        // Too small a share only happens where the tables are in it (a PC
+        // with 64 GB): below 32 GB the share's own check fails.
         item.status = PcCheckItem::Status::Warning;
         item.fix = "The model will not load with this share. " + advice;
     } else if (facts.windowsFreeBytes > 0 && facts.windowsFreeBytes < needs.pinnedBytes + kFreeMarginBytes) {
@@ -314,7 +386,7 @@ PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings)
     return item;
 }
 #else
-PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings)
+PcCheckItem linuxCheck(const MemoryFacts& facts, double start, const char* source)
 {
     PcCheckItem item;
     item.id = "memoryFree";
@@ -331,11 +403,8 @@ PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings)
         item.value = "could not be read";
         return item;
     }
-    // The model on the GPU and the pinned tables, from the one memory.
-    const ServerNeed needs = need(settings);
-    const double start = needs.deviceBytes + needs.pinnedBytes;
-    item.value = format("%s available of %s; a start takes about %s", gb(facts.windowsFreeBytes).c_str(),
-                        gb(facts.windowsBytes).c_str(), gb(start).c_str());
+    item.value = format("%s available of %s; a start takes about %s%s", gb(facts.windowsFreeBytes).c_str(),
+                        gb(facts.windowsBytes).c_str(), gb(start).c_str(), source);
     if (facts.windowsBytes < start + kWindowsMarginBytes) {
         item.status = PcCheckItem::Status::Warning;
         item.fix = format("This machine has too little memory for the model: a start takes about %s, and it "
@@ -352,6 +421,44 @@ PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings)
     return item;
 }
 #endif
+
+} // namespace
+
+PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings)
+{
+    // The model on the GPU and the pinned tables.
+    const ServerNeed needs = need(settings);
+#ifdef _WIN32
+    return windowsCheck(facts, needs, shareRange(facts, needs), settings.tablesGpu, "");
+#else
+    return linuxCheck(facts, needs.deviceBytes + needs.pinnedBytes, "");
+#endif
+}
+
+PcCheckItem check(const MemoryPlan& plan)
+{
+    ServerNeed needs;
+    needs.deviceBytes = plan.deviceBytes;
+    needs.pinnedBytes = plan.pinnedBytes;
+#ifdef _WIN32
+    // The server's own range where it gave one; its rule otherwise.
+    ShareRange range = shareRange(plan.facts, needs);
+    if (plan.minShareGb > 0 && plan.maxShareGb > 0) {
+        range.minGb = plan.minShareGb;
+        range.maxGb = plan.maxShareGb;
+        range.windowsGb = range.installedGb - range.maxGb;
+    }
+    PcCheckItem item = windowsCheck(plan.facts, needs, range, plan.deviceTablesBytes > 0, kByThePlan);
+#else
+    PcCheckItem item = linuxCheck(plan.facts, needs.deviceBytes + needs.pinnedBytes, kByThePlan);
+#endif
+    // A start it says would fail: its sentence says what to change.
+    if (!plan.ok && item.status != PcCheckItem::Status::Unknown) {
+        item.status = PcCheckItem::Status::Warning;
+        item.fix = plan.error;
+    }
+    return item;
+}
 
 double legacyCacheGib(const MemoryFacts& facts, const ServerSettings& settings, const ServerOptions& options)
 {
@@ -389,6 +496,14 @@ std::optional<MemoryPlan> parsePlan(std::string_view json, std::string* error)
     plan.gpuShareUsedBytes = numberOf(system, "gpuShareUsed");
     plan.sharedGpuUsedBytes = numberOf(system, "sharedGpuMemoryUsed");
     plan.unified = boolOf(system, "unified");
+    const Json& running = member(system, "runningServer");
+    if (running.is_object()) {
+        plan.runningPid = static_cast<int>(numberOf(running, "pid"));
+        plan.runningCounted = boolOf(running, "counted");
+        plan.runningDeviceBytes = numberOf(running, "device");
+        plan.runningPinnedBytes = numberOf(running, "pinned");
+        plan.runningRamBytes = numberOf(running, "ram");
+    }
     const Json& needs = member(root, "need");
     plan.deviceBytes = numberOf(needs, "device");
     plan.pinnedBytes = numberOf(needs, "pinned");

@@ -190,7 +190,8 @@ constexpr const char* kOptionKeys[] = { "alias",           "images",       "imag
                                         "promptChunk",     "kv8",          "promptR16",
                                         "promptHc2",       "promptGdnc",   "promptK4x2",
                                         "promptA16",       "promptK8Min",  "copyWide",
-                                        "snapStride",      "hostCacheGib", "qsaKey16" };
+                                        "snapStride",      "hostCacheGib", "qsaKey16",
+                                        "snapshots",       "tablesGpu" };
 
 bool isOptionKey(const std::string& key)
 {
@@ -259,6 +260,10 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
     if (key == "hostCacheGib" && s.hostCacheGib > 0)
         return gibValue(s.hostCacheGib);
     if (key == "qsaKey16" && s.qsaKey16)
+        return OrderedJson(true);
+    if (key == "snapshots" && s.snapshots)
+        return OrderedJson(*s.snapshots);
+    if (key == "tablesGpu" && s.tablesGpu)
         return OrderedJson(true);
     return std::nullopt;
 }
@@ -422,6 +427,12 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
             problems.push_back("hostCacheGib is not a number of GiB or 0");
     }
     readSwitch("qsaKey16", &settings.qsaKey16);
+    // A number of resume points, 0 none; left out, or "auto" as the
+    // server's option has it, is the server's own choice.
+    if (const auto it = file.find("snapshots");
+        it == file.end() || !it->is_string() || toLower(trimmed(it->get<std::string>())) != "auto")
+        readOption(file, "snapshots", 0, L::kSnapshotsMax, &settings.snapshots, &problems);
+    readSwitch("tablesGpu", &settings.tablesGpu);
 
     if (warning && !problems.empty()) {
         std::string joined;

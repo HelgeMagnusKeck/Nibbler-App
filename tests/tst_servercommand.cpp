@@ -124,11 +124,16 @@ const std::string kHelp042 = kHelpBeforeK4x2On
       "                         up to 0.4.1 did by default\n";
 
 // The newest server, after 0.4.2: the same, and the faster hyper-connection
-// kernels for the 16-bit streams.
+// kernels for the 16-bit streams; after 0.4.5 (not yet released) the
+// lookup tables in the GPU share and the resume points' number too.
 const std::string kHelpNewest = kHelp042
     + "  --prompt-hc2           with --prompt-r16: those prompts' hyper-connection reads run the faster kernels\n"
       "                         (the fold once, cheaper gates): reads them a few % faster, changes the numbers in\n"
-      "                         the last bits (default: off)\n";
+      "                         the last bits (default: off)\n"
+      "  --tables-gpu           experimental, for machines with 64 GB: the model's lookup tables (embedding, n-gram\n"
+      "                         table, drafter codebooks, 20.3 GiB) go into the GPU's memory share instead of pinned\n"
+      "  --snapshots N|auto     resume points of the conversation cache: a saved conversation state (74.4 MiB of\n"
+      "                         pinned RAM each, up to 4 per conversation) from which a later turn goes on\n";
 
 // A server from before pictures: none of their options.
 const char* const kHelpOld =
@@ -287,7 +292,9 @@ NIBBLER_TEST_CASE(theNewestServerTakesThePromptChunkAndKv8)
     NIBBLER_VERIFY(options.supports("--qsa-key16"));
     NIBBLER_VERIFY(options.supports("--no-prompt-k4x2"));
     NIBBLER_VERIFY(options.supports("--prompt-hc2"));
-    NIBBLER_COMPARE(options.flags.size(), size_t(36));
+    NIBBLER_VERIFY(options.supports("--tables-gpu"));
+    NIBBLER_VERIFY(options.supports("--snapshots"));
+    NIBBLER_COMPARE(options.flags.size(), size_t(38));
     // 0.4.2: all of them but the faster hyper-connection kernels; their
     // second line starts with "(the fold": no option.
     NIBBLER_VERIFY(!installed042().supports("--prompt-hc2"));
@@ -784,6 +791,61 @@ NIBBLER_TEST_CASE(theSnapshotsTheRamCacheAndTheIndexCopyArePassedOnlyWhenOnAndTa
     }
 }
 
+// The resume points' number and the lookup tables in the GPU share: passed
+// where set, the number as it is (0 too), and only to a server that takes
+// them (after 0.4.5).
+NIBBLER_TEST_CASE(theResumePointsAndTheTablesOnTheGpuArePassedOnlyWhenSetAndTaken)
+{
+    const ServerLayout layout("C:/N");
+    // The defaults: the server's own choice of resume points, the tables
+    // pinned; neither passed.
+    const ServerSettings off;
+    NIBBLER_VERIFY(!off.snapshots);
+    NIBBLER_VERIFY(!off.tablesGpu);
+    for (const char* flag : { "--snapshots", "--tables-gpu" }) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, off, everything()), flag));
+        NIBBLER_VERIFY(ServerCommand::commandLine(layout, off, everything()).find(flag) == std::string::npos);
+    }
+
+    for (const int count : { 0, 8, 64 }) {
+        NIBBLER_DATA_ROW("--snapshots " + std::to_string(count));
+        ServerSettings s;
+        s.snapshots = count;
+        const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+        NIBBLER_COMPARE(countOf(args, "--snapshots"), 1);
+        NIBBLER_COMPARE(valueOf(args, "--snapshots"), std::to_string(count));
+        NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything())
+                           .find(" --snapshots " + std::to_string(count))
+                       != std::string::npos);
+        NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+    }
+
+    ServerSettings tables;
+    tables.tablesGpu = true;
+    const std::vector<std::string> args = ServerCommand::arguments(layout, tables, everything());
+    NIBBLER_COMPARE(countOf(args, "--tables-gpu"), 1);
+    // A flag alone, the last argument here.
+    NIBBLER_COMPARE(args.back(), std::string("--tables-gpu"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, tables, everything()).find(" --tables-gpu") != std::string::npos);
+
+    // The released servers do not take them, and would end at them: left
+    // out, and said.
+    ServerSettings both = tables;
+    both.snapshots = 8;
+    for (const ServerOptions& older : { installed042(), installed041(), installed030() }) {
+        const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, both, older);
+        NIBBLER_VERIFY(!has(olderArgs, "--snapshots"));
+        NIBBLER_VERIFY(!has(olderArgs, "--tables-gpu"));
+        NIBBLER_VERIFY(has(olderArgs, "--port"));
+        NIBBLER_COMPARE(ServerCommand::leftOut(both, older),
+                        (std::vector<std::string> { "--snapshots", "--tables-gpu" }));
+    }
+    // Nor before the server has said what it takes.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, both, ServerOptions()), "--snapshots"));
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, both, ServerOptions()), "--tables-gpu"));
+}
+
 NIBBLER_TEST_CASE(shortPromptsOnTheEightBitPathArePassedOnlyWhenOnAndTaken)
 {
     const ServerLayout layout("C:/N");
@@ -999,9 +1061,12 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(now.supports("--no-prompt-k4x2"));
     NIBBLER_VERIFY(now.supports("--prompt-hc2"));
     NIBBLER_VERIFY(now.supports("--plan"));
+    NIBBLER_VERIFY(now.supports("--snapshots"));
+    NIBBLER_VERIFY(now.supports("--tables-gpu"));
     NIBBLER_VERIFY(now.supports("--alias"));
 
-    // 0.4.2: all but the faster hyper-connection kernels and the dry run.
+    // 0.4.2: all but the faster hyper-connection kernels, the dry run, the
+    // resume points' number and the tables in the GPU share.
     setVariable("FAKE_NIBBLER_HELP", "0.4.2");
     const ServerOptions v042 = ServerOptions::probe(exe, &why);
     setVariable("FAKE_NIBBLER_HELP", nullptr);
@@ -1010,7 +1075,9 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(v042.supports("--prompt-r16"));
     NIBBLER_VERIFY(!v042.supports("--prompt-hc2"));
     NIBBLER_VERIFY(!v042.supports("--plan"));
-    NIBBLER_COMPARE(v042.flags.size() + 2, now.flags.size());
+    NIBBLER_VERIFY(!v042.supports("--snapshots"));
+    NIBBLER_VERIFY(!v042.supports("--tables-gpu"));
+    NIBBLER_COMPARE(v042.flags.size() + 4, now.flags.size());
 
     setVariable("FAKE_NIBBLER_HELP", "0.4.1");
     const ServerOptions v041 = ServerOptions::probe(exe, &why);
@@ -1021,7 +1088,7 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(!v041.supports("--no-prompt-k4x2"));
     NIBBLER_VERIFY(!v041.supports("--prompt-hc2"));
     NIBBLER_VERIFY(!v041.supports("--plan"));
-    NIBBLER_COMPARE(v041.flags.size() + 3, now.flags.size());
+    NIBBLER_COMPARE(v041.flags.size() + 5, now.flags.size());
 
     setVariable("FAKE_NIBBLER_HELP", "0.3.0");
     const ServerOptions v030 = ServerOptions::probe(exe, &why);

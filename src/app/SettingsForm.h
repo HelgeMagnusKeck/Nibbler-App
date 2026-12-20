@@ -38,6 +38,8 @@ enum class SettingsField {
     Ctx,
     Slots,
     KvGib,
+    Snapshots,
+    TablesGpu,
     W4File,
     PromptK8,
     PromptChunk,
@@ -88,6 +90,12 @@ struct SettingsForm {
     // The server sizes the cache; `kvGib` is kept for when it is off.
     bool kvAuto = true;
     std::string kvGib;
+    // Resume points of the conversation cache; empty is the server's own
+    // choice (snapshots).
+    std::string snapshots;
+    // The lookup tables in the GPU's share (tablesGpu): experimental, for
+    // PCs with 64 GB.
+    bool tablesGpu = false;
     std::string w4File;
     // "", "on" or "off".
     std::string promptK8;
@@ -174,6 +182,15 @@ struct SettingsForm {
     // The presets in the drop-down's order, and their names there.
     static const std::vector<PerformancePreset>& performancePresets();
     static const char* presetName(PerformancePreset preset);
+
+    // ---- the settings for PCs with 64 GB (experimental) ----
+    // The server's docs/memory.md, "64 GB machines": the lookup tables in
+    // the GPU's share (which needs a 48 GB share), 64K tokens of context,
+    // one request at once, the 8-bit conversation cache of 1 GiB, no
+    // pictures and 8 resume points. Applying them sets those fields and no
+    // other; whether the form has them all.
+    void apply64GbSettings();
+    bool has64GbSettings() const;
 };
 
 } // namespace nibbler

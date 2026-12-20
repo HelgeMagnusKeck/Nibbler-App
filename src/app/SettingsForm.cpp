@@ -1,6 +1,7 @@
 #include "SettingsForm.h"
 
 #include "server/ServerCommand.h"
+#include "server/ServerMemory.h"
 
 #include <cctype>
 #include <charconv>
@@ -159,6 +160,8 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.slots = std::to_string(s.slots);
     form.kvAuto = s.kvGib <= 0.0;
     form.kvGib = form.kvAuto ? std::string() : ServerCommand::numberText(s.kvGib);
+    form.snapshots = optionalText(s.snapshots);
+    form.tablesGpu = s.tablesGpu;
     form.w4File = s.w4File;
     form.promptK8 = s.promptK8;
     form.images = s.images;
@@ -202,6 +205,8 @@ bool SettingsForm::isDefault(SettingsField field) const
     case SettingsField::Ctx: return trimmed(ctx) == d.ctx;
     case SettingsField::Slots: return trimmed(slots) == d.slots;
     case SettingsField::KvGib: return kvAuto;
+    case SettingsField::Snapshots: return trimmed(snapshots).empty();
+    case SettingsField::TablesGpu: return tablesGpu == d.tablesGpu;
     case SettingsField::W4File: return unquoted(w4File).empty();
     case SettingsField::PromptK8: return promptK8.empty();
     case SettingsField::Images: return images == d.images;
@@ -248,6 +253,8 @@ void SettingsForm::resetField(SettingsField field)
         kvAuto = true;
         kvGib.clear();
         break;
+    case SettingsField::Snapshots: snapshots.clear(); break;
+    case SettingsField::TablesGpu: tablesGpu = d.tablesGpu; break;
     case SettingsField::W4File: w4File.clear(); break;
     case SettingsField::PromptK8: promptK8.clear(); break;
     case SettingsField::Images: images = d.images; break;
@@ -319,6 +326,11 @@ std::string SettingsForm::problem(SettingsField field,
             return "Enter a number of GiB from 0.5 to 64, or leave it empty.";
         return {};
     }
+    case SettingsField::Snapshots:
+        if (!trimmed(snapshots).empty() && !inRange(snapshots, 0, L::kSnapshotsMax))
+            return "Enter a whole number from 0 to " + std::to_string(L::kSnapshotsMax)
+                 + ", or leave it empty.";
+        return {};
     case SettingsField::HostCacheGib: {
         if (trimmed(hostCacheGib).empty())
             return {};
@@ -388,6 +400,7 @@ std::string SettingsForm::problem(SettingsField field,
     case SettingsField::CopyWide:
     case SettingsField::SnapStride:
     case SettingsField::QsaKey16:
+    case SettingsField::TablesGpu:
         return {};
     }
     return {};
@@ -465,6 +478,8 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     if (ok(SettingsField::HostCacheGib))
         s.hostCacheGib = trimmed(hostCacheGib).empty() ? 0.0 : *decimalNumber(hostCacheGib);
     s.qsaKey16 = qsaKey16;
+    optional(SettingsField::Snapshots, snapshots, s.snapshots);
+    s.tablesGpu = tablesGpu;
     return s;
 }
 
@@ -494,6 +509,8 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::SnapStride: return "--snap-stride";
     case SettingsField::HostCacheGib: return "--host-cache-gib";
     case SettingsField::QsaKey16: return "--qsa-key16";
+    case SettingsField::Snapshots: return "--snapshots";
+    case SettingsField::TablesGpu: return "--tables-gpu";
     default: return "";
     }
 }
@@ -503,7 +520,8 @@ const std::vector<SettingsField>& SettingsForm::allFields()
     static const std::vector<SettingsField> fields = {
         SettingsField::Port,           SettingsField::Lan,          SettingsField::ApiKey,
         SettingsField::AllowedHosts,   SettingsField::TrustedOrigins, SettingsField::Ctx,
-        SettingsField::Slots,          SettingsField::KvGib,        SettingsField::W4File,
+        SettingsField::Slots,          SettingsField::KvGib,        SettingsField::Snapshots,
+        SettingsField::TablesGpu,      SettingsField::W4File,
         SettingsField::PromptK8,       SettingsField::PromptChunk,  SettingsField::Kv8,
         SettingsField::PromptR16,      SettingsField::PromptHc2,    SettingsField::PromptGdnc,
         SettingsField::PromptK4x2,     SettingsField::PromptA16,    SettingsField::PromptK8Min,
@@ -611,6 +629,31 @@ const char* SettingsForm::presetName(PerformancePreset preset)
     case PerformancePreset::Custom: return "Custom";
     }
     return "";
+}
+
+void SettingsForm::apply64GbSettings()
+{
+    // The server's docs/memory.md's start for 64 GB: the settings the form
+    // takes from it, the rest left as they are.
+    const SettingsForm recipe = fromSettings(ServerMemory::sixtyFourGbSettings());
+    tablesGpu = recipe.tablesGpu;
+    ctx = recipe.ctx;
+    slots = recipe.slots;
+    kv8 = recipe.kv8;
+    kvAuto = recipe.kvAuto;
+    kvGib = recipe.kvGib;
+    images = recipe.images;
+    snapshots = recipe.snapshots;
+}
+
+bool SettingsForm::has64GbSettings() const
+{
+    // As the server would be started: what is typed, read as it is saved.
+    const ServerSettings now = toSettings();
+    const ServerSettings recipe = ServerMemory::sixtyFourGbSettings();
+    return valid() && now.tablesGpu == recipe.tablesGpu && now.ctx == recipe.ctx && now.slots == recipe.slots
+           && now.kv8 == recipe.kv8 && now.kvGib == recipe.kvGib && now.images == recipe.images
+           && now.snapshots == recipe.snapshots;
 }
 
 } // namespace nibbler

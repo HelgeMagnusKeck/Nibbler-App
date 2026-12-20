@@ -94,7 +94,9 @@ MemoryPlan asIfUnloaded(const MemoryPlan& plan);
 
 // The bars, the verdict and the figures of a plan; `loaded`: made with the
 // model loaded (judged against the whole share and the whole mappable
-// part, the cache estimated).
+// part, the cache estimated) -- unless the server counted the running one
+// as stopped (plan.runningCounted): its plan is that of the model not
+// loaded, taken as it is, and the picture's `loaded` is false.
 MemoryPicture picture(const MemoryPlan& plan, bool loaded = false);
 
 // What a change does to the GPU's memory and the pinned memory, from
@@ -124,9 +126,11 @@ std::string deltaText(const Delta& delta);
 class MemoryPreview : public Object
 {
 public:
-    // Runs one plan: blocking, on the worker thread; `cancelled` turns
-    // true once it is to stop. The real one is ServerMemory::runPlan().
-    using Runner = std::function<std::optional<MemoryPlan>(const ServerSettings& settings, std::string* error,
+    // Runs one plan: blocking, on the worker thread; `extra`: arguments
+    // after the settings' own (Request::extra); `cancelled` turns true
+    // once it is to stop. The real one is ServerMemory::runPlan().
+    using Runner = std::function<std::optional<MemoryPlan>(const ServerSettings& settings,
+                                                           const std::vector<std::string>& extra, std::string* error,
                                                            const std::function<bool()>& cancelled)>;
 
     struct Request {
@@ -136,6 +140,9 @@ public:
         ServerOptions options;
         // Made while the model is loaded: plans of then and of now differ.
         bool loaded = false;
+        // The arguments to pass after a plan's settings, for each: part of
+        // what the plan is had for. None where empty.
+        std::function<std::vector<std::string>(const ServerSettings&)> extra;
         Runner run;
     };
 
@@ -175,6 +182,7 @@ private:
         Slot slot;
         std::string key;
         ServerSettings settings;
+        std::vector<std::string> extra;
     };
     struct Job {
         uint64_t generation = 0;
@@ -190,7 +198,7 @@ private:
     void start(Job job);
     void take(uint64_t generation, const Item& item, std::optional<MemoryPlan> plan, const std::string& error);
     void finished();
-    std::string keyOf(const ServerSettings& settings) const;
+    std::string keyOf(const ServerSettings& settings, const std::vector<std::string>& extra) const;
     const MemoryPlan* kept(const std::string& key);
 
     Timer m_timer;

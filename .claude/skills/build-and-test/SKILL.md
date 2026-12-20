@@ -127,7 +127,8 @@ A test executable that aborts leaves its `TempDir`s and
   either; and
   `FAKE_NIBBLER_HELP=old` one from before 0.2, without any picture
   option (`--no-vision`, `--image-*`, `--no-image-fetch`).
-  `FAKE_NIBBLER_HELP=0.4.2` is the released 0.4.2, without `--prompt-hc2`
+  `FAKE_NIBBLER_HELP=0.4.2` is the released 0.4.2, without `--snapshots`,
+  `--tables-gpu` (both unreleased, in the newest stage) or `--prompt-hc2`
   and `--plan`, and `0.4.1` one without `--no-prompt-k4x2` either; the
   list at the top of `tests\fake_nibbler\main.cpp` has them all. An
   option of a server not yet released goes in the fake's newest stage
@@ -276,7 +277,12 @@ and the mark's shape (white, centred, two cells across and down with
 their sides on whole pixels, the bottom-right one a ring round an open
 hole at every size); rebuild after
 regenerating, since the icon is compiled into `Nibbler.exe` (and the
-installer and the shortcuts take it from there).
+installer and the shortcuts take it from there). It also writes
+`packaging/linux/nibbler-app-<size>.png`, the Linux desktop's icon: the
+mark on a dark rounded backplate, which `publish/Linux/package.sh` packs.
+Re-running it rewrites the .ico with the same pixels but other bytes
+(zlib differs between Python builds): keep the old file unless the mark
+changed.
 
 Windows caches icons by the program's path: after reinstalling with a
 new icon, a copy of Nibbler started before still shows the old one on

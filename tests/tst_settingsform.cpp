@@ -4,6 +4,7 @@
 #include "app/SettingsForm.h"
 
 #include <iterator>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -35,6 +36,7 @@ std::string& textOf(SettingsForm& form, SettingsField field)
     case SettingsField::Ctx: return form.ctx;
     case SettingsField::Slots: return form.slots;
     case SettingsField::KvGib: return form.kvGib;
+    case SettingsField::Snapshots: return form.snapshots;
     case SettingsField::HostCacheGib: return form.hostCacheGib;
     case SettingsField::W4File: return form.w4File;
     case SettingsField::ImageMaxPixels: return form.imageMaxPixels;
@@ -95,6 +97,8 @@ ServerSettings everythingSet()
     s.snapStride = true;
     s.hostCacheGib = 8;
     s.qsaKey16 = true;
+    s.snapshots = 16;
+    s.tablesGpu = true;
     return s;
 }
 
@@ -135,10 +139,12 @@ NIBBLER_TEST_CASE(theDefaultsAreTheServers)
     // own.
     NIBBLER_VERIFY(!form.snapStride);
     NIBBLER_VERIFY(!form.qsaKey16);
+    // The tables pinned; the resume points the server's own choice.
+    NIBBLER_VERIFY(!form.tablesGpu);
     for (const std::string* text :
          { &form.apiKey, &form.allowedHosts, &form.trustedOrigins, &form.w4File, &form.promptK8,
            &form.imageMaxPixels, &form.imageCacheMib, &form.thinkingLoop, &form.answerRoom,
-           &form.alias, &form.buildInfo, &form.hostCacheGib })
+           &form.alias, &form.buildInfo, &form.hostCacheGib, &form.snapshots })
         NIBBLER_COMPARE(*text, std::string());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -487,6 +493,8 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_VERIFY(form.snapStride);
     NIBBLER_COMPARE(form.hostCacheGib, std::string("8"));
     NIBBLER_VERIFY(form.qsaKey16);
+    NIBBLER_COMPARE(form.snapshots, std::string("16"));
+    NIBBLER_VERIFY(form.tablesGpu);
     NIBBLER_VERIFY(form.valid());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -647,6 +655,7 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreSwitches)
         { SettingsField::CopyWide, &SettingsForm::copyWide, &ServerSettings::copyWide },
         { SettingsField::SnapStride, &SettingsForm::snapStride, &ServerSettings::snapStride },
         { SettingsField::QsaKey16, &SettingsForm::qsaKey16, &ServerSettings::qsaKey16 },
+        { SettingsField::TablesGpu, &SettingsForm::tablesGpu, &ServerSettings::tablesGpu },
     };
     for (const Row& row : rows) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(row.field)));
@@ -704,6 +713,96 @@ NIBBLER_TEST_CASE(theTwoTermExpertsAreASwitchThatIsOnByDefault)
     NIBBLER_VERIFY(form.toSettings(off).promptK4x2);
 }
 
+// The resume points: empty is the server's own choice; a whole number from
+// 0 (none) to the settings' most is passed as it is.
+NIBBLER_TEST_CASE(theResumePointsAreANumberOrTheServersChoice)
+{
+    const std::string message = "Enter a whole number from 0 to 256, or leave it empty.";
+    checkCases({
+        { SettingsField::Snapshots, "", "" },
+        { SettingsField::Snapshots, "  ", "" },
+        { SettingsField::Snapshots, "0", "" },
+        { SettingsField::Snapshots, "8", "" },
+        { SettingsField::Snapshots, " 64 ", "" },
+        { SettingsField::Snapshots, "256", "" },
+        { SettingsField::Snapshots, "257", message.c_str() },
+        { SettingsField::Snapshots, "-1", message.c_str() },
+        { SettingsField::Snapshots, "8.5", message.c_str() },
+        { SettingsField::Snapshots, "auto", message.c_str() },
+    });
+
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.isDefault(SettingsField::Snapshots));
+    NIBBLER_VERIFY(!form.toSettings().snapshots);
+    // Nought is a value: no resume points at all.
+    form.snapshots = "0";
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::Snapshots));
+    const ServerSettings none = form.toSettings();
+    NIBBLER_VERIFY(none.snapshots == std::optional<int>(0));
+    ServerSettings rest = none;
+    rest.snapshots.reset();
+    NIBBLER_VERIFY(rest == ServerSettings());
+    NIBBLER_COMPARE(SettingsForm::fromSettings(none).snapshots, std::string("0"));
+    // A number with a problem keeps what was saved.
+    form.snapshots = "lots";
+    NIBBLER_VERIFY(form.toSettings(none).snapshots == std::optional<int>(0));
+    form.resetField(SettingsField::Snapshots);
+    NIBBLER_COMPARE(form.snapshots, std::string());
+    NIBBLER_VERIFY(!form.toSettings(none).snapshots);
+}
+
+// The settings for PCs with 64 GB: the server's docs/memory.md's start,
+// filled in over whatever was there, every other field left as it was.
+NIBBLER_TEST_CASE(the64GbSettingsFillInTheServersRecipe)
+{
+    SettingsForm form = SettingsForm::fromSettings(everythingSet());
+    form.ctx = "1048576";
+    form.slots = "8";
+    form.kvAuto = true;
+    form.kvGib.clear();
+    form.images = true;
+    form.kv8 = false;
+    form.tablesGpu = false;
+    form.snapshots.clear();
+    NIBBLER_VERIFY(!form.has64GbSettings());
+    const SettingsForm before = form;
+
+    form.apply64GbSettings();
+    NIBBLER_VERIFY(form.has64GbSettings());
+    NIBBLER_VERIFY(form.valid());
+    const ServerSettings s = form.toSettings();
+    NIBBLER_VERIFY(s.tablesGpu);
+    NIBBLER_COMPARE(s.ctx, 65536);
+    NIBBLER_COMPARE(s.slots, 1);
+    NIBBLER_VERIFY(s.kv8);
+    NIBBLER_COMPARE(s.kvGib, 1.0);
+    NIBBLER_VERIFY(!s.images);
+    NIBBLER_VERIFY(s.snapshots == std::optional<int>(8));
+    NIBBLER_VERIFY(!form.kvAuto);
+    NIBBLER_COMPARE(form.kvGib, std::string("1"));
+
+    // Nothing else moved: the recipe's fields put back, the form is what it was.
+    SettingsForm back = form;
+    back.ctx = before.ctx;
+    back.slots = before.slots;
+    back.kvAuto = before.kvAuto;
+    back.kvGib = before.kvGib;
+    back.images = before.images;
+    back.kv8 = before.kv8;
+    back.tablesGpu = before.tablesGpu;
+    back.snapshots = before.snapshots;
+    NIBBLER_VERIFY(back == before);
+
+    // Any of them changed after, and it is no longer the recipe.
+    form.slots = "2";
+    NIBBLER_VERIFY(!form.has64GbSettings());
+    form.apply64GbSettings();
+    form.snapshots = "16";
+    NIBBLER_VERIFY(!form.has64GbSettings());
+    // The defaults are not it.
+    NIBBLER_VERIFY(!SettingsForm::defaults().has64GbSettings());
+}
+
 NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
 {
     struct Row {
@@ -719,6 +818,8 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         { SettingsField::Ctx, "" },
         { SettingsField::Slots, "" },
         { SettingsField::KvGib, "" },
+        { SettingsField::Snapshots, "--snapshots" },
+        { SettingsField::TablesGpu, "--tables-gpu" },
         { SettingsField::W4File, "" },
         // An environment variable, not an option.
         { SettingsField::PromptK8, "" },

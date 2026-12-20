@@ -156,11 +156,11 @@ GLFWwindow* openMainWindow(const std::string& title, const Size& size)
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     // The window's icon, for the dock and the window switcher: no
     // executable carries one here, so the mark is drawn at the sizes they
-    // ask for.
+    // ask for, on its backplate as the launcher's icon has it.
     {
         std::vector<NibblerLinux::IconPixels> icons;
         for (const int size : { 16, 24, 32, 48, 64, 128, 256 })
-            icons.push_back(NibblerLinux::applicationIcon(size));
+            icons.push_back(NibblerLinux::applicationIconOnPlate(size));
         std::vector<GLFWimage> images;
         for (NibblerLinux::IconPixels& icon : icons)
             images.push_back(GLFWimage { icon.width, icon.height, icon.rgba.data() });

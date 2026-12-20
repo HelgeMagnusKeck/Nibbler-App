@@ -192,6 +192,17 @@ struct ServerSettings {
     // faster at long context, the same tokens; the copy takes about 5 % of
     // the conversation cache, so a little less context fits.
     bool qsaKey16 = false;
+    // Resume points of the conversation cache: saved conversation states
+    // (74.4 MiB of pinned memory each) a later turn goes on from instead
+    // of reading the whole conversation again (snapshots, --snapshots N);
+    // 0 none. Empty: the server's own choice (auto: 32, 64 where there is
+    // room, fewer where short), which leaves the key out of settings.json.
+    std::optional<int> snapshots;
+    // The model's lookup tables (20.3 GiB) in the GPU's memory share
+    // rather than pinned Windows RAM, of which the GPU can map only a part
+    // (tablesGpu, --tables-gpu): experimental, for PCs with 64 GB, whose
+    // share then has to be about 20 GiB larger. The same tokens.
+    bool tablesGpu = false;
 
     bool operator==(const ServerSettings&) const = default;
 };
@@ -253,6 +264,10 @@ inline constexpr int kSnapStride = 8192;
 // runs, so the settings hold it to 32 GiB (1 GiB holds about 92K tokens
 // with the 8-bit cache).
 inline constexpr double kHostCacheGibMax = 32.0;
+// Resume points the settings take: the server takes any number, but each
+// holds 74.4 MiB of pinned memory for as long as it runs, so the settings
+// hold it to 256 (18.6 GiB); its own choice is 64 at most.
+inline constexpr int kSnapshotsMax = 256;
 // Text the server is given on its command line: a model name, a build
 // line, a key, a host name. Longer is a mistake, not a setting.
 inline constexpr int kTextMaxLength = 256;

@@ -2,6 +2,7 @@
 """Draws Nibbler's application icon and writes it to
 
   packaging/windows/Nibbler.ico
+  packaging/linux/nibbler-app-<size>.png   (the Linux desktop's, on a backplate)
 
 Run it after changing the mark, and commit what it writes. It needs
 nothing beyond Python's standard library:  python tools/make-icons.py
@@ -39,6 +40,18 @@ Windows 11's conventions for an application icon, which the file follows:
   icon at 100 %) to 256 (Explorer's largest view).
 - Each image stored as a PNG inside the .ico, 32-bit RGBA with straight
   alpha, which Windows reads at every size.
+
+On Linux the desktop's icon (the launcher's, from packaging/linux, which
+publish/Linux/package.sh packs; the window's, which the application draws
+the same way in NativeAppIconLinux.cpp) stands the white mark on a
+backplate: GNOME's docks and launchers may be light, where a white glyph
+alone is lost. The plate is a rounded square in the application's own dark
+ground (#202020, the Dark theme's window), 64 in from the edge on the
+design grid with corners of 180; the mark is drawn, as above, on the 768
+square 128 in from the edge, its hollow cell showing the plate. Both
+insets are whole pixels at every size, so the mark keeps its crisp sides.
+
+Numbers are rounded half up throughout, as the application's C++ does.
 """
 
 import math
@@ -48,12 +61,18 @@ import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT = os.path.join(REPO, 'packaging', 'windows', 'Nibbler.ico')
+LINUX_OUTPUT = os.path.join(REPO, 'packaging', 'linux')
 
 # The sizes Windows 11 asks for across its scale factors, from a small
 # icon at 100 % (16) to Explorer's largest view (256).
 SIZES = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256]
 
+# The sizes of the Linux desktop's icon theme (hicolor) that the archive
+# installs.
+LINUX_SIZES = [16, 24, 32, 48, 64, 96, 128, 256]
+
 WHITE = (255, 255, 255)
+PLATE = (0x20, 0x20, 0x20)
 
 # ----------------------------------------------------------------------
 # The mark on its design grid, DESIGN across.
@@ -64,6 +83,15 @@ MARGIN = 120.0         # clear on every side
 GAP = 120.0            # between the cells
 CORNER = 90.0          # a cell's corner radius; the ring's outer one too
 RING = 60.0            # the hollow cell's ring; its hole's corners CORNER - RING
+PLATE_INSET = 64.0     # Linux: the backplate's edge, in from the canvas's
+PLATE_CORNER = 180.0   # its corner radius
+MARK_INSET = 128.0     # the square the mark is drawn on, in from the canvas's
+
+
+def whole(x):
+    """`x` rounded half up to a whole number (C's lround for x >= 0), not
+    to even as Python's round() does."""
+    return int(math.floor(x + 0.5))
 
 
 def grid(size):
@@ -73,11 +101,11 @@ def grid(size):
     margins match on an even canvas), the cells take what is left, the ring
     is at least a pixel."""
     scale = size / DESIGN
-    margin = max(1, round(MARGIN * scale))
-    gap = max(2, 2 * round(GAP * scale / 2))
+    margin = max(1, whole(MARGIN * scale))
+    gap = max(2, 2 * whole(GAP * scale / 2))
     cell = (size - 2 * margin - gap) // 2
     margin = (size - gap - 2 * cell) // 2
-    ring = max(1, round(RING * scale))
+    ring = max(1, whole(RING * scale))
     return margin, gap, cell, ring
 
 
@@ -98,15 +126,16 @@ def rounded_square(x, y, left, top, side, radius):
 
 
 class Mark:
-    """The mark laid out on the canvas `size` across."""
+    """The mark laid out on the square `size` across whose corner is
+    `offset` in from the canvas's."""
 
-    def __init__(self, size):
+    def __init__(self, size, offset=0):
         margin, gap, cell, ring = grid(size)
         self.cell = cell
         self.ring = ring
         self.corner = cell * CORNER / 332.0
         self.inner_corner = max(0.0, self.corner - ring)
-        near, far = margin, margin + cell + gap
+        near, far = offset + margin, offset + margin + cell + gap
         self.solid = [(near, near), (far, near), (near, far)]
         self.hollow = (far, far)
 
@@ -126,28 +155,68 @@ class Mark:
         return self.distance(x, y) < 0
 
 
+def coverage(distance, px, py, n):
+    """The share of pixel (px, py) inside the shape whose signed distance
+    `distance` gives, 0 to 255. Samples a side within a pixel the edge
+    crosses, `n` of them: a straight side lies on a pixel's border and so
+    between samples, so the pixels either side of it come out solid and
+    clear."""
+    d = distance(px + 0.5, py + 0.5)
+    if d <= -0.75:
+        return 255
+    if d >= 0.75:
+        return 0
+    offsets = [(i + 0.5) / n for i in range(n)]
+    covered = sum(distance(px + sx, py + sy) < 0 for sy in offsets for sx in offsets)
+    return whole(255 * covered / (n * n))
+
+
+def samples(size):
+    """Samples a side in a pixel an edge crosses: finer for the small icons,
+    whose every pixel shows."""
+    return 16 if size <= 64 else 8
+
+
 def render(size):
     """The icon at `size`, as rows of straight-alpha RGBA bytes."""
     mark = Mark(size)
-    # Samples a side within a pixel the edge crosses: finer for the small
-    # icons, whose every pixel shows. A straight side lies on a pixel's
-    # border and so between samples: the pixels either side of it come out
-    # solid and clear.
-    n = 16 if size <= 64 else 8
-    offsets = [(i + 0.5) / n for i in range(n)]
+    n = samples(size)
     rows = []
     for py in range(size):
         row = bytearray()
         for px in range(size):
-            d = mark.distance(px + 0.5, py + 0.5)
-            if d <= -0.75:
-                alpha = 255
-            elif d >= 0.75:
-                alpha = 0
-            else:
-                covered = sum(mark.inside(px + sx, py + sy) for sy in offsets for sx in offsets)
-                alpha = round(255 * covered / (n * n))
+            alpha = coverage(mark.distance, px, py, n)
             row += bytes(WHITE + (alpha,)) if alpha else bytes(4)
+        rows.append(bytes(row))
+    return rows
+
+
+def render_on_plate(size):
+    """The Linux desktop's icon at `size`: the white mark over the
+    backplate, as rows of straight-alpha RGBA bytes."""
+    scale = size / DESIGN
+    plate_inset = whole(PLATE_INSET * scale)
+    mark_inset = whole(MARK_INSET * scale)
+    plate_side = size - 2 * plate_inset
+    plate_corner = PLATE_CORNER * scale
+    mark = Mark(size - 2 * mark_inset, mark_inset)
+
+    def plate(x, y):
+        return rounded_square(x, y, plate_inset, plate_inset, plate_side, plate_corner)
+
+    n = samples(size)
+    rows = []
+    for py in range(size):
+        row = bytearray()
+        for px in range(size):
+            a = coverage(plate, px, py, n) / 255
+            if a <= 0:
+                row += bytes(4)
+                continue
+            m = coverage(mark.distance, px, py, n) / 255
+            alpha = m + a * (1 - m)
+            row += bytes([whole((255 * m + c * a * (1 - m)) / alpha) for c in PLATE]
+                         + [whole(255 * alpha)])
         rows.append(bytes(row))
     return rows
 
@@ -190,6 +259,12 @@ def main():
     with open(OUTPUT, 'wb') as f:
         f.write(ico(images))
     print('%s: %s px' % (os.path.relpath(OUTPUT, REPO), ', '.join(str(s) for s in SIZES)))
+    os.makedirs(LINUX_OUTPUT, exist_ok=True)
+    for size in LINUX_SIZES:
+        with open(os.path.join(LINUX_OUTPUT, 'nibbler-app-%d.png' % size), 'wb') as f:
+            f.write(png(render_on_plate(size)))
+    print('%s: nibbler-app-<size>.png at %s px, on the backplate'
+          % (os.path.relpath(LINUX_OUTPUT, REPO), ', '.join(str(s) for s in LINUX_SIZES)))
     for size in SIZES:
         margin, gap, cell, ring = grid(size)
         print('  %3d px: margin %d, gap %d, cells %d, ring %d, hole %d'

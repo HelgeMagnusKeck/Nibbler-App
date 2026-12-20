@@ -53,7 +53,10 @@ class Window;
 //   4. Done     -- where Nibbler lives now, whether the model fits this
 //                  PC's memory as it is (the server's dry run, where it
 //                  has one; the PC check's word otherwise), and whether to
-//                  load it.
+//                  load it. On a PC with 64 GB the setup saves the
+//                  server's settings for it as soon as the server is
+//                  installed (unless the user has settings of their own),
+//                  and this step says so.
 //
 // The jobs run in ServerController; this page shows them and follows
 // them. A step that is done already -- the server installed, the model in
@@ -125,6 +128,16 @@ private:
     // installation's; "" where the manifest offers no choice.
     std::string selectedCheckpoint() const;
     void refreshFooter();
+    // On a PC with 64 GB (the PC check says so), once the server is
+    // installed and has said which options it takes: the server's
+    // settings for 64 GB (ServerMemory::sixtyFourGb) saved, those it
+    // takes, where the saved settings are not the user's own. True where
+    // they were saved now.
+    bool applySixtyFourGb();
+    // The Done step's line on those settings: used, the options missing
+    // where the server is older, or the user's own kept; with the open
+    // issue. "" for other PCs. Sets m_sixtyFourGbCaution.
+    std::string sixtyFourGbLine();
 
     void changeInstallFolder();
     void chooseModelFolder();
@@ -277,6 +290,10 @@ private:
     Label* m_memoryTitle;
     Label* m_memoryDetail;
     PushButton* m_memoryAgain;
+    // A PC with 64 GB: what became of the settings for it.
+    Label* m_sixtyFourGb;
+    bool m_sixtyFourGbCaution = false;
+    std::string m_sixtyFourGbError;
     CheckBox* m_loadNow;
     CheckBox* m_loadOnStart;
     // The plan's verdict last shown, so a plan that says no unticks "Load

@@ -125,6 +125,7 @@ std::string* textOf(SettingsForm& form, SettingsField field)
     case SettingsField::Ctx: return &form.ctx;
     case SettingsField::Slots: return &form.slots;
     case SettingsField::KvGib: return &form.kvGib;
+    case SettingsField::Snapshots: return &form.snapshots;
     case SettingsField::HostCacheGib: return &form.hostCacheGib;
     case SettingsField::W4File: return &form.w4File;
     case SettingsField::ImageMaxPixels: return &form.imageMaxPixels;
@@ -156,6 +157,7 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::CopyWide: return &form.copyWide;
     case SettingsField::SnapStride: return &form.snapStride;
     case SettingsField::QsaKey16: return &form.qsaKey16;
+    case SettingsField::TablesGpu: return &form.tablesGpu;
     default: return nullptr;
     }
 }
@@ -223,6 +225,23 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                "The GPU memory for conversations, in GiB. Empty: the server sizes it from the "
                "memory that is free.",
                kNumberWidth, "Automatic");
+    addTextRow(model, SettingsField::Snapshots, "Resume points (snapshots)",
+               "Saved states of conversations, from which a later turn goes on in about 0.06 s instead of "
+               "reading the whole conversation again: what resumes a cached conversation. Each takes 74.4 MiB "
+               "of pinned memory while the server runs. 0: none, every turn reads its whole prompt again. "
+               "Empty: the server chooses (32, or 64 where there is room; fewer where memory is short).",
+               kNumberWidth, "Automatic");
+#ifdef _WIN32
+    addSwitchRow(model, SettingsField::TablesGpu, "Lookup tables in the GPU share (experimental, for 64 GB machines)",
+                 "Keeps the model's lookup tables (20.3 GiB) in the GPU's memory share instead of pinned Windows "
+                 "RAM, of which the GPU can map only a part. The share then needs about 20 GiB more: 48 GB on a "
+                 "PC with 64 GB. The same answers at the same speed. Default: off.");
+#else
+    addSwitchRow(model, SettingsField::TablesGpu, "Lookup tables in the GPU share (experimental, for 64 GB machines)",
+                 "Keeps the model's lookup tables (20.3 GiB) in the GPU's memory instead of pinned memory. On "
+                 "the DGX Spark, where the system and the GPU share one memory, it changes nothing. The same "
+                 "answers at the same speed. Default: off.");
+#endif
     {
         // The W4 file: its path, and Windows' file picker for it.
         Widget* pick = PageKit::row(nullptr, controls.spacingSmall);
@@ -240,6 +259,34 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
         // A path can be longer than a name.
         path->setMaxLength(1024);
         m_browse->clicked.connect(this, [this] { browseW4File(); });
+    }
+    {
+        // The server's start for 64 GB, filled in at a click and kept
+        // with Save, as the presets set the Performance card's switches.
+        m_apply64Gb = new PushButton("Apply", PushButton::Kind::Standard);
+#ifdef _WIN32
+        const char* note =
+            "Fills in what a PC with 64 GB needs: the lookup tables in the GPU share, 64K tokens of context, "
+            "one request at once, an 8-bit conversation cache of 1 GiB, no pictures and 8 resume points; Save "
+            "keeps them. Set the GPU's memory share to 48 GB in the NVIDIA app first (System > Advanced > GPU "
+            "memory). Not yet tested on such a PC, and the start may still fail while it builds its CUDA graphs "
+            "(being fixed).";
+#else
+        const char* note =
+            "Fills in what a machine with 64 GB needs: the lookup tables in the GPU share, 64K tokens of "
+            "context, one request at once, an 8-bit conversation cache of 1 GiB, no pictures and 8 resume "
+            "points; Save keeps them. Not yet tested on such a machine, and the start may still fail while it "
+            "builds its CUDA graphs (being fixed).";
+#endif
+        addPart(model, "Settings for 64 GB machines (experimental)", note, m_apply64Gb, nullptr,
+                &m_apply64GbMessage);
+        m_apply64Gb->clicked.connect(this, [this] {
+            m_form.apply64GbSettings();
+            m_justSaved = false;
+            m_saveError.clear();
+            showForm();
+            formChanged();
+        });
     }
     // Between what the server holds and its speed: pictures, thinking and
     // the API's compatibility, once sections of their own.
@@ -428,6 +475,9 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
             requestMemory();
     });
     m_controller->serverOptionsChanged.connect(this, [this] {
+        // Another program, maybe: whether it counts a running server as
+        // stopped is learned again.
+        m_countedPid = 0;
         refreshRows();
         refreshInfo();
         requestMemory();
@@ -515,6 +565,20 @@ void SettingsPage::setSection(int index)
 SettingsPage::Row& SettingsPage::addRow(Widget* group, SettingsField field, const char* name,
                                         const char* note, Widget* control)
 {
+    Label* noteLabel = nullptr;
+    Label* message = nullptr;
+    CardPart* card = addPart(group, name, note, control, &noteLabel, &message);
+    Row& row = m_rows[field];
+    row.card = card;
+    row.message = message;
+    if (field == SettingsField::Port)
+        m_portNote = noteLabel;
+    return row;
+}
+
+CardPart* SettingsPage::addPart(Widget* group, const char* name, const char* note, Widget* control,
+                                Label** noteOut, Label** messageOut)
+{
     const SettingsCardStyle cards = settingsCardStyle();
     // A part of the card: the control as far in from its right edge as it
     // stands from the top and the bottom in a row of the least height, the
@@ -543,12 +607,11 @@ SettingsPage::Row& SettingsPage::addRow(Widget* group, SettingsField field, cons
     message->hide();
     card->layout()->addWidget(message);
 
-    Row& row = m_rows[field];
-    row.card = card;
-    row.message = message;
-    if (field == SettingsField::Port)
-        m_portNote = noteLabel;
-    return row;
+    if (noteOut)
+        *noteOut = noteLabel;
+    if (messageOut)
+        *messageOut = message;
+    return card;
 }
 
 TextField* SettingsPage::addTextRow(Widget* group, SettingsField field, const char* name,
@@ -823,6 +886,22 @@ void SettingsPage::refreshRows()
         row.message->setText(message);
         row.message->setVisible(!message.empty());
     }
+    if (m_apply64Gb) {
+        // Only for a server that takes both of its new options; done once
+        // the form has them all.
+        const bool supported = options.supports("--tables-gpu") && options.supports("--snapshots");
+        const bool applied = m_form.has64GbSettings();
+        m_apply64Gb->setEnabled(supported && !applied);
+        std::string message;
+        if (!supported)
+            message = options.known ? "The server installed does not take these settings; a newer one does."
+                                    : "Available once the server has said which settings it takes.";
+        else if (applied)
+            message = m_form == m_saved ? "These settings are in use." : "Filled in: Save keeps them.";
+        m_apply64GbMessage->setTextRole(TextRole::Secondary);
+        m_apply64GbMessage->setText(message);
+        m_apply64GbMessage->setVisible(!message.empty());
+    }
     updateGeometry();
 }
 
@@ -970,6 +1049,11 @@ std::string SettingsPage::rowMessage(SettingsField field) const
     return it->second.message->text();
 }
 
+std::string SettingsPage::apply64GbMessage() const
+{
+    return m_apply64GbMessage && !m_apply64GbMessage->isHidden() ? m_apply64GbMessage->text() : std::string();
+}
+
 void SettingsPage::showEvent()
 {
     Widget::showEvent();
@@ -1058,24 +1142,36 @@ void SettingsPage::requestMemory()
     MemoryPreview::Request request;
     request.saved = base;
     request.form = m_form.toSettings(base);
+    // The port of the server that runs, if one does (it runs with the
+    // port it was started with): servers from 0.4.6 count the one on the
+    // plan's --port as stopped.
+    request.saved.port = request.form.port = m_controller->servingPort();
     request.options = options;
     request.loaded = m_controller->serverActive();
     m_planLoaded = request.loaded;
-    // With the model loaded the dry run counts the running server as
+    // With the model loaded an older dry run (or Linux's, which finds the
+    // server but cannot count its memory) counts the running server as
     // another program: an automatic cache would be sized from the little
     // left free, and the resume points with it. Their sizes from a plan
     // made with nothing loaded are passed instead, where they are known;
-    // where not, the page estimates them (MemoryView::asIfUnloaded()).
+    // where not, the page estimates them (MemoryView::asIfUnloaded()). A
+    // server that counts the running one as stopped needs none of it.
     if (const std::optional<MemoryPlan>& setup = m_controller->memoryPlan(); setup && m_unloadedKvGib <= 0) {
         if (setup->kvAuto)
             m_unloadedKvGib = setup->kvGib;
         if (setup->snapshotsAuto)
             m_unloadedSnapshots = setup->snapshots;
     }
-    m_kvPassed = request.loaded && m_unloadedKvGib > 0;
+    const bool standIns = request.loaded && m_countedPid == 0;
+    m_kvPassed = standIns && m_unloadedKvGib > 0;
     std::vector<std::string> extra;
-    if (request.loaded && m_unloadedSnapshots > 0 && options.supports("--snapshots"))
+    if (standIns && m_unloadedSnapshots > 0 && options.supports("--snapshots"))
         extra = { "--snapshots", std::to_string(m_unloadedSnapshots) };
+    // The resume points of a plan made with nothing loaded stand in for
+    // the server's own choice only: a number set is passed as it is.
+    request.extra = [extra](const ServerSettings& settings) {
+        return settings.snapshots ? std::vector<std::string>() : extra;
+    };
     const auto unloadedCache = [this](ServerSettings settings) {
         if (m_kvPassed && settings.kvGib <= 0)
             settings.kvGib = m_unloadedKvGib;
@@ -1087,9 +1183,9 @@ void SettingsPage::requestMemory()
         request.run = m_planRunner;
     } else {
         const ServerLayout layout = m_controller->layout();
-        request.run = [layout, options, extra](const ServerSettings& settings, std::string* error,
-                                               const std::function<bool()>& cancelled) {
-            return ServerMemory::runPlan(layout, settings, options, error, cancelled, extra);
+        request.run = [layout, options](const ServerSettings& settings, const std::vector<std::string>& more,
+                                        std::string* error, const std::function<bool()>& cancelled) {
+            return ServerMemory::runPlan(layout, settings, options, error, cancelled, more);
         };
     }
     m_preview.request(std::move(request));
@@ -1114,6 +1210,24 @@ void SettingsPage::refreshMemory()
     };
     const std::optional<MemoryPlan> plan =
         m_preview.formPlan() ? std::optional<MemoryPlan>(read(*m_preview.formPlan(), m_form.kvAuto)) : std::nullopt;
+    // What the last plan made with the model loaded says of the running
+    // server. Counted as stopped by a server not known to count (another
+    // process: a new start, another program): asked again without the
+    // stand-ins. Not counted where the stand-ins were left out (an older
+    // server took the port, or Linux's): asked again with them.
+    if (m_planLoaded && plan && m_preview.formCurrent()) {
+        const int pid = plan->runningPid > 0 ? plan->runningPid : -1;
+        if (plan->runningCounted && pid != m_countedPid) {
+            m_countedPid = pid;
+            requestMemory();
+            return;
+        }
+        if (!plan->runningCounted && m_countedPid != 0) {
+            m_countedPid = 0;
+            requestMemory();
+            return;
+        }
+    }
     // What a plan with nothing loaded chose by itself, for the plans made
     // while the model is loaded.
     if (!m_planLoaded && m_preview.savedPlan() && installed.settings.kvGib <= 0) {
@@ -1156,8 +1270,9 @@ void SettingsPage::refreshMemory()
         showBars = true;
         verdict = now.verdict;
         // With the model loaded the dry run's verdict is no verdict: the
-        // needs against the whole memory, said plainly.
-        verdictRole = !now.fits ? TextRole::Critical : m_planLoaded ? TextRole::Primary : TextRole::Success;
+        // needs against the whole memory, said plainly -- unless the server
+        // counted the running one as stopped.
+        verdictRole = !now.fits ? TextRole::Critical : now.loaded ? TextRole::Primary : TextRole::Success;
         detail = now.detail;
         for (size_t i = 0; i < 2; ++i) {
             const bool shown = i < now.bars.size();
@@ -1181,7 +1296,7 @@ void SettingsPage::refreshMemory()
             status = "After Save";
             note = "The bars show the memory after Save.";
         } else {
-            status = !now.fits ? "Does not fit" : m_planLoaded ? "With the model loaded" : "Fits";
+            status = !now.fits ? "Does not fit" : now.loaded ? "With the model loaded" : "Fits";
             // A line always: one that came and went would move the rows
             // under a slider being dragged.
             note = "The bars show the memory with the settings saved.";
@@ -1196,6 +1311,8 @@ void SettingsPage::refreshMemory()
         if (!plan->hasParts)
             note += std::string(note.empty() ? "" : " ")
                   + "A newer server names the parts of each figure.";
+        if (plan->runningCounted)
+            note += std::string(note.empty() ? "" : " ") + "The running server's memory is counted as free.";
     }
 
     m_memoryStatus->setText(status);

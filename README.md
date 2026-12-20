@@ -109,11 +109,15 @@ Linux on the DGX Spark.
 - 128 GB of memory, with at least 32 GB of it given to the GPU
   (*NVIDIA app → System → Advanced → GPU memory*), but not much more than 80 GB: the server also
   keeps about 23 GB in the memory Windows has left, and a 96 GB share leaves too little of it
+- 64 GB of memory works only as an experiment (not yet tested on such a PC): the setup applies
+  the smaller settings for it and checks the 48 GB GPU share they need; the start may still fail
+  while the server builds its CUDA graphs
 
 **Linux** (not yet tested on a real DGX Spark):
 
 - A DGX Spark (GB10) with DGX OS, which is Ubuntu 24.04 on arm64
-- NVIDIA's driver with CUDA 13.5 support (the server's installation checks it)
+- NVIDIA's driver 580 or newer (CUDA 13.0), which DGX OS 7 ships (the app's PC check and the
+  server's installation check it)
 - Its 128 GB of memory, shared by the CPU and the GPU: there is no GPU share to set
 - For the tray icon: GNOME's AppIndicator extension, which Ubuntu's desktop has on; without it the
   app works as a normal window

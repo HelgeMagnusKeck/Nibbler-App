@@ -132,6 +132,18 @@ struct MemoryPlan {
     // the share is then the whole memory, and the GPU's part and the
     // pinned part come out of it together. Only Linux servers say it.
     bool unified = false;
+    // A Nibbler server listening on the plan's --port (servers from 0.4.6
+    // say it): its process (0 for none), and whether its memory was
+    // counted as free -- the plan then is that of the PC with it stopped,
+    // as the start that replaces it meets it (Windows); Linux finds it
+    // but cannot count it, and the figures still hold its memory. What it
+    // gave back, where counted: of the share, of the memory the GPU maps
+    // and of its other RAM. Bytes.
+    int runningPid = 0;
+    bool runningCounted = false;
+    double runningDeviceBytes = 0;
+    double runningPinnedBytes = 0;
+    double runningRamBytes = 0;
 };
 
 namespace ServerMemory {
@@ -140,7 +152,9 @@ namespace ServerMemory {
 // 2026-12-18): its tables 20.26 GiB, a snapshot 74.4 MiB (32 by default),
 // its read buffers 160 MiB and the token history (4 bytes a token of
 // every request's context); on the GPU its weights 21.69 GiB, its buffers
-// about 2.7 GiB, the smallest cache 1 GiB and the vision tower 1.6 GiB.
+// about 2.7 GiB (1.9 GiB for one request at a time, as the server's plan
+// of the settings for 64 GB has it), the smallest cache 1 GiB and the
+// vision tower 1.6 GiB. With tablesGpu the tables are on the GPU.
 ServerNeed need(const ServerSettings& settings = {}, int snapshots = 32);
 
 // Reads the facts: DXGI, GlobalMemoryStatusEx. Quick, nothing started.
@@ -168,18 +182,52 @@ std::string shareAdvice(const MemoryFacts& facts, const ShareRange& range);
 
 // The check of this PC's memory for Windows, as the setup lists it
 // ("windowsMemory"): Warning where the model would not load until the
-// share is lowered or programs are closed, or where the PC has too little
-// memory for both sides (which the check of the memory installed fails
-// already), Unknown without the figures. It never fails itself: what it
-// asks for is a setting.
+// share is changed -- lowered, or on a PC with 64 GB raised to what the
+// tables in the share take -- or programs are closed, or where the PC has
+// too little memory for both sides (which the check of the memory
+// installed fails already), Unknown without the figures. It never fails
+// itself: what it asks for is a setting. `settings`: what the server is
+// to start with (the defaults; on a PC with 64 GB sixtyFourGbSettings()).
 //
 // On Linux the check is "Memory free now" ("memoryFree"), as the server's
 // install.sh makes it: the model on the GPU and the server's pinned
 // tables both come out of the one memory, so what is available now has to
-// hold both (need(), about 50 GB at the defaults); less warns, with what
-// to do. Not judged while a server runs (MemoryFacts::serverPid): it
-// holds that memory itself, and checks again at its start.
+// hold both (need(), about 50 GB at the defaults, 46 GB with the settings
+// for 64 GB); less warns, with what to do. Not judged while a server runs
+// (MemoryFacts::serverPid): it holds that memory itself, and checks again
+// at its start.
 PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings = {});
+// The same check with the installed server's own figures: its dry run's
+// needs and share range (`plan`, made for the settings it is to start
+// with) and what it saw of this PC (plan.facts). A plan that says the
+// start would fail warns with the server's sentence.
+PcCheckItem check(const MemoryPlan& plan);
+
+// The server's start for a PC with 64 GB (its docs/memory.md, "64 GB
+// machines"): the lookup tables in the GPU's share, 65,536 tokens of
+// context, one request at a time, the 8-bit cache of 1 GiB, no pictures
+// and 8 resume points; the rest of `base` as it is. Experimental: not yet
+// tried on such a PC.
+ServerSettings sixtyFourGbSettings(ServerSettings base = {});
+
+// What the setup does with those settings on a PC with 64 GB.
+struct SixtyFourGbChoice {
+    // What to save: the saved settings with those of the recipe the
+    // installed server takes. The saved settings themselves where they are
+    // the user's own.
+    ServerSettings settings;
+    // The memory settings were changed by hand: they are kept.
+    bool own = false;
+    // The recipe's options the installed server does not take
+    // ("--tables-gpu", "--snapshots"): their settings are left as they are.
+    std::vector<std::string> missing;
+};
+// The settings count as the user's own where a setting that changes what a
+// start takes differs from both the defaults and the recipe: the network,
+// the API key, the folders and the speed options are no matter of memory.
+// Part of the recipe, applied for an older server, is not the user's: a
+// newer server gets the rest of it.
+SixtyFourGbChoice sixtyFourGb(const ServerSettings& saved, const ServerOptions& options);
 
 // For a server that does not plan its memory itself (no --plan: 0.4.2 and
 // before), with the cache left to it: on a large share it grows its cache
@@ -201,7 +249,10 @@ std::optional<MemoryPlan> parsePlan(std::string_view json, std::string* error = 
 // does not answer. Blocking: for a worker thread.
 // `extra`: arguments after the settings' own (a plan made while the model
 // is loaded passes the resume points' number so, --snapshots N, where the
-// server takes it).
+// server takes it and does not count the running server as stopped).
+// `settings.port` is passed as --port, always: give it the port of the
+// server that runs, if one does -- servers from 0.4.6 count the server on
+// that port as stopped (MemoryPlan::runningCounted).
 std::optional<MemoryPlan> runPlan(const ServerLayout& layout, const ServerSettings& settings,
                                   const ServerOptions& options, std::string* error = nullptr,
                                   std::function<bool()> cancelled = {},

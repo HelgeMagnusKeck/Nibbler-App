@@ -178,6 +178,10 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         add("--host-cache-gib", ServerCommand::numberText(s.hostCacheGib));
     if (s.qsaKey16)
         flag("--qsa-key16");
+    if (s.snapshots)
+        add("--snapshots", std::to_string(*s.snapshots));
+    if (s.tablesGpu)
+        flag("--tables-gpu");
     return out;
 }
 
@@ -300,8 +304,8 @@ std::vector<std::string> leftOut(const ServerSettings& settings, const ServerOpt
            "--kv-gib", "--kv8", "--late-system-as-user", "--model-dir", "--models", "--no-image-fetch",
            "--no-prompt-k4x2", "--no-vision", "--port", "--prompt-a16", "--prompt-chunk",
            "--prompt-gdnc", "--prompt-hc2", "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16",
-           "--qsa-key16", "--slots", "--snap-stride", "--thinking-loop", "--trusted-origin",
-           "--w4-file" })
+           "--qsa-key16", "--slots", "--snap-stride", "--snapshots", "--tables-gpu", "--thinking-loop",
+           "--trusted-origin", "--w4-file" })
         everything.flags.push_back(flag);
     std::sort(everything.flags.begin(), everything.flags.end());
 

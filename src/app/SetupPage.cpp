@@ -145,13 +145,19 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
             m_controller->checkPc();
     });
 
-    m_controller->pcChecked.connect(this, [this] { refresh(); });
+    m_controller->pcChecked.connect(this, [this] {
+        applySixtyFourGb();
+        refresh();
+    });
     m_controller->memoryChecked.connect(this, [this] { refresh(); });
     // The server's options arrive a moment after it is installed: only
-    // then does it say whether it has the dry run.
+    // then does it say whether it has the dry run, and which of the
+    // settings for 64 GB it takes.
     m_controller->serverOptionsChanged.connect(this, [this] {
-        if (m_step == DoneStep && !m_controller->memoryPlan())
+        const bool applied = applySixtyFourGb();
+        if (m_step == DoneStep && (applied || !m_controller->memoryPlan()))
             m_controller->checkMemory();
+        refresh();
     });
     m_controller->releaseChanged.connect(this, [this] { refresh(); });
     m_controller->installationChanged.connect(this, [this] {
@@ -555,6 +561,9 @@ void SetupPage::buildDoneStep(Widget* page)
     memoryRow->layout()->addWidget(m_memoryAgain, 0, AlignTop);
     m_memoryCard->contentLayout()->addWidget(memoryRow);
     page->layout()->addWidget(m_memoryCard);
+    // A PC with 64 GB: the settings for it, used.
+    m_sixtyFourGb = PageKit::label(page, "", TextStyle::Caption, TextRole::Secondary, true);
+    page->layout()->addWidget(m_sixtyFourGb);
     // The server's dry run where it has one, the PC check otherwise.
     m_memoryAgain->clicked.connect(this, [this] {
         if (m_controller->serverOptions().supports("--plan"))
@@ -644,7 +653,9 @@ void SetupPage::showStep(Step step)
     m_title->setText(kStepText[step].title);
     m_subtitle->setText(kStepText[step].subtitle);
 
-    // What a step needs as it comes up.
+    // What a step needs as it comes up. On a PC with 64 GB the settings
+    // for it first: the memory's plan is made with them.
+    applySixtyFourGb();
     if (step == ServerStep && !m_controller->release() && !m_controller->releaseFetching())
         m_controller->fetchRelease();
     if (step == ModelStep)
@@ -1070,7 +1081,10 @@ void SetupPage::refreshDone()
     const bool pcWarns = windows && (windows->status == PcCheckItem::Status::Warning
                                      || windows->status == PcCheckItem::Status::Failed);
     m_memoryAgain->setVisible(!running && (plan || pcWarns));
-    m_memoryAgain->setEnabled(!m_controller->serverActive());
+    // Beside a running server too (servers from 0.4.6 count it as
+    // stopped); not while one starts or stops.
+    m_memoryAgain->setEnabled(!m_controller->serverActive()
+                              || m_controller->status().state == ServerState::Running);
 
     if (running) {
         m_memoryGlyph->setKind(StatusGlyph::Kind::Pending);
@@ -1102,6 +1116,11 @@ void SetupPage::refreshDone()
         m_memoryCard->hide();
     }
 
+    const std::string sixtyFourGb = sixtyFourGbLine();
+    m_sixtyFourGb->setText(sixtyFourGb);
+    m_sixtyFourGb->setTextRole(m_sixtyFourGbCaution ? TextRole::Caution : TextRole::Secondary);
+    m_sixtyFourGb->setVisible(!sixtyFourGb.empty());
+
     // A verdict against loading unticks "Load the model now", once: the
     // user may still tick it again.
     const int verdict = running ? 0 : plan ? (plan->ok ? 1 : -1) : pcWarns ? -1 : 0;
@@ -1110,6 +1129,63 @@ void SetupPage::refreshDone()
             m_loadNow->setChecked(false);
         m_memoryVerdict = verdict;
     }
+}
+
+bool SetupPage::applySixtyFourGb()
+{
+    const ServerController::Installation& installed = m_controller->installation();
+    if (!PcCheck::sixtyFourGb(m_controller->pcCheck()) || !installed.serverPresent()
+        || !m_controller->serverOptions().known)
+        return false;
+    const ServerMemory::SixtyFourGbChoice choice =
+        ServerMemory::sixtyFourGb(installed.settings, m_controller->serverOptions());
+    if (choice.own || choice.settings == installed.settings)
+        return false;
+    m_sixtyFourGbError.clear();
+    if (!m_controller->saveSettings(choice.settings, &m_sixtyFourGbError)) {
+        if (m_sixtyFourGbError.empty())
+            m_sixtyFourGbError = "settings.json could not be written.";
+        return false;
+    }
+    return true;
+}
+
+std::string SetupPage::sixtyFourGbLine()
+{
+    m_sixtyFourGbCaution = false;
+    const ServerController::Installation& installed = m_controller->installation();
+    if (!PcCheck::sixtyFourGb(m_controller->pcCheck()) || !installed.serverPresent())
+        return {};
+    static constexpr const char* kUntested =
+        " Not yet tested on such a machine: the start may still fail while the server builds its CUDA graphs "
+        "(being fixed).";
+    const ServerOptions& options = m_controller->serverOptions();
+    if (!options.known)
+        return std::string("64 GB machine: the experimental 64 GB settings are used once the server has said "
+                           "which settings it takes.")
+            + kUntested;
+    const ServerMemory::SixtyFourGbChoice choice = ServerMemory::sixtyFourGb(installed.settings, options);
+    std::string line;
+    if (choice.own) {
+        line = "64 GB machine: your own settings are kept; Settings > Model > Settings for 64 GB machines fills "
+               "in the experimental ones.";
+    } else if (!choice.missing.empty()) {
+        m_sixtyFourGbCaution = true;
+        // "--tables-gpu and --snapshots", "--a, --b and --c".
+        std::string flags;
+        for (size_t i = 0; i < choice.missing.size(); ++i)
+            flags += (i == 0 ? "" : i + 1 == choice.missing.size() ? " and " : ", ") + choice.missing[i];
+        line = "64 GB machine: the installed server does not take " + flags
+            + " yet, which the experimental 64 GB settings need; a newer server does. The rest of them are used; "
+              "you can change them under Settings.";
+    } else {
+        line = "64 GB machine: the experimental 64 GB settings are used; you can change them under Settings.";
+    }
+    if (!m_sixtyFourGbError.empty() && !(choice.own || choice.settings == installed.settings)) {
+        m_sixtyFourGbCaution = true;
+        line = "64 GB machine: the experimental 64 GB settings could not be saved: " + m_sixtyFourGbError;
+    }
+    return line + kUntested;
 }
 
 std::string SetupPage::selectedCheckpoint() const

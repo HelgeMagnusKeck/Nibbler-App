@@ -157,6 +157,9 @@ MemoryPlan asIfUnloaded(const MemoryPlan& plan)
 
 MemoryPicture picture(const MemoryPlan& source, bool loaded)
 {
+    // A server that counted the running one as stopped planned as if the
+    // model were not loaded: nothing to estimate.
+    loaded = loaded && !source.runningCounted;
     const MemoryPlan plan = loaded ? asIfUnloaded(source) : source;
     MemoryPicture out;
     out.loaded = loaded;
@@ -174,8 +177,11 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded)
     if (plan.hasParts) {
         // The cache as the server names it, where it does; else its size.
         const double kv = plan.engineKvPoolBytes >= 0 ? plan.engineKvPoolBytes : plan.kvGib * kGiB;
+        // The tables on the GPU are a part of the weights' figure, which
+        // the server names apart: shown as a part of their own, not twice.
+        const double tables = std::max(0.0, plan.deviceTablesBytes);
         device = {
-            { "Model", plan.deviceWeightsBytes, MemoryColour::First },
+            { "Model", std::max(0.0, plan.deviceWeightsBytes - tables), MemoryColour::First },
             { "Conversation cache", std::min(kv, plan.deviceEngineBytes), MemoryColour::Second },
             { "Working memory", std::max(0.0, plan.deviceEngineBytes - kv), MemoryColour::Third },
         };
@@ -334,7 +340,7 @@ const ServerOptions& everyOption()
                "--late-system-as-user", "--model-dir", "--models", "--no-image-fetch", "--no-prompt-k4x2",
                "--no-vision", "--port", "--prompt-a16", "--prompt-chunk", "--prompt-gdnc", "--prompt-hc2",
                "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16", "--qsa-key16", "--slots", "--snap-stride",
-               "--thinking-loop", "--trusted-origin", "--w4-file" })
+               "--snapshots", "--tables-gpu", "--thinking-loop", "--trusted-origin", "--w4-file" })
             all.flags.push_back(flag);
         std::sort(all.flags.begin(), all.flags.end());
         return all;
@@ -381,7 +387,7 @@ void MemoryPreview::clear()
     changed.emit();
 }
 
-std::string MemoryPreview::keyOf(const ServerSettings& settings) const
+std::string MemoryPreview::keyOf(const ServerSettings& settings, const std::vector<std::string>& extra) const
 {
     // The command line the plan is run with, the server's options and
     // whether the model was loaded: a plan of the same is the same plan.
@@ -392,8 +398,11 @@ std::string MemoryPreview::keyOf(const ServerSettings& settings) const
     memory.apiKey.clear();
     memory.allowedHosts.clear();
     memory.trustedOrigins.clear();
-    return (m_loaded ? "loaded\n" : "\n") + m_options.toText() + "\n"
+    std::string key = (m_loaded ? "loaded\n" : "\n") + m_options.toText() + "\n"
         + ServerCommand::commandLine(ServerLayout(), memory, everyOption(), true);
+    for (const std::string& argument : extra)
+        key += "\n" + argument;
+    return key;
 }
 
 const MemoryPlan* MemoryPreview::kept(const std::string& key)
@@ -423,13 +432,15 @@ void MemoryPreview::fire()
     Job job;
     job.generation = ++m_generation;
     job.run = std::move(request.run);
+    const auto extraFor = request.extra;
     m_error.clear();
 
     // What is kept is shown at once; the rest is asked for, the form's
     // first (it is what the page shows), each key once.
     std::vector<std::string> asked;
     const auto want = [&](Slot slot, const ServerSettings& settings) {
-        const std::string key = keyOf(settings);
+        const std::vector<std::string> extra = extraFor ? extraFor(settings) : std::vector<std::string>();
+        const std::string key = keyOf(settings, extra);
         if (slot == Slot::Form)
             m_formKey = key;
         if (const MemoryPlan* plan = kept(key)) {
@@ -443,7 +454,7 @@ void MemoryPreview::fire()
         }
         if (slot == Slot::Form)
             m_formCurrent = false;
-        job.items.push_back({ slot, key, settings });
+        job.items.push_back({ slot, key, settings, extra });
         if (std::find(asked.begin(), asked.end(), key) == asked.end())
             asked.push_back(key);
     };
@@ -480,7 +491,7 @@ void MemoryPreview::start(Job job)
                 std::string error;
                 std::optional<MemoryPlan> plan;
                 if (job.run)
-                    plan = job.run(item.settings, &error, [&cancelled] { return cancelled.load(); });
+                    plan = job.run(item.settings, item.extra, &error, [&cancelled] { return cancelled.load(); });
                 else
                     error = "no way to ask the server";
                 if (cancelled.load())

@@ -24,8 +24,6 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-command -v python3 >/dev/null || { echo "python3 is needed to take the icons out of Nibbler.ico" >&2; exit 1; }
-
 bash "$repo/tools/build.sh" "${build_args[@]}"
 build_dir="$HOME/nibbler-app-build/$(basename "$repo")/release"
 [ -x "$build_dir/Nibbler" ] || { echo "no program at $build_dir/Nibbler" >&2; exit 1; }
@@ -51,26 +49,14 @@ install -m 644 "$here/nibbler-app.desktop" "$stage/nibbler-app.desktop"
 install -m 755 "$here/install.sh" "$stage/install.sh"
 install -m 755 "$here/uninstall.sh" "$stage/uninstall.sh"
 
-# The icon: the PNGs Nibbler.ico holds, each drawn at its size by
-# tools/make-icons.py, in the sizes of the desktop's icon theme.
-python3 -I - "$repo/packaging/windows/Nibbler.ico" "$stage/icons" <<'EOF'
-import struct, sys
-data = open(sys.argv[1], 'rb').read()
-count = struct.unpack('<HHH', data[:6])[2]
-wanted = {16, 24, 32, 48, 64, 96, 256}
-found = set()
-for i in range(count):
-    entry = data[6 + 16 * i: 22 + 16 * i]
-    size = entry[0] or 256
-    length, offset = struct.unpack('<II', entry[8:16])
-    image = data[offset: offset + length]
-    if size in wanted and image[:8] == b'\x89PNG\r\n\x1a\n':
-        open(f'{sys.argv[2]}/nibbler-app-{size}.png', 'wb').write(image)
-        found.add(size)
-missing = wanted - found
-if missing:
-    sys.exit(f'Nibbler.ico has no PNG at {sorted(missing)}')
-EOF
+# The icon: the white mark on its backplate, in the sizes of the desktop's
+# icon theme, as tools/make-icons.py draws them into packaging/linux (the
+# Windows .ico keeps the mark alone).
+for size in 16 24 32 48 64 96 128 256; do
+    png="$repo/packaging/linux/nibbler-app-$size.png"
+    [ -f "$png" ] || { echo "no icon at $png: run tools/make-icons.py" >&2; exit 1; }
+    install -m 644 "$png" "$stage/icons/nibbler-app-$size.png"
+done
 
 tar -C "$out" --owner=0 --group=0 -czf "$out/$name.tar.gz" "$name"
 echo "PACKAGE OK: $out/$name.tar.gz"

@@ -8,8 +8,12 @@
 #include "theme/Backdrop.h"
 #include "core/settings/PersonalizationSettings.h"
 
+#include <cstdint>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <string>
+#include <vector>
 
 using namespace nibbler;
 
@@ -23,6 +27,25 @@ namespace {
 int alphaAt(const NibblerLinux::IconPixels& icon, int x, int y)
 {
     return icon.rgba[(static_cast<size_t>(y) * icon.width + x) * 4 + 3];
+}
+
+// The colour at (x, y) as 0xRRGGBB.
+unsigned rgbAt(const NibblerLinux::IconPixels& icon, int x, int y)
+{
+    const unsigned char* p = icon.rgba.data() + (static_cast<size_t>(y) * icon.width + x) * 4;
+    return (unsigned(p[0]) << 16) | (unsigned(p[1]) << 8) | unsigned(p[2]);
+}
+
+std::vector<unsigned char> readBytes(const std::string& relativePath)
+{
+    std::ifstream in(std::string(NIBBLER_SOURCE_DIR) + "/" + relativePath, std::ios::binary);
+    return std::vector<unsigned char>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+uint32_t bigEndian(const std::vector<unsigned char>& bytes, size_t at)
+{
+    return (uint32_t(bytes[at]) << 24) | (uint32_t(bytes[at + 1]) << 16) | (uint32_t(bytes[at + 2]) << 8)
+           | uint32_t(bytes[at + 3]);
 }
 
 } // namespace
@@ -72,6 +95,77 @@ NIBBLER_TEST_CASE(mark_badgeSitsBottomRight)
     NIBBLER_COMPARE(alphaAt(icon, c, c), 255);
     // The top-left cell is untouched by it.
     NIBBLER_COMPARE(alphaAt(icon, 9, 9), 255);
+}
+
+// The desktop's icon: the white mark on a dark rounded backplate, so it
+// shows on a light dock as on a dark one. The plate's corners are clear,
+// its middle edges the application's dark ground; the mark's solid cells
+// white; the hollow cell's middle the plate showing through.
+NIBBLER_TEST_CASE(desktopIcon_standsTheMarkOnAPlate)
+{
+    for (const int size : { 16, 24, 32, 48, 64, 128, 256 }) {
+        NIBBLER_DATA_ROW(std::to_string(size));
+        const NibblerLinux::IconPixels icon = NibblerLinux::applicationIconOnPlate(size);
+        NIBBLER_COMPARE(icon.width, size);
+        NIBBLER_COMPARE(icon.height, size);
+        NIBBLER_COMPARE(icon.rgba.size(), static_cast<size_t>(size) * size * 4);
+        // The canvas's corners clear: the plate is rounded and inset.
+        NIBBLER_COMPARE(alphaAt(icon, 0, 0), 0);
+        NIBBLER_COMPARE(alphaAt(icon, size - 1, 0), 0);
+        NIBBLER_COMPARE(alphaAt(icon, size - 1, size - 1), 0);
+        // The plate between the cells and the edge, on every side: opaque,
+        // the dark ground.
+        const int plateInset = (64 * size + 512) / 1024;
+        const int edge = plateInset + 1;
+        const int middle = size / 2;
+        for (const auto& [x, y] : { std::pair { middle, edge }, std::pair { middle, size - 1 - edge },
+                                    std::pair { edge, middle }, std::pair { size - 1 - edge, middle } }) {
+            NIBBLER_COMPARE(alphaAt(icon, x, y), 255);
+            NIBBLER_COMPARE(rgbAt(icon, x, y), 0x202020u);
+        }
+        // A solid cell's middle: white and opaque. The mark sits on the
+        // 768 square 128 in, its cells about a fifth of the canvas across.
+        const int markInset = (128 * size + 512) / 1024;
+        const int inner = size - 2 * markInset;
+        const int solid = markInset + inner / 4 + (inner >= 32 ? 1 : 0);
+        NIBBLER_COMPARE(alphaAt(icon, solid, solid), 255);
+        NIBBLER_COMPARE(rgbAt(icon, solid, solid), 0xFFFFFFu);
+        // The hollow cell's middle: the plate, not a hole to the desktop.
+        const int hollow = size - 1 - solid;
+        NIBBLER_COMPARE(alphaAt(icon, hollow, hollow), 255);
+        NIBBLER_COMPARE(rgbAt(icon, hollow, hollow), 0x202020u);
+    }
+    NIBBLER_VERIFY(NibblerLinux::applicationIconOnPlate(0).rgba.empty());
+    // The mark the pages tint stays as it was: no plate.
+    NIBBLER_COMPARE(alphaAt(NibblerLinux::applicationIcon(32), 16, 2), 0);
+}
+
+// The launcher's icon in the archive: tools/make-icons.py's PNGs, one for
+// each size of the desktop's icon theme that publish/Linux/package.sh packs,
+// each 8-bit RGBA at its size, its corner clear (the plate's rounding).
+NIBBLER_TEST_CASE(desktopIcon_pngsForTheArchive)
+{
+    for (const int size : { 16, 24, 32, 48, 64, 96, 128, 256 }) {
+        NIBBLER_DATA_ROW(std::to_string(size));
+        const std::vector<unsigned char> png =
+            readBytes("packaging/linux/nibbler-app-" + std::to_string(size) + ".png");
+        NIBBLER_VERIFY(png.size() > 33);
+        if (png.size() <= 33)
+            continue;
+        const unsigned char signature[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+        NIBBLER_VERIFY(std::equal(std::begin(signature), std::end(signature), png.begin()));
+        NIBBLER_VERIFY(std::string(png.begin() + 12, png.begin() + 16) == "IHDR");
+        NIBBLER_COMPARE(bigEndian(png, 16), static_cast<uint32_t>(size));
+        NIBBLER_COMPARE(bigEndian(png, 20), static_cast<uint32_t>(size));
+        // 8 bits a channel, colour type 6: RGBA.
+        NIBBLER_COMPARE(static_cast<int>(png[24]), 8);
+        NIBBLER_COMPARE(static_cast<int>(png[25]), 6);
+    }
+    // package.sh takes them from there, not from the Windows .ico.
+    const std::vector<unsigned char> script = readBytes("publish/Linux/package.sh");
+    const std::string text(script.begin(), script.end());
+    NIBBLER_VERIFY(text.find("packaging/linux/nibbler-app-$size.png") != std::string::npos);
+    NIBBLER_VERIFY(text.find("Nibbler.ico") == std::string::npos);
 }
 
 NIBBLER_TEST_CASE(noMaterialBehindTheWindows)

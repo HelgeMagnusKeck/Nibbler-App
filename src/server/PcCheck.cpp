@@ -56,6 +56,47 @@ constexpr const char* kVcRedistUrl = "https://aka.ms/vc14/vc_redist.arm64.exe";
 constexpr const char* kDriverFix =
     "nvidia-smi must work: DGX OS ships the NVIDIA driver, so update the system (sudo apt update && "
     "sudo apt full-upgrade) and restart. Under WSL the driver is the Windows one.";
+
+// The driver a server built with `cuda` needs, as install.sh names it:
+// the branch, after "needs the NVIDIA driver", and what to do where the
+// one installed is older.
+struct DriverNeed {
+    std::string branch;
+    std::string fix;
+};
+
+DriverNeed driverNeed(const std::string& cuda)
+{
+    if (cuda == "13.0")
+        return { "580 or newer (CUDA 13.0)",
+                 "Install an NVIDIA driver for CUDA 13.0 or newer (driver 580 or newer) and restart; DGX OS 7 "
+                 "already ships driver 580. Under WSL the driver is the Windows one." };
+    if (cuda == "13.5")
+        return { "R620 or newer (CUDA 13.5)",
+                 "Install the NVIDIA driver R620 or newer (CUDA 13.5) and restart: this server was built with "
+                 "CUDA 13.5. DGX OS 7 ships driver 580 (CUDA 13.0); R620 comes from NVIDIA's CUDA apt repository "
+                 "(nvidia-driver-620-open). Under WSL the driver is the Windows one." };
+    return { "for CUDA " + cuda + " or newer",
+             "Install an NVIDIA driver for CUDA " + cuda
+                 + " or newer and restart; nvidia-smi shows the driver's CUDA version. Under WSL the driver is "
+                   "the Windows one." };
+}
+#endif
+
+// What a PC with 64 GB is told: the server runs there only with smaller
+// settings (the server's docs/memory.md, "64 GB machines"), which the
+// setup applies itself; not yet tried on such a PC. Short: it is a row of
+// the setup's PC check, whose window does not scroll.
+#ifdef _WIN32
+constexpr const char* k64GbNote =
+    "Experimental, not yet tested on such a PC: the setup uses the server's settings for 64 GB machines (its "
+    "docs/memory.md; changed under Settings), with the lookup tables in a larger GPU share, which Memory for "
+    "Windows below checks. The start may still fail while it builds its CUDA graphs (being fixed).";
+#else
+constexpr const char* k64GbNote =
+    "Experimental, not yet tested on such a machine: the setup uses the server's settings for 64 GB machines "
+    "(its docs/memory.md; changed under Settings), which Memory free now below checks. The start may still fail "
+    "while it builds its CUDA graphs (being fixed).";
 #endif
 
 // Set when the process ends with a check still running: nvidia-smi is
@@ -580,16 +621,23 @@ std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& lim
                                     limits.minDriver.c_str(), kDriverPage)));
     }
 
-    // The memory installed.
+    // The memory installed. 64 GB warns: the server runs there only with
+    // the settings for it, as an experiment.
     if (facts.installedMemoryBytes <= 0) {
         items.push_back(item("memory", "Memory", Status::Unknown, "could not be read"));
+    } else if (facts.installedMemoryBytes < limits.minMemoryGB * kGiB
+               && facts.installedMemoryBytes >= limits.experimentalMemoryGB * kGiB) {
+        items.push_back(item("memory", "Memory", Status::Warning,
+                             format("%s installed (needs %s GB; 64 GB is experimental)",
+                                    gb(facts.installedMemoryBytes).c_str(), number(limits.minMemoryGB).c_str()),
+                             k64GbNote));
     } else {
         items.push_back(item(
             "memory", "Memory", passIf(facts.installedMemoryBytes >= limits.minMemoryGB * kGiB),
             format("%s installed (needs %s GB)", gb(facts.installedMemoryBytes).c_str(),
                    number(limits.minMemoryGB).c_str()),
             format("The Nibbler server needs at least %s GB of memory (the 128 GB model of the "
-                   "laptop); this PC has %s.",
+                   "laptop; 64 GB only as an experiment); this PC has %s.",
                    number(limits.minMemoryGB).c_str(), gb(facts.installedMemoryBytes).c_str())));
     }
 
@@ -613,14 +661,17 @@ std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& lim
     // What the share leaves Windows: the server's pinned tables have to
     // fit it, and the part of it the GPU can map. Too large a share passes
     // the check above and warns here. Where the memory or the share failed,
-    // that row says what to do already.
+    // that row says what to do already. A PC with 64 GB is judged with its
+    // settings, the tables in the share: the share they need.
     const auto failed = [&items](const char* id) {
         return std::any_of(items.begin(), items.end(), [id](const PcCheckItem& item) {
             return item.id == id && item.status == Status::Failed;
         });
     };
     if (!failed("memory") && !failed("gpuShare"))
-        items.push_back(ServerMemory::check(ServerMemory::fromPc(facts)));
+        items.push_back(ServerMemory::check(ServerMemory::fromPc(facts), sixtyFourGb(items)
+                                                                              ? ServerMemory::sixtyFourGbSettings()
+                                                                              : ServerSettings()));
 
     // The Visual C++ runtime, where this build of the server needs it.
     if (!facts.vcRuntimeNeeded.empty()) {
@@ -695,35 +746,32 @@ std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& lim
                              gpu->name + ", compute capability " + gpu->computeCap));
     }
 
-    // The driver, by the CUDA version it supports: an older major version
-    // cannot run the server, an older minor one may.
+    // The driver, by the CUDA version it supports, as install.sh judges
+    // it: the server refuses to start on a driver for an older CUDA than
+    // the one it was built with, so that fails. CUDA 13.0 comes with driver
+    // 580, what DGX OS 7 ships; a build with CUDA 13.5 needs R620.
     const std::string wantCuda = trimmed(facts.cudaNeeded).empty() ? limits.defaultCuda : trimmed(facts.cudaNeeded);
     if (!gpu) {
         items.push_back(item("driver", "NVIDIA driver", Status::Unknown, "not read: no GB10 or N1X GPU was found"));
     } else {
         const std::string driver = (gpu->driver.empty() ? std::string("unknown") : gpu->driver)
                                    + (facts.cudaSupported.empty() ? "" : ", CUDA " + facts.cudaSupported);
-        const std::string wantMajor = wantCuda.substr(0, wantCuda.find('.'));
-        const std::string mayFail = std::string("If the server does not start, update the driver. ") + kDriverFix;
+        const DriverNeed need = driverNeed(wantCuda);
         if (!limits.minDriver.empty() && !versionAtLeast(gpu->driver, limits.minDriver))
             items.push_back(item("driver", "NVIDIA driver", Status::Failed,
                                  format("%s (needs %s or newer)", driver.c_str(), limits.minDriver.c_str()),
-                                 kDriverFix));
+                                 need.fix));
         else if (facts.cudaSupported.empty())
             items.push_back(item("driver", "NVIDIA driver", Status::Warning,
                                  format("%s; nvidia-smi does not say which CUDA version it supports (the server "
                                         "is built with CUDA %s)",
                                         driver.c_str(), wantCuda.c_str()),
-                                 mayFail));
-        else if (!versionAtLeast(facts.cudaSupported, wantMajor))
-            items.push_back(item("driver", "NVIDIA driver", Status::Failed,
-                                 format("%s (the server is built with CUDA %s)", driver.c_str(), wantCuda.c_str()),
-                                 kDriverFix));
+                                 "If the server does not start: " + need.fix));
         else if (!versionAtLeast(facts.cudaSupported, wantCuda))
-            items.push_back(item("driver", "NVIDIA driver", Status::Warning,
-                                 format("%s, older than the CUDA %s the server is built with", driver.c_str(),
-                                        wantCuda.c_str()),
-                                 mayFail));
+            items.push_back(item("driver", "NVIDIA driver", Status::Failed,
+                                 format("%s; the server is built with CUDA %s and needs the NVIDIA driver %s",
+                                        driver.c_str(), wantCuda.c_str(), need.branch.c_str()),
+                                 need.fix));
         else
             items.push_back(item("driver", "NVIDIA driver", Status::Ok,
                                  format("%s (the server is built with CUDA %s)", driver.c_str(), wantCuda.c_str())));
@@ -753,21 +801,31 @@ std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& lim
         : "Linux and the GPU share it: there is no GPU memory share to set";
     if (facts.installedMemoryBytes <= 0) {
         items.push_back(item("memory", "Memory", Status::Unknown, "could not be read"));
+    } else if (facts.installedMemoryBytes < limits.minMemoryGB * kGiB
+               && facts.installedMemoryBytes >= limits.experimentalMemoryGB * kGiB) {
+        // 64 GB: only with the settings for it, as an experiment.
+        items.push_back(item("memory", "Memory", Status::Warning,
+                             format("%s (needs %s GB; 64 GB is experimental); %s",
+                                    gb(facts.installedMemoryBytes).c_str(), number(limits.minMemoryGB).c_str(),
+                                    note.c_str()),
+                             k64GbNote));
     } else {
         items.push_back(item("memory", "Memory", passIf(facts.installedMemoryBytes >= limits.minMemoryGB * kGiB),
                              format("%s (needs %s GB); %s", gb(facts.installedMemoryBytes).c_str(),
                                     number(limits.minMemoryGB).c_str(), note.c_str()),
-                             format("The Nibbler server needs a machine with 128 GB of memory (the DGX Spark); "
-                                    "this one has %s.",
+                             format("The Nibbler server needs a machine with 128 GB of memory (the DGX Spark; "
+                                    "64 GB only as an experiment); this one has %s.",
                                     gb(facts.installedMemoryBytes).c_str())));
     }
     // What of it is free now; where the memory failed, that row says what
-    // to do already.
+    // to do already. A machine with 64 GB is judged with its settings.
     const bool memoryFailed = std::any_of(items.begin(), items.end(), [](const PcCheckItem& check) {
         return check.id == "memory" && check.status == Status::Failed;
     });
     if (!memoryFailed)
-        items.push_back(ServerMemory::check(ServerMemory::fromPc(facts)));
+        items.push_back(ServerMemory::check(ServerMemory::fromPc(facts), sixtyFourGb(items)
+                                                                              ? ServerMemory::sixtyFourGbSettings()
+                                                                              : ServerSettings()));
 
     // Free disk space, less what the model files already there take.
     if (facts.freeDiskBytes < 0) {
@@ -870,6 +928,14 @@ bool allPassed(const std::vector<PcCheckItem>& items)
 {
     return std::none_of(items.begin(), items.end(), [](const PcCheckItem& check) {
         return check.status == PcCheckItem::Status::Failed;
+    });
+}
+
+bool sixtyFourGb(const std::vector<PcCheckItem>& items)
+{
+    // The memory's row warns only for the experimental range.
+    return std::any_of(items.begin(), items.end(), [](const PcCheckItem& check) {
+        return check.id == "memory" && check.status == PcCheckItem::Status::Warning;
     });
 }
 

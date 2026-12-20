@@ -1,4 +1,7 @@
 #define NIBBLER_TEST_SUITE "TestSettingsPage"
+// Before anything that brings in windows.h: winsock2 has to come first.
+#include "RunningStandIn.h"
+
 #include "NibblerTest.h"
 #include "TempDir.h"
 
@@ -33,6 +36,8 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -398,11 +403,16 @@ NIBBLER_TEST_CASE(anOldServersMissingSettingsAreOff)
                                        SettingsField::PromptGdnc, SettingsField::PromptK4x2,
                                        SettingsField::PromptA16, SettingsField::PromptK8Min,
                                        SettingsField::CopyWide, SettingsField::SnapStride,
-                                       SettingsField::HostCacheGib, SettingsField::QsaKey16 }) {
+                                       SettingsField::HostCacheGib, SettingsField::QsaKey16,
+                                       SettingsField::Snapshots, SettingsField::TablesGpu }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field), newer);
     }
+    // Nor the settings for 64 GB machines, which need both of the last two.
+    NIBBLER_VERIFY(!page.apply64GbButton()->isEnabled());
+    NIBBLER_COMPARE(page.apply64GbMessage(),
+                    std::string("The server installed does not take these settings; a newer one does."));
     for (const SettingsField field :
          { SettingsField::Slots, SettingsField::Alias, SettingsField::ThinkingLoop,
            SettingsField::AnswerRoom, SettingsField::BuildInfo }) {
@@ -517,8 +527,33 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
         SettingsField::CopyWide,    SettingsField::SnapStride,  SettingsField::HostCacheGib,
         SettingsField::QsaKey16,
     };
-    checkCard("Configuration", { SettingsField::Ctx, SettingsField::Slots, SettingsField::KvGib,
-                                 SettingsField::W4File });
+    // Configuration: its rows, then the settings for 64 GB machines, a
+    // part with a button rather than a setting of its own, last.
+    {
+        const Widget* column = page.card("Configuration");
+        NIBBLER_VERIFY(column != nullptr);
+        const std::vector<SettingsField> fields = { SettingsField::Ctx,       SettingsField::Slots,
+                                                    SettingsField::KvGib,     SettingsField::Snapshots,
+                                                    SettingsField::TablesGpu, SettingsField::W4File };
+        if (column) {
+            const std::vector<Widget*>& parts = column->children();
+            NIBBLER_COMPARE(parts.size(), fields.size() + 2);
+            for (size_t i = 0; i < fields.size() && i + 1 < parts.size(); ++i) {
+                NIBBLER_DATA_ROW("Configuration " + std::to_string(i));
+                NIBBLER_VERIFY(parts[i + 1] == page.row(fields[i]));
+                NIBBLER_COMPARE(page.row(fields[i])->corners(), 0);
+            }
+            const auto* last = parts.empty() ? nullptr : dynamic_cast<const CardPart*>(parts.back());
+            NIBBLER_VERIFY(last != nullptr);
+            if (last) {
+                NIBBLER_COMPARE(last->corners(), static_cast<int>(RoundBottom));
+                bool holdsButton = false;
+                for (const Widget* w = page.apply64GbButton(); w; w = w->parentWidget())
+                    holdsButton = holdsButton || w == last;
+                NIBBLER_VERIFY(holdsButton);
+            }
+        }
+    }
     checkCard("Pictures and videos", { SettingsField::Images, SettingsField::ImageFetch,
                                        SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib });
     checkCard("Thinking", { SettingsField::ThinkingLoop, SettingsField::AnswerRoom });
@@ -1111,6 +1146,131 @@ NIBBLER_TEST_CASE(theRamCacheIsTyped_andEmptyOrNoughtTakesTheKeyOut)
     NIBBLER_VERIFY(readFile(f.settingsFile()).find("hostCacheGib") == std::string::npos);
 }
 
+// The resume points: a number typed, empty the server's own choice (the key
+// out of the file); 0 is a value. More than the settings take is refused
+// before it is saved.
+NIBBLER_TEST_CASE(theResumePointsAreTyped_andEmptyTakesTheKeyOut)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    TextField* box = page.textField(SettingsField::Snapshots);
+    NIBBLER_VERIFY(box != nullptr);
+    NIBBLER_COMPARE(box->text(), std::string());
+    NIBBLER_COMPARE(box->placeholder(), std::string("Automatic"));
+    NIBBLER_VERIFY(page.row(SettingsField::Snapshots)->isEnabled());
+    NIBBLER_VERIFY(page.form().isDefault(SettingsField::Snapshots));
+
+    typeInto(page, SettingsField::Snapshots, "16");
+    NIBBLER_VERIFY(page.saveButton()->isEnabled());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(f.saved().snapshots == std::optional<int>(16));
+    NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"snapshots\": 16") != std::string::npos);
+
+    typeInto(page, SettingsField::Snapshots, "300");
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::Snapshots),
+                    std::string("Enter a whole number from 0 to 256, or leave it empty."));
+    NIBBLER_VERIFY(box->isInvalid());
+    NIBBLER_VERIFY(!page.save());
+    NIBBLER_VERIFY(f.saved().snapshots == std::optional<int>(16));
+
+    // Nought: no resume points at all, a value kept in the file.
+    typeInto(page, SettingsField::Snapshots, "0");
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(f.saved().snapshots == std::optional<int>(0));
+    NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"snapshots\": 0") != std::string::npos);
+
+    // Emptied: the server's own choice again, the key out.
+    typeInto(page, SettingsField::Snapshots, "");
+    NIBBLER_VERIFY(page.form().isDefault(SettingsField::Snapshots));
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!f.saved().snapshots);
+    NIBBLER_VERIFY(readFile(f.settingsFile()).find("snapshots") == std::string::npos);
+}
+
+// The lookup tables in the GPU share: a switch, off by default, saved as
+// true and taken out of the file when off; shown from a file that has it.
+NIBBLER_TEST_CASE(theTablesInTheGpuShareAreSaved_andOffTakesTheKeyOut)
+{
+    {
+        Fixture f;
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        MainThread::drain();
+        ToggleSwitch* toggle = page.toggleSwitch(SettingsField::TablesGpu);
+        NIBBLER_VERIFY(toggle != nullptr);
+        NIBBLER_VERIFY(!toggle->isOn());
+        NIBBLER_VERIFY(page.row(SettingsField::TablesGpu)->isEnabled());
+
+        toggle->setOn(true);
+        NIBBLER_VERIFY(!page.form().isDefault(SettingsField::TablesGpu));
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(f.saved().tablesGpu);
+        NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"tablesGpu\": true") != std::string::npos);
+
+        toggle->setOn(false);
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(!f.saved().tablesGpu);
+        NIBBLER_VERIFY(readFile(f.settingsFile()).find("tablesGpu") == std::string::npos);
+    }
+    {
+        Fixture f(R"({"tablesGpu": true, "snapshots": 8})");
+        NIBBLER_VERIFY(f.page->toggleSwitch(SettingsField::TablesGpu)->isOn());
+        NIBBLER_COMPARE(f.page->textField(SettingsField::Snapshots)->text(), std::string("8"));
+        NIBBLER_VERIFY(f.optionsKnown());
+    }
+}
+
+// The settings for 64 GB machines: Apply fills in the server's recipe,
+// shown on every row it touches, and Save keeps it; the button is done
+// once the form has it.
+NIBBLER_TEST_CASE(the64GbSettingsAreFilledInAtAClick)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    PushButton* apply = page.apply64GbButton();
+    NIBBLER_VERIFY(apply != nullptr);
+    if (!apply)
+        return;
+    NIBBLER_COMPARE(apply->text(), std::string("Apply"));
+    NIBBLER_VERIFY(apply->isEnabled());
+    NIBBLER_COMPARE(page.apply64GbMessage(), std::string());
+
+    apply->clicked.emit();
+    NIBBLER_VERIFY(page.form().has64GbSettings());
+    NIBBLER_COMPARE(page.sliderReadout(SettingsField::Ctx), std::string("64K"));
+    NIBBLER_COMPARE(page.sliderReadout(SettingsField::Slots), std::string("1"));
+    NIBBLER_COMPARE(page.textField(SettingsField::KvGib)->text(), std::string("1"));
+    NIBBLER_COMPARE(page.textField(SettingsField::Snapshots)->text(), std::string("8"));
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::TablesGpu)->isOn());
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Kv8)->isOn());
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Images)->isOn());
+    NIBBLER_VERIFY(!apply->isEnabled());
+    NIBBLER_COMPARE(page.apply64GbMessage(), std::string("Filled in: Save keeps them."));
+    // Not saved until Save.
+    NIBBLER_VERIFY(!f.saved().tablesGpu);
+    NIBBLER_VERIFY(page.saveButton()->isEnabled());
+
+    NIBBLER_VERIFY(page.save());
+    const ServerSettings saved = f.saved();
+    NIBBLER_VERIFY(saved.tablesGpu);
+    NIBBLER_COMPARE(saved.ctx, 65536);
+    NIBBLER_COMPARE(saved.slots, 1);
+    NIBBLER_VERIFY(saved.kv8);
+    NIBBLER_COMPARE(saved.kvGib, 1.0);
+    NIBBLER_VERIFY(!saved.images);
+    NIBBLER_VERIFY(saved.snapshots == std::optional<int>(8));
+    NIBBLER_COMPARE(page.apply64GbMessage(), std::string("These settings are in use."));
+
+    // One of them changed: the button is on again.
+    setSlots(page, 2);
+    NIBBLER_VERIFY(apply->isEnabled());
+    NIBBLER_COMPARE(page.apply64GbMessage(), std::string());
+}
+
 NIBBLER_TEST_CASE(theInstalled030ServerTakesNoneOfTheNewerRows)
 {
     // 0.3.0 has every other option, but not --prompt-chunk, --kv8,
@@ -1500,9 +1660,9 @@ void planFromTheFake(Fixture& f)
 {
     const ServerLayout layout(f.root);
     const ServerOptions options = f.controller->serverOptions();
-    f.page->setPlanRunner([layout, options](const ServerSettings& settings, std::string* error,
-                                            const std::function<bool()>& cancelled) {
-        return ServerMemory::runPlan(layout, settings, options, error, cancelled);
+    f.page->setPlanRunner([layout, options](const ServerSettings& settings, const std::vector<std::string>& extra,
+                                            std::string* error, const std::function<bool()>& cancelled) {
+        return ServerMemory::runPlan(layout, settings, options, error, cancelled, extra);
     });
 }
 
@@ -1564,6 +1724,187 @@ NIBBLER_TEST_CASE(theMemoryCardShowsWhatTheSettingsTake)
     NIBBLER_COMPARE(page.memoryStripLine(), std::string("Memory \xc2\xb7 Fits"));
     NIBBLER_COMPARE(f.saved().hostCacheGib, 8.0);
     NIBBLER_VERIFY(!f.saved().images);
+}
+
+// The resume points and the tables in the GPU share reach the dry run: a
+// number of resume points is the plan's, not the server's choice, and the
+// tables move from the pinned bar to the GPU's.
+NIBBLER_TEST_CASE(theMemoryCardFollowsTheResumePointsAndTheTables)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    showModelSection(page);
+    planFromTheFake(f);
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "Fits"; }));
+    NIBBLER_VERIFY(startsWith(page.resumePoints(), "Resume points: 32 (chosen by the server)"));
+
+    typeInto(page, SettingsField::Snapshots, "8");
+    NIBBLER_VERIFY(waitWithTimers([&] { return startsWith(page.resumePoints(), "Resume points: 8, 0.6 GB."); }));
+    NIBBLER_VERIFY(waitWithTimers([&] { return has(page.memoryStatus(), "1.7 GB RAM"); }));
+
+    page.toggleSwitch(SettingsField::TablesGpu)->setOn(true);
+    NIBBLER_VERIFY(waitWithTimers([&] { return has(page.memoryStatus(), "+20.0 GB GPU"); }));
+    NIBBLER_VERIFY(has(page.memoryStatus(), "21.7 GB RAM"));
+    MemoryBar* gpu = page.memoryBar(0);
+    NIBBLER_VERIFY(gpu != nullptr);
+    if (gpu) {
+        const std::vector<std::string> legend = gpu->legend();
+        NIBBLER_VERIFY(std::find(legend.begin(), legend.end(), "Model tables 20.0 GB") != legend.end());
+        // The model's own part as before: the tables are not counted twice.
+        NIBBLER_VERIFY(std::find(legend.begin(), legend.end(), "Model 16.0 GB") != legend.end());
+    }
+
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "Fits"; }));
+    NIBBLER_VERIFY(f.saved().tablesGpu);
+}
+
+// Every plan is asked with the port of the server, so a server from 0.4.6
+// counts the one running there as stopped; where it says it did, the card
+// says so.
+NIBBLER_TEST_CASE(thePlansAreAskedWithTheServersPort)
+{
+    Fixture f(R"({"port": 9123})");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    showModelSection(page);
+    const ServerLayout layout(f.root);
+    const ServerOptions options = f.controller->serverOptions();
+    auto ports = std::make_shared<std::vector<int>>();
+    f.page->setPlanRunner([layout, options, ports](const ServerSettings& settings,
+                                                   const std::vector<std::string>& extra, std::string* error,
+                                                   const std::function<bool()>& cancelled) {
+        ports->push_back(settings.port);
+        return ServerMemory::runPlan(layout, settings, options, error, cancelled, extra);
+    });
+    setVariable("FAKE_NIBBLER_RUNNING", "9123");
+    const bool counted = waitWithTimers([&] { return has(page.memoryNote(), "counted as free"); });
+    setVariable("FAKE_NIBBLER_RUNNING", nullptr);
+    NIBBLER_VERIFY(counted);
+    NIBBLER_COMPARE(page.memoryNote(), std::string("The bars show the memory with the settings saved. The running "
+                                                   "server's memory is counted as free."));
+    NIBBLER_VERIFY(!ports->empty());
+    for (int port : *ports)
+        NIBBLER_COMPARE(port, 9123);
+}
+
+// With the model loaded -- the stand-in server running on the port, taken
+// on as one started by hand -- the first plan carries the stand-ins for
+// the server's own choices (the automatic cache's size and the resume
+// points of the plan made with nothing loaded); a plan that says the
+// running server was counted as stopped is asked again without them, and
+// the card says so. Another process on the port that does not count
+// itself (an older server, Linux's) gets them again, and a newer one that
+// counts is learned anew. Each plan's arguments as the stand-in got them.
+NIBBLER_TEST_CASE(withTheModelLoadedTheStandInsGoOnceTheServerCountsItself)
+{
+    const int port = nibbler::test::freePort();
+    NIBBLER_VERIFY(port > 0);
+    Fixture f(R"({"port": )" + std::to_string(port) + "}");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    showModelSection(page);
+    const std::string log = f.dir.path() + "/plans.log";
+    setVariable("FAKE_NIBBLER_PLAN_LOG", log.c_str());
+    // What each plan was asked with: the cache's size, the arguments after
+    // the settings and the port.
+    struct Call {
+        double kvGib = 0;
+        std::vector<std::string> extra;
+        int port = 0;
+    };
+    auto calls = std::make_shared<std::vector<Call>>();
+    auto lock = std::make_shared<std::mutex>();
+    const ServerLayout layout(f.root);
+    const ServerOptions options = f.controller->serverOptions();
+    page.setPlanRunner([layout, options, calls, lock](const ServerSettings& settings,
+                                                      const std::vector<std::string>& extra, std::string* error,
+                                                      const std::function<bool()>& cancelled) {
+        {
+            std::lock_guard<std::mutex> guard(*lock);
+            calls->push_back({ settings.kvGib, extra, settings.port });
+        }
+        return ServerMemory::runPlan(layout, settings, options, error, cancelled, extra);
+    });
+    const auto callCount = [&] {
+        std::lock_guard<std::mutex> guard(*lock);
+        return calls->size();
+    };
+    const auto callAt = [&](size_t i) {
+        std::lock_guard<std::mutex> guard(*lock);
+        return (*calls)[i];
+    };
+    const auto standIns = [](const Call& call) {
+        return call.kvGib == 8.0 && call.extra == std::vector<std::string>{ "--snapshots", "32" };
+    };
+    const auto none = [](const Call& call) { return call.kvGib == 0.0 && call.extra.empty(); };
+    const auto settled = [&] { return !page.memoryPreview().busy() && page.memoryPreview().formCurrent(); };
+
+    // Nothing loaded: the plan the stand-ins come from (the stand-in's
+    // automatic cache, 1 GiB a request, and its 32 resume points).
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "Fits" && settled(); }));
+    NIBBLER_VERIFY(callCount() > 0 && none(callAt(callCount() - 1)));
+
+    // The model loaded, by a server that counts itself as stopped.
+    Paths::makePath(f.root + "/models");
+    setVariable("FAKE_NIBBLER_RUNNING", (std::to_string(port) + ":pid=111").c_str());
+    const size_t beforeLoad = callCount();
+    nibbler::test::RunningStandIn server(f.root + "/bin/nibbler.exe", port, f.root + "/models");
+    NIBBLER_VERIFY(server.pid != 0);
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        f.controller->refresh();
+        return f.controller->status().state == ServerState::Running;
+    }));
+    NIBBLER_VERIFY(waitWithTimers([&] { return has(page.memoryNote(), "counted as free") && settled(); }));
+    std::cout << "   loaded: " << callCount() - beforeLoad << " plans\n";
+    NIBBLER_VERIFY(callCount() >= beforeLoad + 2);
+    NIBBLER_VERIFY(standIns(callAt(beforeLoad)));
+    NIBBLER_VERIFY(none(callAt(callCount() - 1)));
+    NIBBLER_COMPARE(callAt(callCount() - 1).port, port);
+    NIBBLER_COMPARE(page.memoryStatus(), std::string("Fits"));
+
+    // Another process on the port that does not count itself: the
+    // stand-ins again, and no line.
+    setVariable("FAKE_NIBBLER_RUNNING", (std::to_string(port) + ":uncounted:pid=222").c_str());
+    size_t before = callCount();
+    page.toggleSwitch(SettingsField::Images)->setOn(false);
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        return callCount() >= before + 2 && standIns(callAt(callCount() - 1)) && settled();
+    }));
+    NIBBLER_VERIFY(none(callAt(before)));
+    NIBBLER_VERIFY(!has(page.memoryNote(), "counted as free"));
+
+    // A newer one that counts itself, learned anew: the first plan with the
+    // stand-ins, the next without.
+    setVariable("FAKE_NIBBLER_RUNNING", (std::to_string(port) + ":pid=333").c_str());
+    before = callCount();
+    page.toggleSwitch(SettingsField::CopyWide)->setOn(true);
+    NIBBLER_VERIFY(waitWithTimers([&] { return has(page.memoryNote(), "counted as free") && settled(); }));
+    NIBBLER_VERIFY(callCount() >= before + 2);
+    NIBBLER_VERIFY(standIns(callAt(before)));
+    NIBBLER_VERIFY(none(callAt(callCount() - 1)));
+
+    // The stand-in got what the page passed: the first plan with the model
+    // loaded with --kv-gib and --snapshots, the last without.
+    std::string lines;
+    NIBBLER_VERIFY(Paths::readFile(log, &lines));
+    std::vector<std::string> asked;
+    std::istringstream in(lines);
+    for (std::string line; std::getline(in, line);)
+        if (!line.empty())
+            asked.push_back(line);
+    NIBBLER_COMPARE(asked.size(), callCount());
+    if (asked.size() == callCount() && asked.size() > beforeLoad) {
+        NIBBLER_VERIFY(has(asked[beforeLoad], "--snapshots [32]") && has(asked[beforeLoad], "--kv-gib"));
+        NIBBLER_VERIFY(!has(asked.back(), "--snapshots") && !has(asked.back(), "--kv-gib"));
+        NIBBLER_VERIFY(has(asked.back(), "--port [" + std::to_string(port) + "]"));
+    }
+
+    setVariable("FAKE_NIBBLER_RUNNING", nullptr);
+    setVariable("FAKE_NIBBLER_PLAN_LOG", nullptr);
+    f.controller->stop();
+    waitWithTimers([&] { return f.controller->status().state == ServerState::Stopped; }, 10000);
 }
 
 // The bars stay in sight: scrolled down past the card, or with it closed,

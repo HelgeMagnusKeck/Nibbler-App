@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -66,8 +67,8 @@ PcFacts passingFacts()
     facts.architecture = "aarch64";
     facts.nvidiaSmiFound = true;
     facts.gpus = PcCheck::parseNvidiaSmi(kSparkOutput);
-    facts.cudaSupported = "13.5";
-    facts.cudaNeeded = "13.5";
+    facts.cudaSupported = "13.0";
+    facts.cudaNeeded = "13.0";
     facts.libcudaFound = 1;
     facts.glibcVersion = "2.39";
     facts.glibcNeeded = "2.39";
@@ -246,8 +247,8 @@ NIBBLER_TEST_CASE(eachCheckFails)
     checkOnlyFailure("unreadable driver", facts, "driver", "[N/A]", "616.41");
 
     facts = passingFacts();
-    facts.installedMemoryBytes = 64 * kGiB;
-    checkOnlyFailure("64 GB", facts, "memory", "64.0 GB installed", "at least 120 GB");
+    facts.installedMemoryBytes = 32 * kGiB;
+    checkOnlyFailure("32 GB", facts, "memory", "32.0 GB installed", "at least 120 GB");
 
     facts = passingFacts();
     facts.gpuShareBytes = 16 * kGiB;
@@ -351,9 +352,10 @@ NIBBLER_TEST_CASE(tooLargeAShareWarns)
                     static_cast<int>(Status::Unknown));
 
     // Too little memory, or too small a share: that row says what to do,
-    // and the memory for Windows is not checked besides.
+    // and the memory for Windows is not checked besides. (64 GB only
+    // warns, and is checked with its settings: sixtyFourGbIsAnExperiment.)
     PcFacts small = passingFacts();
-    small.installedMemoryBytes = 64 * kGiB;
+    small.installedMemoryBytes = 32 * kGiB;
     const std::vector<PcCheckItem> lessMemory = PcCheck::evaluate(small);
     NIBBLER_VERIFY(find(lessMemory, "windowsMemory") == nullptr);
     small = passingFacts();
@@ -379,6 +381,74 @@ NIBBLER_TEST_CASE(diskCountsTheModelFilesThere)
     facts.modelBytesPresent = static_cast<int64_t>(60 * kGiB);
     NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "disk")->status),
                     static_cast<int>(Status::Ok));
+}
+
+// A PC with 64 GB: a warning that lets the setup go on, with what to do --
+// the 48 GB share and the settings for it -- and the known open issue. The
+// memory for Windows is not judged besides: those settings keep the tables
+// out of it.
+NIBBLER_TEST_CASE(sixtyFourGbIsAnExperiment)
+{
+    PcFacts facts = passingFacts();
+    facts.installedMemoryBytes = 64 * kGiB;
+    facts.gpuShareBytes = 48 * kGiB - 3 * kMiB;
+    facts.windowsMemoryBytes = 14.7 * kGiB;
+    facts.windowsFreeBytes = 8 * kGiB;
+    facts.sharedGpuMemoryBytes = 7.4 * kGiB;
+    const std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+    NIBBLER_VERIFY(PcCheck::sixtyFourGb(items));
+    NIBBLER_VERIFY(!PcCheck::sixtyFourGb(PcCheck::evaluate(passingFacts())));
+    NIBBLER_COMPARE(idsOf(items), (std::vector<std::string>{ "arm64", "gpu", "driver", "memory", "gpuShare",
+                                                              "windowsMemory", "disk" }));
+    const PcCheckItem* memory = find(items, "memory");
+    NIBBLER_COMPARE(static_cast<int>(memory->status), static_cast<int>(Status::Warning));
+    NIBBLER_COMPARE(memory->value, std::string("64.0 GB installed (needs 120 GB; 64 GB is experimental)"));
+    std::cout << "   64 GB: " << memory->fix << '\n';
+    NIBBLER_VERIFY(memory->fix.find("the setup uses the server's settings for 64 GB machines") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("changed under Settings") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("Memory for Windows below") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("docs/memory.md") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("CUDA graphs (being fixed)") != std::string::npos);
+    for (const PcCheckItem& item : items) {
+        NIBBLER_DATA_ROW(item.id);
+        if (item.id != "memory")
+            NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
+    }
+    // The memory for Windows judged with the settings for 64 GB: the
+    // tables in the 48 GB share, little kept in Windows' memory.
+    const PcCheckItem* windows = find(items, "windowsMemory");
+    std::cout << "   48 GB share: " << windows->value << '\n';
+    NIBBLER_VERIFY(windows->value.find("the model keeps about 0.7 GB there, its lookup tables in the GPU share")
+                   != std::string::npos);
+
+    // The share as it was (32 GB): too small for the tables, which the
+    // row says, with the share they need; the check still passes.
+    facts.gpuShareBytes = 32 * kGiB - 3 * kMiB;
+    facts.windowsMemoryBytes = 30.7 * kGiB;
+    facts.windowsFreeBytes = 24 * kGiB;
+    facts.sharedGpuMemoryBytes = 15.4 * kGiB;
+    const std::vector<PcCheckItem> small = PcCheck::evaluate(facts);
+    NIBBLER_VERIFY(PcCheck::allPassed(small));
+    const PcCheckItem* tooSmall = find(small, "windowsMemory");
+    NIBBLER_VERIFY(tooSmall != nullptr);
+    std::cout << "   32 GB share: " << tooSmall->fix << '\n';
+    NIBBLER_COMPARE(static_cast<int>(tooSmall->status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(tooSmall->fix.find("will not load with this share") != std::string::npos);
+    NIBBLER_VERIFY(tooSmall->fix.find("larger memory share") != std::string::npos);
+    NIBBLER_VERIFY(tooSmall->fix.find("at least 48 GB") != std::string::npos);
+    facts.gpuShareBytes = 48 * kGiB - 3 * kMiB;
+    facts.windowsMemoryBytes = 14.7 * kGiB;
+    facts.windowsFreeBytes = 8 * kGiB;
+    facts.sharedGpuMemoryBytes = 7.4 * kGiB;
+    // From 60 GB; below, it fails as before.
+    facts.installedMemoryBytes = 60 * kGiB;
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "memory")->status),
+                    static_cast<int>(Status::Warning));
+    facts.installedMemoryBytes = 59 * kGiB;
+    const std::vector<PcCheckItem> less = PcCheck::evaluate(facts);
+    NIBBLER_COMPARE(static_cast<int>(find(less, "memory")->status), static_cast<int>(Status::Failed));
+    NIBBLER_VERIFY(find(less, "memory")->fix.find("64 GB only as an experiment") != std::string::npos);
 }
 
 // What could not be read is unknown, and does not block.
@@ -418,6 +488,8 @@ NIBBLER_TEST_CASE(limitsCanBeChanged)
 {
     PcCheckLimits limits;
     limits.minMemoryGB = 200;
+    // No band below it that only warns.
+    limits.experimentalMemoryGB = 200;
     limits.minDriver = "630.00";
     limits.computeCap = "12.1";
     const std::vector<PcCheckItem> items = PcCheck::evaluate(passingFacts(), limits);
@@ -581,7 +653,7 @@ NIBBLER_TEST_CASE(aGoodSparkPasses)
     NIBBLER_COMPARE(find(items, "arm64")->value, std::string("aarch64"));
     NIBBLER_COMPARE(find(items, "gpu")->value, std::string("NVIDIA GB10, compute capability 12.1"));
     NIBBLER_COMPARE(find(items, "driver")->value,
-                    std::string("580.95.05, CUDA 13.5 (the server is built with CUDA 13.5)"));
+                    std::string("580.95.05, CUDA 13.0 (the server is built with CUDA 13.0)"));
     NIBBLER_COMPARE(find(items, "glibc")->value, std::string("glibc 2.39 (needs 2.39 or newer)"));
     NIBBLER_COMPARE(find(items, "memory")->value,
                     std::string("119.7 GB (needs 100 GB); Linux and the GPU share it: there is no GPU memory "
@@ -608,11 +680,14 @@ NIBBLER_TEST_CASE(eachLinuxCheckFails)
     facts.gpus.clear();
     checkOnlyFailure("no nvidia-smi", facts, "gpu", "nvidia-smi not found", "sudo apt full-upgrade");
 
-    // A driver for an older major version of CUDA cannot run the server.
+    // A driver for an older CUDA than the server's cannot run it.
     facts = passingFacts();
     facts.cudaSupported = "12.8";
-    checkOnlyFailure("CUDA 12", facts, "driver", "580.95.05, CUDA 12.8 (the server is built with CUDA 13.5)",
-                     "nvidia-smi must work");
+    checkOnlyFailure("CUDA 12", facts, "driver",
+                     "580.95.05, CUDA 12.8; the server is built with CUDA 13.0 and needs the NVIDIA driver 580 or "
+                     "newer (CUDA 13.0)",
+                     "Install an NVIDIA driver for CUDA 13.0 or newer (driver 580 or newer) and restart; DGX OS 7 "
+                     "already ships driver 580.");
 
     facts = passingFacts();
     facts.libcudaFound = 0;
@@ -623,10 +698,10 @@ NIBBLER_TEST_CASE(eachLinuxCheckFails)
     checkOnlyFailure("old glibc", facts, "glibc", "glibc 2.35 (needs 2.39 or newer)", "Ubuntu 24.04");
 
     facts = passingFacts();
-    facts.installedMemoryBytes = 60 * kGiB;
-    facts.windowsMemoryBytes = 60 * kGiB;
-    facts.windowsFreeBytes = 50 * kGiB;
-    checkOnlyFailure("64 GB", facts, "memory", "60.0 GB (needs 100 GB)", "128 GB of memory");
+    facts.installedMemoryBytes = 30 * kGiB;
+    facts.windowsMemoryBytes = 30 * kGiB;
+    facts.windowsFreeBytes = 25 * kGiB;
+    checkOnlyFailure("32 GB", facts, "memory", "30.0 GB (needs 100 GB)", "128 GB of memory");
     // Where the memory fails, what is free is not judged besides.
     NIBBLER_VERIFY(find(PcCheck::evaluate(facts), "memoryFree") == nullptr);
 
@@ -635,34 +710,97 @@ NIBBLER_TEST_CASE(eachLinuxCheckFails)
     checkOnlyFailure("full disk", facts, "disk", "20.0 GB free on /", "Free 30.0 GB on /");
 }
 
-// An older minor version of CUDA, or none said: a warning, which lets the
-// setup go on.
-NIBBLER_TEST_CASE(anOlderCudaWarns)
+// The driver by the CUDA version the server was built with, as the
+// server's install.sh judges it: an older one fails (the server refuses to
+// start on it), one that says none warns. Before a server is installed the
+// needed CUDA is 13.0, which DGX OS 7's stock driver 580 runs.
+NIBBLER_TEST_CASE(theDriverFollowsTheServersCuda)
 {
+    // DGX OS 7 as it ships: driver 580, CUDA 13.0, before and after the
+    // server is installed.
     PcFacts facts = passingFacts();
-    facts.cudaSupported = "13.0";
+    facts.cudaNeeded.clear();
+    // In a local: a member reached through the temporary list would dangle.
+    const std::vector<PcCheckItem> stock = PcCheck::evaluate(facts);
+    NIBBLER_COMPARE(static_cast<int>(find(stock, "driver")->status), static_cast<int>(Status::Ok));
+    NIBBLER_COMPARE(find(stock, "driver")->value,
+                    std::string("580.95.05, CUDA 13.0 (the server is built with CUDA 13.0)"));
+    // A newer driver than needed passes.
+    facts.cudaSupported = "13.5";
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "driver")->status),
+                    static_cast<int>(Status::Ok));
+    // An older minor version fails now, as the server will not start.
+    facts.cudaSupported = "12.9";
     std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
-    const PcCheckItem* driver = find(items, "driver");
-    NIBBLER_COMPARE(static_cast<int>(driver->status), static_cast<int>(Status::Warning));
-    NIBBLER_COMPARE(driver->value, std::string("580.95.05, CUDA 13.0, older than the CUDA 13.5 the server is built with"));
-    NIBBLER_VERIFY(driver->fix.find("If the server does not start, update the driver.") != std::string::npos);
-    NIBBLER_VERIFY(PcCheck::allPassed(items));
+    NIBBLER_COMPARE(static_cast<int>(find(items, "driver")->status), static_cast<int>(Status::Failed));
+    NIBBLER_VERIFY(find(items, "driver")->fix.find("DGX OS 7 already ships driver 580") != std::string::npos);
 
+    // A package built with CUDA 13.5 on driver 580: fails, with R620 named.
+    facts = passingFacts();
+    facts.cudaNeeded = "13.5";
+    items = PcCheck::evaluate(facts);
+    const PcCheckItem* driver = find(items, "driver");
+    NIBBLER_COMPARE(static_cast<int>(driver->status), static_cast<int>(Status::Failed));
+    NIBBLER_COMPARE(driver->value, std::string("580.95.05, CUDA 13.0; the server is built with CUDA 13.5 and needs "
+                                               "the NVIDIA driver R620 or newer (CUDA 13.5)"));
+    NIBBLER_VERIFY(driver->fix.find("nvidia-driver-620-open") != std::string::npos);
+    NIBBLER_VERIFY(!PcCheck::allPassed(items));
+
+    // Another version the package names: said in its own words.
+    facts.cudaNeeded = "13.2";
+    items = PcCheck::evaluate(facts);
+    driver = find(items, "driver");
+    NIBBLER_COMPARE(static_cast<int>(driver->status), static_cast<int>(Status::Failed));
+    NIBBLER_VERIFY(driver->value.find("needs the NVIDIA driver for CUDA 13.2 or newer") != std::string::npos);
+    NIBBLER_VERIFY(driver->fix.find("Install an NVIDIA driver for CUDA 13.2 or newer") != std::string::npos);
+
+    // nvidia-smi without a CUDA version: a warning, which lets the setup go
+    // on, with what to do if the server does not start.
+    facts = passingFacts();
     facts.cudaSupported.clear();
     items = PcCheck::evaluate(facts);
     NIBBLER_COMPARE(static_cast<int>(find(items, "driver")->status), static_cast<int>(Status::Warning));
     NIBBLER_VERIFY(find(items, "driver")->value.find("does not say which CUDA version") != std::string::npos);
+    NIBBLER_VERIFY(find(items, "driver")->fix.find("If the server does not start: Install an NVIDIA driver for "
+                                                    "CUDA 13.0")
+                   != std::string::npos);
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+}
 
-    // Before a server is installed, the installer's CUDA: 13.5.
-    facts = passingFacts();
-    facts.cudaNeeded.clear();
-    facts.cudaSupported = "13.2";
-    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "driver")->status),
-                    static_cast<int>(Status::Warning));
-    // A newer driver than needed passes.
-    facts.cudaSupported = "14.1";
-    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "driver")->status),
-                    static_cast<int>(Status::Ok));
+// A machine with 64 GB: a warning that lets the setup go on, with what to
+// do and the known open issue; what is free now is not judged besides (it
+// would be judged against the defaults' needs).
+NIBBLER_TEST_CASE(sixtyFourGbIsAnExperiment)
+{
+    PcFacts facts = passingFacts();
+    facts.installedMemoryBytes = 60 * kGiB;
+    facts.windowsMemoryBytes = 60 * kGiB;
+    facts.windowsFreeBytes = 50 * kGiB;
+    const std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+    const PcCheckItem* memory = find(items, "memory");
+    NIBBLER_COMPARE(static_cast<int>(memory->status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(memory->value.find("60.0 GB (needs 100 GB; 64 GB is experimental)") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("the setup uses the server's settings for 64 GB machines") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("Memory free now below") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("CUDA graphs (being fixed)") != std::string::npos);
+    NIBBLER_VERIFY(PcCheck::sixtyFourGb(items));
+    NIBBLER_VERIFY(!PcCheck::sixtyFourGb(PcCheck::evaluate(passingFacts())));
+    // What is free now, judged with the settings for 64 GB: the model and
+    // the tables on the GPU, little pinned.
+    const PcCheckItem* free = find(items, "memoryFree");
+    NIBBLER_VERIFY(free != nullptr);
+    std::cout << "   64 GB: " << free->value << '\n';
+    NIBBLER_COMPARE(static_cast<int>(free->status), static_cast<int>(Status::Ok));
+    NIBBLER_VERIFY(free->value.find("a start takes about 45.6 GB") != std::string::npos);
+    facts.windowsFreeBytes = 40 * kGiB;
+    const std::vector<PcCheckItem> busy = PcCheck::evaluate(facts);
+    NIBBLER_COMPARE(static_cast<int>(find(busy, "memoryFree")->status), static_cast<int>(Status::Warning));
+    NIBBLER_VERIFY(PcCheck::allPassed(busy));
+    // Below 56 GB it fails as before.
+    facts.installedMemoryBytes = facts.windowsMemoryBytes = 50 * kGiB;
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "memory")->status),
+                    static_cast<int>(Status::Failed));
 }
 
 // The C library and libcuda are rows only where there is something to say:

@@ -49,14 +49,25 @@
 //                                   but --no-prompt-k4x2, --prompt-hc2
 //                                   and --plan
 //   FAKE_NIBBLER_HELP=0.4.2         is the 0.4.2 server: all but
-//                                   --prompt-hc2 and --plan
+//                                   --prompt-hc2, --plan, --snapshots and
+//                                   --tables-gpu
 //   FAKE_NIBBLER_PLAN=<json>        what --plan prints (with 0 for an
 //                                   answer with "ok":true, 1 otherwise);
 //                                   without it, a plan that fits
+//   FAKE_NIBBLER_PLAN_LOG=<file>    each --plan appends its arguments
+//                                   there, one line each
+//   FAKE_NIBBLER_RUNNING=<port>[:uncounted][:pid=<n>]
+//                                   a stand-in "runs" on <port> (process
+//                                   <n>, 4242 unless said): a plan
+//                                   asked with that --port names it
+//                                   (system.runningServer), counted as
+//                                   stopped, or found but not counted
 //
 // --plan, as the real one's, prints its answer on one line and ends
 // before it reads or listens: a plan of 1.0 GiB of cache per slot, in the
 // real one's parts, which follow the memory options (see the plan below).
+// Unset, it is the newest server, with --snapshots and --tables-gpu (not
+// yet released) as well.
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -85,6 +96,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <iterator>
 #include <string>
@@ -216,6 +228,7 @@ constexpr Known kKnown[] = {
     { L"--snap-stride", true, kAfter030 },   { L"--host-cache-gib", true, kAfter030 },
     { L"--qsa-key16", false, kAfter030 },    { L"--no-prompt-k4x2", false, kAfter041 },
     { L"--prompt-hc2", false, kAfter042 },   { L"--plan", false, kAfter042 },
+    { L"--snapshots", true, kAfter042 },     { L"--tables-gpu", false, kAfter042 },
 };
 
 const Known* known(const std::wstring& name)
@@ -295,7 +308,11 @@ void usage()
         std::printf("  --prompt-hc2           with --prompt-r16: those prompts' hyper-connection reads run the faster kernels\n"
                     "                         (the fold once, cheaper gates): reads them a few %% faster, changes the numbers in\n"
                     "                         the last bits (default: off)\n"
-                    "  --plan                 print what a start with these options would take on this PC as one line of JSON\n");
+                    "  --plan                 print what a start with these options would take on this PC as one line of JSON\n"
+                    "  --tables-gpu           experimental, for machines with 64 GB: the model's lookup tables (embedding, n-gram\n"
+                    "                         table, drafter codebooks, 20.3 GiB) go into the GPU's memory share (default off)\n"
+                    "  --snapshots N|auto     resume points of the conversation cache (74.4 MiB of pinned memory each); auto\n"
+                    "                         (default): 32, or 64 when there is room; 0: none\n");
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 
@@ -597,6 +614,8 @@ int run(int argc, wchar_t** argv)
         bool qsaKey16 = false;
         bool copyWide = false;
         bool largeChunks = false;
+        bool tablesGpu = false;
+        int snapshots = -1;
         double kvGib = 0;
         double hostCacheGib = 0;
         double imageCacheMib = 512;
@@ -619,6 +638,8 @@ int run(int argc, wchar_t** argv)
             memory.kv8 = true;
         else if (name == L"--qsa-key16")
             memory.qsaKey16 = true;
+        else if (name == L"--tables-gpu")
+            memory.tablesGpu = true;
         if (!option->takesValue)
             continue;
         const std::wstring value = argv[++i];
@@ -645,6 +666,10 @@ int run(int argc, wchar_t** argv)
             memory.imageCacheMib = std::wcstod(value.c_str(), nullptr);
         else if (name == L"--copy-wide")
             memory.copyWide = true;
+        else if (name == L"--snapshots") {
+            const long count = std::wcstol(value.c_str(), nullptr, 10);
+            memory.snapshots = value == L"auto" ? -1 : count < 0 ? 0 : static_cast<int>(count);
+        }
         else if (name == L"--prompt-chunk") {
             memory.largeChunks = value == L"16384";
             // As the real one: any other value ends it.
@@ -661,6 +686,12 @@ int run(int argc, wchar_t** argv)
         // Its arguments on the error output, for the tests; the answer
         // alone on the standard output, as the real one's.
         std::fprintf(stderr, "fake: arguments: %s\n", arguments.c_str());
+        if (const char* log = std::getenv("FAKE_NIBBLER_PLAN_LOG"); log && *log) {
+            if (FILE* file = std::fopen(log, "ab")) {
+                std::fprintf(file, "%s\n", arguments.c_str());
+                std::fclose(file);
+            }
+        }
         if (const char* answer = std::getenv("FAKE_NIBBLER_PLAN"); answer && *answer) {
             std::printf("%s\n", answer);
             return std::string(answer).find("\"ok\":true") != std::string::npos ? 0 : 1;
@@ -671,29 +702,54 @@ int run(int argc, wchar_t** argv)
         // rounds, 1.0 with the larger chunks), a cache of 1 GiB a slot
         // unless set (49,344 tokens a GiB, twice with --kv8, 3 % fewer with
         // --qsa-key16) and the vision tower's 1.1 GiB with its picture
-        // cache; pinned: tables 20, 32 snapshots of 74.4 MiB, buffers and
-        // the host tier.
+        // cache; pinned: tables 20 (on the GPU with --tables-gpu, named
+        // there as deviceTables), 32 snapshots of 74.4 MiB (or as many as
+        // --snapshots says), buffers and the host tier.
         const double gib = 1073741824.0;
         const double kv = memory.kvGib > 0 ? memory.kvGib : static_cast<double>(options.slots);
         const double rest = 4.4 + (options.ctx - 196608) / 1048576.0 * 0.4 + (memory.copyWide ? 0.5 : 0.0)
             + (memory.largeChunks ? 1.0 : 0.0);
         const double vision = memory.vision ? 1.1 + memory.imageCacheMib / 1024.0 : 0.0;
         const double weights = 16.0;
-        const double tables = 20.0, snapshots = 32 * 74.4 / 1024.0, buffers = 0.175;
+        const double tables = 20.0, buffers = 0.175;
+        const int snapshotCount = memory.snapshots >= 0 ? memory.snapshots : 32;
+        const double snapshots = snapshotCount * 74.4 / 1024.0;
+        const double onDevice = memory.tablesGpu ? tables : 0.0;
+        const double pinnedTables = memory.tablesGpu ? 0.0 : tables;
+        char deviceTables[64] = "";
+        if (memory.tablesGpu)
+            std::snprintf(deviceTables, sizeof(deviceTables), "\"deviceTables\":%.1f,", tables * gib);
         const double tokensPerGib = 49344.0 * (memory.kv8 ? 2.0 : 1.0) * (memory.qsaKey16 ? 0.97 : 1.0);
+        // A "running" stand-in on the plan's --port, as servers from 0.4.6
+        // name it: counted as stopped, or (":uncounted", as on Linux) found
+        // but not counted.
+        char running[256] = "";
+        if (const char* on = std::getenv("FAKE_NIBBLER_RUNNING"); on && *on && std::atoi(on) == options.port) {
+            const char* pidAt = std::strstr(on, ":pid=");
+            const int pid = pidAt ? std::atoi(pidAt + 5) : 4242;
+            if (std::strstr(on, ":uncounted"))
+                std::snprintf(running, sizeof(running), ",\"runningServer\":{\"pid\":%d,\"port\":%d,"
+                              "\"counted\":false}", pid, options.port);
+            else
+                std::snprintf(running, sizeof(running), ",\"runningServer\":{\"pid\":%d,\"port\":%d,"
+                              "\"counted\":true,\"device\":46300000000,\"pinned\":27000000000,"
+                              "\"ram\":1200000000}", pid, options.port);
+        }
         std::printf("{\"format\":1,\"ok\":true,\"error\":\"\",\"system\":{\"gpuShare\":68719476736,"
                     "\"gpuShareUsed\":1610612736,\"sharedGpuMemory\":49905668096,\"sharedGpuMemoryUsed\":85899345,"
-                    "\"ramTotal\":67085537280,\"ramFree\":53687091200,\"ramInstalled\":137438953472},"
-                    "\"need\":{\"device\":%.1f,\"deviceWeights\":%.1f,\"deviceEngine\":%.1f,\"deviceVision\":%.1f,"
+                    "\"ramTotal\":67085537280,\"ramFree\":53687091200,\"ramInstalled\":137438953472%s},"
+                    "\"need\":{\"device\":%.1f,\"deviceWeights\":%.1f,%s\"deviceEngine\":%.1f,\"deviceVision\":%.1f,"
                     "\"pinned\":%.1f,\"pinnedTables\":%.1f,\"pinnedSnapshots\":%.1f,\"pinnedHostTier\":%.1f,"
                     "\"pinnedBuffers\":%.1f},"
-                    "\"plan\":{\"kvGib\":%.2f,\"kvAuto\":%s,\"kvTokens\":%lld,\"snapshots\":32,"
-                    "\"snapshotsAuto\":true,\"context\":%d,"
+                    "\"plan\":{\"kvGib\":%.2f,\"kvAuto\":%s,\"kvTokens\":%lld,\"snapshots\":%d,"
+                    "\"snapshotsAuto\":%s,\"context\":%d,"
                     "\"slots\":%d},\"advice\":{\"minShareGb\":32,\"maxShareGb\":88,\"text\":\"\"}}\n",
-                    (weights + rest + kv + vision) * gib, weights * gib, (rest + kv) * gib, vision * gib,
-                    (tables + snapshots + buffers + memory.hostCacheGib) * gib, tables * gib, snapshots * gib,
-                    memory.hostCacheGib * gib, buffers * gib, kv, memory.kvGib > 0 ? "false" : "true",
-                    static_cast<long long>(kv * tokensPerGib), options.ctx, options.slots);
+                    running, (weights + onDevice + rest + kv + vision) * gib, (weights + onDevice) * gib,
+                    deviceTables,
+                    (rest + kv) * gib, vision * gib, (pinnedTables + snapshots + buffers + memory.hostCacheGib) * gib,
+                    pinnedTables * gib, snapshots * gib, memory.hostCacheGib * gib, buffers * gib, kv,
+                    memory.kvGib > 0 ? "false" : "true", static_cast<long long>(kv * tokensPerGib), snapshotCount,
+                    memory.snapshots >= 0 ? "false" : "true", options.ctx, options.slots);
         return 0;
     }
 
