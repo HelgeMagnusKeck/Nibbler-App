@@ -238,6 +238,52 @@ NIBBLER_TEST_CASE(aPlanThatFitsIsTwoBars)
     NIBBLER_COMPARE(bare.bars[0].needBytes(), 32212254720.0);
 }
 
+// Newer servers name the CUDA graphs and the driver's headroom beside the
+// device figure: shown as parts of the GPU's bar, in its sums and in the
+// verdict with the model loaded (the display's 1 GiB beside them rather
+// than the 2.5 GiB that stood for all three).
+NIBBLER_TEST_CASE(theGraphsAndTheHeadroomArePartsOfTheGpusBar)
+{
+    std::string json = kPlanOk;
+    const std::string at = "\"deviceVision\":1717986918.4,";
+    json.replace(json.find(at), at.size(), at + "\"deviceGraphs\":150323855.36,\"deviceHeadroom\":1073741824,");
+    const MemoryPlan plan = parsed(json.c_str());
+    NIBBLER_COMPARE(plan.deviceGraphsBytes, 150323855.36);
+    NIBBLER_COMPARE(plan.deviceHeadroomBytes, kGiB);
+    const MemoryPicture picture = MemoryView::picture(plan);
+    const MemoryBarModel& gpu = picture.bars[0];
+    NIBBLER_COMPARE(part(gpu, "CUDA graphs")->bytes, 150323855.36);
+    NIBBLER_COMPARE(part(gpu, "Driver headroom")->bytes, kGiB);
+    NIBBLER_VERIFY(near(gpu.needBytes(), 45043726950.4 + 150323855.36 + kGiB));
+    NIBBLER_VERIFY(near(picture.deviceBytes, 45043726950.4 + 150323855.36 + kGiB));
+    // Older servers: no such parts, the sums as before.
+    const MemoryPicture older = MemoryView::picture(parsed(kPlanOk));
+    NIBBLER_VERIFY(part(older.bars[0], "CUDA graphs") == nullptr);
+    NIBBLER_VERIFY(part(older.bars[0], "Driver headroom") == nullptr);
+    NIBBLER_VERIFY(near(older.deviceBytes, 45043726950.4));
+
+    // With the model loaded, a cache of a set size: 2.3 GiB of the share
+    // above the device figure hold the graphs, the headroom and the
+    // display's 1 GiB, not the 2.5 GiB of a plan that names none of them.
+    MemoryPlan loaded = plan;
+    loaded.kvAuto = false;
+    loaded.snapshotsAuto = false;
+    loaded.facts.gpuShareBytes = loaded.deviceBytes + 2.3 * kGiB;
+    const MemoryPicture fits = MemoryView::picture(loaded, true);
+    NIBBLER_VERIFY(fits.fits);
+    NIBBLER_COMPARE(fits.verdict, std::string("With the model loaded"));
+    NIBBLER_VERIFY(contains(fits.detail, "need 43.1 GB of the GPU's"));
+    loaded.facts.gpuShareBytes = loaded.deviceBytes + 2.1 * kGiB;
+    NIBBLER_VERIFY(!MemoryView::picture(loaded, true).fits);
+    MemoryPlan unnamed = loaded;
+    unnamed.deviceGraphsBytes = -1;
+    unnamed.deviceHeadroomBytes = -1;
+    unnamed.facts.gpuShareBytes = unnamed.deviceBytes + 2.3 * kGiB;
+    NIBBLER_VERIFY(!MemoryView::picture(unnamed, true).fits);
+    unnamed.facts.gpuShareBytes = unnamed.deviceBytes + 2.6 * kGiB;
+    NIBBLER_VERIFY(MemoryView::picture(unnamed, true).fits);
+}
+
 // A refusal: the server's own sentence, and a bar past its capacity.
 NIBBLER_TEST_CASE(aPlanThatDoesNotFitSaysWhy)
 {
@@ -298,6 +344,60 @@ NIBBLER_TEST_CASE(aPlanWithTheModelLoadedIsReadAsIfUnloaded)
     // And the needs too big for it do not fit.
     small.facts.gpuShareBytes = 24.0 * kGiB;
     NIBBLER_VERIFY(!MemoryView::picture(small, true).fits);
+}
+
+// The resume points the newer servers take with a grown cache: 8 a slot,
+// 64 at least, half again with snapshots along long reads, 128 at most,
+// stepping down by 16 where the pinned room is short; the older servers'
+// 64 or 32 where the rule is not theirs.
+NIBBLER_TEST_CASE(theResumePointsFollowTheServersRule)
+{
+    const MemoryView::SnapshotRule newer{ true, false };
+    const MemoryView::SnapshotRule newerStride{ true, true };
+    MemoryPlan plan = loadedPlan();
+    NIBBLER_COMPARE(plan.slots, 8);
+    // 8 slots: 64, as before; with the stride 96.
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan).snapshots, 64);
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan, newer).snapshots, 64);
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan, newerStride).snapshots, 96);
+    // The older servers know nothing of the stride's share.
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan, { false, true }).snapshots, 64);
+    const double each = plan.pinnedSnapshotsBytes / plan.snapshots;
+    const MemoryPlan grown = MemoryView::asIfUnloaded(plan, newerStride);
+    NIBBLER_VERIFY(near(grown.pinnedSnapshotsBytes, 96 * each));
+    NIBBLER_VERIFY(near(grown.pinnedBytes, plan.pinnedBytes - plan.pinnedSnapshotsBytes + 96 * each));
+    // 16 slots: 128; 32 slots: 128 still.
+    plan.slots = 16;
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan, newer).snapshots, 128);
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan).snapshots, 64);
+    plan.slots = 32;
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan, newerStride).snapshots, 128);
+    // The picture says the same.
+    NIBBLER_COMPARE(MemoryView::picture(plan, true, newer).snapshots, 128);
+
+    // Little pinned room: room for 80 beside the 4 GiB the server keeps
+    // free, not for 96. The newer rule steps down to 80; the older takes
+    // its 64.
+    plan.slots = 16;
+    const double rest = plan.pinnedBytes - plan.pinnedSnapshotsBytes;
+    plan.facts.sharedGpuBytes = rest + 4.0 * kGiB + 85 * each + 1.0 * kGiB;
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan, newer).snapshots, 80);
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan).snapshots, 64);
+    // Not even room for 48: the 32 of a cache that did not grow.
+    plan.facts.sharedGpuBytes = rest + 4.0 * kGiB + 40 * each + 1.0 * kGiB;
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan, newer).snapshots, 32);
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(plan).snapshots, 32);
+
+    // A cache set by hand: the newer servers grow the pool for it too,
+    // the older ones only for their own.
+    MemoryPlan fixed = loadedPlan();
+    fixed.kvAuto = false;
+    fixed.kvGib = 8.0;
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(fixed, newer).snapshots, 64);
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(fixed).snapshots, 32);
+    // One of 4 GiB or less grows nothing.
+    fixed.kvGib = 4.0;
+    NIBBLER_COMPARE(MemoryView::asIfUnloaded(fixed, newerStride).snapshots, 32);
 }
 
 // A server from 0.4.6 that counted the running one as stopped planned as

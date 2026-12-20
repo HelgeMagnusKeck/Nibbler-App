@@ -31,7 +31,11 @@ struct MemoryFacts {
     // DXGI's shared system memory of the NVIDIA adapter: how much of
     // Windows' memory the GPU can map. 0 where unknown.
     double sharedGpuBytes = 0;
-#ifndef _WIN32
+#ifdef _WIN32
+    // Windows' commit limit: its memory and its pagefile as large as it is
+    // now (GlobalMemoryStatusEx's ullTotalPageFile). 0 where unknown.
+    double commitLimitBytes = 0;
+#else
     // Linux (the DGX Spark): one memory for the system and the GPU, with
     // no share set aside, so the share and the mappable part stay 0; the
     // "Windows" fields hold the system's memory (/proc/meminfo's MemTotal)
@@ -113,6 +117,12 @@ struct MemoryPlan {
     double engineKvPoolBytes = -1;
     double engineKey16Bytes = -1;
     double engineOtherBytes = -1;
+    // Not in deviceBytes, and below zero where not named (servers up to
+    // 0.4.6): the CUDA graphs the start builds after its block, and the
+    // headroom the driver keeps of the share beyond Windows' counters. The
+    // server's ok and advice count both against the free share.
+    double deviceGraphsBytes = -1;
+    double deviceHeadroomBytes = -1;
     // Set by the application, not the server: the cache's size was passed
     // as the one an automatic cache had with the model not loaded (a plan
     // made while it is), so it stands as the server's own choice.
@@ -149,13 +159,31 @@ struct MemoryPlan {
 namespace ServerMemory {
 
 // The server's needs at the defaults of 0.4.2 (measured on the laptop,
-// 2026-12-18): its tables 20.26 GiB, a snapshot 74.4 MiB (32 by default),
-// its read buffers 160 MiB and the token history (4 bytes a token of
-// every request's context); on the GPU its weights 21.69 GiB, its buffers
-// about 2.7 GiB (1.9 GiB for one request at a time, as the server's plan
-// of the settings for 64 GB has it), the smallest cache 1 GiB and the
-// vision tower 1.6 GiB. With tablesGpu the tables are on the GPU.
+// 2026-12-18): its tables 20.26 GiB, a snapshot 74.4 MiB (32 by default:
+// what an automatic pool takes at the least before it is short of room --
+// it takes more, grownSnapshots(), only where the room is there), its read
+// buffers 160 MiB and the token history (4 bytes a token of every
+// request's context); on the GPU its weights 21.69 GiB, its buffers about
+// 2.7 GiB (1.9 GiB for one request at a time, as the server's plan of the
+// settings for 64 GB has it), the smallest cache 1 GiB and the vision
+// tower 1.6 GiB. With tablesGpu the tables are on the GPU.
 ServerNeed need(const ServerSettings& settings = {}, int snapshots = 32);
+
+// The resume points an automatic snapshot pool takes once the cache is
+// larger than 4 GiB, where the pinned room has space for them and 4 GiB
+// more (the server steps down by 16 to 32 where not): in servers after
+// 0.4.6 (`perSlot`) 8 per request, at least 64, half as many again with
+// snapStride, at most 128 -- for any such cache, set or sized; before, 64,
+// and only for a cache the server sized itself.
+int grownSnapshots(int slots, bool snapStride, bool perSlot);
+// Whether the installed server sizes its snapshot pool by the newer rule:
+// --prompt-slice-ms came with it (server 0.4.7).
+bool snapshotsPerSlot(const ServerOptions& options);
+
+// The largest GPU share the NVIDIA app sets on a PC with this much memory
+// installed (GB): three quarters of it, in whole GB -- 48 of 64, 96 of
+// 128. 0 where the memory is not known.
+int shareMostGb(double installedGb);
 
 // Reads the facts: DXGI, GlobalMemoryStatusEx. Quick, nothing started.
 // On Linux /proc/meminfo, and whether a nibbler runs.
@@ -172,7 +200,10 @@ MemoryFacts fromPc(const PcFacts& facts);
 // GPU side and the display's 2.5 GiB, rounded up to 8 GB steps and never
 // below 32; at most what leaves Windows the memory its programs hold now
 // (16 GiB of it at most), the server's pinned memory and 2 GiB more, and
-// the GPU's mappable part the pinned memory and 1 GiB more.
+// the GPU's mappable part the pinned memory and 1 GiB more -- and never
+// more than the NVIDIA app gives (shareMostGb()). Where the 8 GB step
+// passes that, the least is the most it gives, if the GPU side fits it
+// with 1 GiB for the display (64 GB: 48).
 ShareRange shareRange(const MemoryFacts& facts, const ServerNeed& need);
 
 // What to do about a share outside the range, as the NVIDIA app names the
@@ -192,22 +223,24 @@ std::string shareAdvice(const MemoryFacts& facts, const ShareRange& range);
 // On Linux the check is "Memory free now" ("memoryFree"), as the server's
 // install.sh makes it: the model on the GPU and the server's pinned
 // tables both come out of the one memory, so what is available now has to
-// hold both (need(), about 50 GB at the defaults, 46 GB with the settings
+// hold both (need(), about 50 GB at the defaults, 47 GB with the settings
 // for 64 GB); less warns, with what to do. Not judged while a server runs
 // (MemoryFacts::serverPid): it holds that memory itself, and checks again
 // at its start.
 PcCheckItem check(const MemoryFacts& facts, const ServerSettings& settings = {});
 // The same check with the installed server's own figures: its dry run's
 // needs and share range (`plan`, made for the settings it is to start
-// with) and what it saw of this PC (plan.facts). A plan that says the
-// start would fail warns with the server's sentence.
+// with; its largest share held to what the NVIDIA app gives) and what it
+// saw of this PC (plan.facts). A plan that says the start would fail warns
+// with the server's sentence.
 PcCheckItem check(const MemoryPlan& plan);
 
 // The server's start for a PC with 64 GB (its docs/memory.md, "64 GB
-// machines"): the lookup tables in the GPU's share, 65,536 tokens of
-// context, one request at a time, the 8-bit cache of 1 GiB, no pictures
-// and 8 resume points; the rest of `base` as it is. Experimental: not yet
-// tried on such a PC.
+// machines", measured on one with a 48 GB share): the lookup tables in the
+// GPU's share, 81,920 tokens of context, one request at a time, the 8-bit
+// cache of 1 GiB, prompt chunks of 4,096 tokens, 8 resume points, and
+// pictures with a picture cache of 32 MiB (pictures off is the leaner
+// choice); the rest of `base` as it is. Experimental.
 ServerSettings sixtyFourGbSettings(ServerSettings base = {});
 
 // What the setup does with those settings on a PC with 64 GB.
@@ -226,7 +259,9 @@ struct SixtyFourGbChoice {
 // start takes differs from both the defaults and the recipe: the network,
 // the API key, the folders and the speed options are no matter of memory.
 // Part of the recipe, applied for an older server, is not the user's: a
-// newer server gets the rest of it.
+// newer server gets the rest of it. Pictures off is the recipe's leaner
+// choice and stays off; the App's earlier recipe (64K tokens, no pictures)
+// is the recipe's, and gets the new one.
 SixtyFourGbChoice sixtyFourGb(const ServerSettings& saved, const ServerOptions& options);
 
 // For a server that does not plan its memory itself (no --plan: 0.4.2 and

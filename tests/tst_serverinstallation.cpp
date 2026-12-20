@@ -495,6 +495,7 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     settings.qsaKey16 = true;
     settings.snapshots = 8;
     settings.tablesGpu = true;
+    settings.promptSliceMs = 600;
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
 
     const std::string text = fileText(layout.settingsFile());
@@ -545,6 +546,9 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     NIBBLER_COMPARE(json["snapshots"].get<int>(), 8);
     NIBBLER_VERIFY(json["tablesGpu"].is_boolean());
     NIBBLER_COMPARE(json["tablesGpu"].get<bool>(), true);
+    // A number of ms, as the start scripts' [double] and float() take it.
+    NIBBLER_VERIFY(json["promptSliceMs"].is_number_integer());
+    NIBBLER_COMPARE(json["promptSliceMs"].get<int>(), 600);
 
     std::string warning;
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == settings);
@@ -606,10 +610,10 @@ NIBBLER_TEST_CASE(theResumePointsAreANumberOrTheServersChoice)
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine" }));
 }
 
-// promptChunk: 16384 is on; left out, null, 0 or anything else is off,
-// the server's own 8192, and only 0 and its absence are quiet. Off, the
-// key goes from the file.
-NIBBLER_TEST_CASE(thePromptChunkIsOnOnlyAt16384)
+// promptChunk: 16384, or a smaller chunk the server takes, is kept; left
+// out, null, 0 or 8192 is the server's own 8192, quietly; anything else is
+// that too, and said. At the server's own, the key goes from the file.
+NIBBLER_TEST_CASE(thePromptChunkIsAChunkTheServerTakes)
 {
     TempDir dir("nibbler-installation");
     NIBBLER_VERIFY(dir.isValid());
@@ -630,11 +634,16 @@ NIBBLER_TEST_CASE(thePromptChunkIsOnOnlyAt16384)
         { R"({"promptChunk": 16384.0})", 16384, false },
         // As PowerShell's [int] reads text that is a number.
         { R"({"promptChunk": " 16384 "})", 16384, false },
-        // Values the server takes but the settings do not offer, and
-        // values it refuses: off, and said.
-        { R"({"promptChunk": 8192})", 0, true },
-        { R"({"promptChunk": 4096})", 0, true },
+        // The server's own, said: no key needed.
+        { R"({"promptChunk": 8192})", 0, false },
+        // Smaller chunks the server takes, which the settings for 64 GB
+        // may set: kept.
+        { R"({"promptChunk": 4096})", 4096, false },
+        { R"({"promptChunk": "1024"})", 1024, false },
+        { R"({"promptChunk": 64})", 64, false },
+        // Values the server refuses: off, and said.
         { R"({"promptChunk": 32768})", 0, true },
+        { R"({"promptChunk": 2048})", 0, true },
         { R"({"promptChunk": -1})", 0, true },
         { R"({"promptChunk": 16384.5})", 0, true },
         { R"({"promptChunk": "large"})", 0, true },
@@ -654,12 +663,20 @@ NIBBLER_TEST_CASE(thePromptChunkIsOnOnlyAt16384)
         NIBBLER_VERIFY(others == ServerSettings());
     }
 
-    // Written back off, whatever the file had, the key goes; on, it is
-    // 16384 where it was.
-    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"promptChunk": 4096, "mine": 1})"));
+    // Written back at the server's own, whatever the file had, the key
+    // goes; a smaller chunk stays where it was; on, it is 16384 where it
+    // was.
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"promptChunk": 8192, "mine": 1})"));
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerInstallation::readSettings(layout)));
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine" }));
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"promptChunk": 4096, "mine": 1})"));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerInstallation::readSettings(layout)));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "promptChunk",
+                                               "mine" }));
+    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("\"promptChunk\": 4096") != std::string::npos);
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"mine": 1})"));
     ServerSettings on;
     on.promptChunk = 16384;
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, on));
@@ -1153,6 +1170,74 @@ NIBBLER_TEST_CASE(theRamCacheIsANumberOfGib)
     NIBBLER_COMPARE(ServerInstallation::readSettings(layout).hostCacheGib, 0.5);
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
     NIBBLER_VERIFY(fileText(layout.settingsFile()).find("hostCacheGib") == std::string::npos);
+}
+
+// promptSliceMs, ms as the start scripts' [double] and float() read
+// them: 0 to the server's 60000 is taken, to the whole ms, whatever the
+// settings' switch offers (600) -- a value set by hand stays; 0, null,
+// empty or left out is off, quietly; anything else -- true or false, other
+// text, below 0, above 60000 -- is off, and said. At 0, the key goes.
+NIBBLER_TEST_CASE(thePromptSlicesAreANumberOfMs)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+
+    struct Case {
+        const char* json;
+        int expected;
+        bool warned;
+    };
+    const Case cases[] = {
+        { R"({})", 0, false },
+        { R"({"promptSliceMs": null})", 0, false },
+        { R"({"promptSliceMs": ""})", 0, false },
+        { R"({"promptSliceMs": 0})", 0, false },
+        { R"({"promptSliceMs": "0"})", 0, false },
+        { R"({"promptSliceMs": 600})", 600, false },
+        { R"({"promptSliceMs": 600.0})", 600, false },
+        { R"({"promptSliceMs": " 150 "})", 150, false },
+        { R"({"promptSliceMs": 250.4})", 250, false },
+        { R"({"promptSliceMs": 60000})", 60000, false },
+        { R"({"promptSliceMs": 60001})", 0, true },
+        { R"({"promptSliceMs": -1})", 0, true },
+        { R"({"promptSliceMs": true})", 0, true },
+        { R"({"promptSliceMs": "on"})", 0, true },
+        { R"({"promptSliceMs": [600]})", 0, true },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), c.json));
+        std::string warning;
+        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_COMPARE(settings.promptSliceMs, c.expected);
+        NIBBLER_COMPARE(warning.find("promptSliceMs") != std::string::npos, c.warned);
+        // Nothing else is touched by it.
+        ServerSettings others = settings;
+        others.promptSliceMs = 0;
+        NIBBLER_VERIFY(others == ServerSettings());
+    }
+
+    // A value set by hand is written back as it is, where it was; off,
+    // the key goes; on, from nothing, it comes last.
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"promptSliceMs": 300, "mine": 1})"));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerInstallation::readSettings(layout)));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "promptSliceMs",
+                                               "mine" }));
+    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("\"promptSliceMs\": 300,") != std::string::npos);
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine" }));
+    ServerSettings on;
+    on.promptSliceMs = ServerLimits::kPromptSliceMs;
+    on.qsaKey16 = true;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, on));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine", "qsaKey16",
+                                               "promptSliceMs" }));
+    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("\"promptSliceMs\": 600") != std::string::npos);
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == on);
 }
 
 // The file's own keys keep their places, options among them, and keys the

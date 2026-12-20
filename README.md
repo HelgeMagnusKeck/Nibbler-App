@@ -109,9 +109,10 @@ Linux on the DGX Spark.
 - 128 GB of memory, with at least 32 GB of it given to the GPU
   (*NVIDIA app → System → Advanced → GPU memory*), but not much more than 80 GB: the server also
   keeps about 23 GB in the memory Windows has left, and a 96 GB share leaves too little of it
-- 64 GB of memory works only as an experiment (not yet tested on such a PC): the setup applies
-  the smaller settings for it and checks the 48 GB GPU share they need; the start may still fail
-  while the server builds its CUDA graphs
+- 64 GB of memory works as an experiment (run on one such PC): the setup applies the smaller
+  settings for it and checks the 48 GB GPU share they need (the most the NVIDIA app gives there);
+  give Windows a large pagefile (64 GB initial, 96 GB at most). Servers up to 0.4.6 may fail
+  while they build their CUDA graphs
 
 **Linux** (not yet tested on a real DGX Spark):
 

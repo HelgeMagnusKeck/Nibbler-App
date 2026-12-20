@@ -611,6 +611,7 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     settings.snapStride = true;
     settings.hostCacheGib = 8;
     settings.qsaKey16 = true;
+    settings.promptSliceMs = 600;
     process.setLayout(install.layout);
     process.setSettings(settings);
     process.start();
@@ -627,7 +628,8 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
                               " --prompt-chunk [16384]", " --kv8", " --prompt-r16 --prompt-hc2",
                               " --prompt-gdnc", " --prompt-k4x2", " --prompt-a16",
                               " --prompt-k8-min [0]", " --copy-wide [128]",
-                              " --snap-stride [8192]", " --host-cache-gib [8]", " --qsa-key16" }) {
+                              " --snap-stride [8192]", " --host-cache-gib [8]", " --qsa-key16",
+                              " --prompt-slice-ms [600]" }) {
         NIBBLER_DATA_ROW(part);
         NIBBLER_VERIFY(contains(log, part));
     }
@@ -662,6 +664,8 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     settings.snapStride = false;
     settings.hostCacheGib = 0;
     settings.qsaKey16 = false;
+    // No prompt slices: the server's own, no option.
+    settings.promptSliceMs = 0;
     process.setSettings(settings);
     process.start();
     NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
@@ -682,6 +686,7 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--snap-stride"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--host-cache-gib"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--qsa-key16"));
+    NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-slice-ms"));
     process.stop();
     NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
 
@@ -750,6 +755,31 @@ NIBBLER_TEST_CASE(the042ServerIsNotGivenTheFasterHyperConnections)
     const std::string log = install.logText(settings.port);
     NIBBLER_VERIFY(contains(log, " --prompt-r16"));
     NIBBLER_VERIFY(!contains(log, "--prompt-hc2"));
+    process.stop();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
+}
+
+// The prompt slices on, to a server from 0.4.3 to 0.4.6, which has no
+// --prompt-slice-ms and would end at it: not passed, and it starts.
+NIBBLER_TEST_CASE(aServerBeforeThePromptSlicesIsNotGivenThem)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    setSwitch("FAKE_NIBBLER_HELP", "0.4.6");
+
+    ServerProcess process;
+    ServerSettings settings = settingsFor(freePort());
+    settings.promptSliceMs = 600;
+    settings.qsaKey16 = true;
+    process.setLayout(install.layout);
+    process.setSettings(settings);
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().error, std::string());
+    NIBBLER_COMPARE(process.status().state, ServerState::Running);
+    const std::string log = install.logText(settings.port);
+    NIBBLER_VERIFY(contains(log, " --qsa-key16"));
+    NIBBLER_VERIFY(!contains(log, "--prompt-slice-ms"));
     process.stop();
     NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
 }

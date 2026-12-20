@@ -4,8 +4,10 @@
 #include "core/utils/Paths.h"
 #include "server/ModelInstaller.h"
 #include "server/ServerPackageInstaller.h"
+#include "server/ServerMonitor.h"
 #include "server/ServerProcess.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -436,6 +438,27 @@ double appUpdateFraction(const AppUpdateStatus& status)
         return -1.0;
     const double fraction = static_cast<double>(status.done) / static_cast<double>(status.total);
     return fraction < 0 ? 0.0 : (fraction > 1 ? 1.0 : fraction);
+}
+
+std::string cacheCounts(const CacheCounts& c)
+{
+    std::string out;
+    if (c.lookups > 0) {
+        // Whole percent, rounded down: 99.9 % is not all of them.
+        const int64_t percent = std::max<int64_t>(0, std::min(c.hits, c.lookups)) * 100 / c.lookups;
+        out = count(c.hits) + " of " + count(c.lookups) + (c.lookups == 1 ? " request" : " requests")
+            + " resumed (" + std::to_string(percent) + " %)";
+    } else {
+        out = "No requests yet";
+    }
+    out += kSeparator + count(c.tokensReused) + (c.tokensReused == 1 ? " prompt token" : " prompt tokens")
+         + " reused";
+    out += kSeparator + count(c.evictions) + (c.evictions == 1 ? " conversation" : " conversations") + " evicted";
+    if (c.snapshots > 0)
+        out += kSeparator + count(c.snapshotsUsed) + " of " + count(c.snapshots) + " resume points in use";
+    if (c.hostSaves > 0 || c.hostRestores > 0)
+        out += kSeparator + count(c.hostRestores) + " copied back from RAM";
+    return out;
 }
 
 } // namespace nibbler::DisplayText

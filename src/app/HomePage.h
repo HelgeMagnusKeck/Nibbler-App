@@ -48,6 +48,8 @@ class UiInterfaceSettings;
 //   +------------------------------------------------------------------+
 //   | Version   0.3.1                              [Check for updates] |
 //   | Address   http://127.0.0.1:8085              [Open dashboard]    |
+//   | Conversation cache  312 of 400 requests resumed (78 %) · ...     |
+//   |           (while the server runs and reports it)                 |
 //   | Location  ...                                [Open folder]       |
 //   | Network                                                      [v] |
 //   |   Port, Local network, API key, Allowed host names, Trusted web  |
@@ -78,6 +80,7 @@ protected:
 private:
     void refresh();
     void refresh(const ServerStatus& status);
+    void refreshCache();
     void refreshApp();
     // The Server card's Network part: settings.json's network keys, saved
     // from here (the settings page leaves them as the file has them).
@@ -113,6 +116,10 @@ private:
     PushButton* m_checkUpdates;
     Label* m_address;
     PushButton* m_dashboard;
+    // The conversation cache's counters, while the server runs and reports
+    // them (servers after 0.4.6); the row is left out otherwise.
+    Label* m_cache = nullptr;
+    CardPart* m_cachePart = nullptr;
     Label* m_location;
     ToggleSwitch* m_loadOnStart;
     // Network: what is saved, what is typed; the rows' controls and the

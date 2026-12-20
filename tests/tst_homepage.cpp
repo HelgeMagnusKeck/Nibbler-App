@@ -17,6 +17,7 @@
 #include "core/settings/SettingsManager.h"
 #include "core/utils/Paths.h"
 #include "core/utils/Sha256.h"
+#include "core/utils/WideString.h"
 #include "server/ServerInstallation.h"
 #include "server/ServerProcess.h"
 #include "ui/Application.h"
@@ -1026,8 +1027,8 @@ std::vector<PcCheckItem> pcWith64Gb()
 
 // A PC with 64 GB: the setup saves the server's settings for it as soon
 // as the server has said which options it takes, and its last step says
-// so, with the open issue; settings of the user's own are kept, and a
-// check after that does not change them.
+// so, with older servers' caveat and the pagefile advised; settings of the
+// user's own are kept, and a check after that does not change them.
 NIBBLER_TEST_CASE(aPcWith64GbGetsTheSettingsForItFromTheSetup)
 {
     TempDir dir("nibbler-setup");
@@ -1047,11 +1048,13 @@ NIBBLER_TEST_CASE(aPcWith64GbGetsTheSettingsForItFromTheSetup)
     NIBBLER_VERIFY(waitFor([&] { return !controller.pcCheckRunning(); }));
     const ServerSettings saved = ServerInstallation::readSettings(ServerLayout(root));
     NIBBLER_VERIFY(saved.tablesGpu);
-    NIBBLER_COMPARE(saved.ctx, 65536);
+    NIBBLER_COMPARE(saved.ctx, 81920);
     NIBBLER_COMPARE(saved.slots, 1);
     NIBBLER_VERIFY(saved.kv8);
     NIBBLER_COMPARE(saved.kvGib, 1.0);
-    NIBBLER_VERIFY(!saved.images);
+    NIBBLER_VERIFY(saved.images);
+    NIBBLER_VERIFY(saved.imageCacheMib == std::optional<int>(32));
+    NIBBLER_COMPARE(saved.promptChunk, 4096);
     NIBBLER_VERIFY(saved.snapshots == std::optional<int>(8));
     NIBBLER_VERIFY(saved == ServerMemory::sixtyFourGbSettings(saved));
 
@@ -1059,8 +1062,8 @@ NIBBLER_TEST_CASE(aPcWith64GbGetsTheSettingsForItFromTheSetup)
     NIBBLER_VERIFY(waitFor([&] { return !controller.memoryCheckRunning() && controller.memoryPlan().has_value(); }));
     page.activateLayout();
     const std::string used = "64 GB machine: the experimental 64 GB settings are used; you can change them under "
-                             "Settings. Not yet tested on such a machine: the start may still fail while the "
-                             "server builds its CUDA graphs (being fixed).";
+                             "Settings. Run on one such PC; servers up to 0.4.6 may fail while they build their "
+                             "CUDA graphs. A large Windows pagefile is advised: 64 GB initial, 96 GB at most.";
     NIBBLER_VERIFY(shown(labelSaying(&page, used), &page));
     // The plan was made with them: one request at a time.
     NIBBLER_COMPARE(controller.memoryPlan()->slots, 1);
@@ -1107,8 +1110,9 @@ NIBBLER_TEST_CASE(anOlderServerOnA64GbPcIsToldWhatItLacks)
     controller.setPcCheck(pcWith64Gb());
     NIBBLER_VERIFY(!controller.pcCheckRunning());
     const ServerSettings saved = ServerInstallation::readSettings(ServerLayout(root));
-    NIBBLER_COMPARE(saved.ctx, 65536);
+    NIBBLER_COMPARE(saved.ctx, 81920);
     NIBBLER_COMPARE(saved.slots, 1);
+    NIBBLER_COMPARE(saved.promptChunk, 4096);
     NIBBLER_VERIFY(!saved.tablesGpu);
     NIBBLER_VERIFY(!saved.snapshots.has_value());
 
@@ -1405,4 +1409,77 @@ NIBBLER_TEST_CASE(updateOnHomeUpdatesTheServerAndUnloadsTheModelFirst)
     setup.activateLayout();
     PushButton* again = button(&setup, "Update");
     NIBBLER_VERIFY(again && shown(again, &setup) && again->isEnabled());
+}
+
+// The Server card's row of the conversation cache's counters: there while
+// the server runs and reports them (servers after 0.4.6), not for an
+// older one, gone once it stops.
+NIBBLER_TEST_CASE(theServerCardShowsTheCacheCountsOfANewerServer)
+{
+    const auto setHelp = [](const char* value) {
+        SetEnvironmentVariableW(L"FAKE_NIBBLER_HELP", value ? toWide(value).c_str() : nullptr);
+    };
+    for (const char* help : { static_cast<const char*>(nullptr), "0.4.6" }) {
+        NIBBLER_DATA_ROW(help ? help : "newest");
+        TempDir dir("nibbler-cache-row");
+        SettingsManager settings(dir.path() + "/settings.db");
+        const std::string root = dir.path() + "/Nibbler";
+        settings.server()->setInstallFolder(root);
+        Paths::makePath(root + "/bin");
+        std::error_code copied;
+        std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(root + "/bin/nibbler.exe"),
+                                   copied);
+        NIBBLER_VERIFY(!copied);
+        writeText(root + "/package.json", R"({"version": "0.4.7", "commit": "abc1234"})");
+        writeText(root + "/settings.json", "{\"port\": " + std::to_string(freePort()) + "}");
+        writeManifest(root, true);
+        const std::string earlier = dir.path() + "/Earlier";
+        writeText(earlier + "/model-00001-of-00011.safetensors", kRadixShard);
+        writeText(earlier + "/model.safetensors", kDrafter);
+        setHelp(help);
+
+        ServerController controller(settings.server());
+        StopAtEnd stopAtEnd { controller };
+        int models = 0;
+        ScopedConnection modelConnection = controller.modelInstallFinished.connect(
+            [&](const ModelInstallResult&) { ++models; });
+        NIBBLER_VERIFY(controller.installModels(earlier, "radixark"));
+        NIBBLER_VERIFY(waitFor([&models] { return models == 1; }));
+
+        HomePage home(&controller, settings.server(), nullptr, nullptr);
+        home.setGeometry(Rect(0, 0, 900, 900));
+        home.activateLayout();
+        auto* header = static_cast<ExpanderHeader*>(serverHeader(&home));
+        Label* name = labelSaying(&home, "Conversation cache");
+        NIBBLER_VERIFY(header && name);
+        auto* part = static_cast<CardPart*>(name->parentWidget()->parentWidget());
+        std::vector<Label*> labels;
+        collect(static_cast<Widget*>(part), labels);
+        NIBBLER_COMPARE(labels.size(), size_t(2));
+        Label* line = labels[1];
+        // Stopped: left out.
+        NIBBLER_VERIFY(header->leavesOut(part));
+
+        controller.start();
+        NIBBLER_VERIFY(waitFor([&] { return controller.status().state == ServerState::Running; }, 30));
+        // A poll or two of /metrics.
+        NIBBLER_VERIFY(waitFor([&] { return controller.stats().reachable; }, 15));
+        if (help) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            MainThread::drain();
+            NIBBLER_VERIFY(!controller.stats().cache.has_value());
+            NIBBLER_VERIFY(header->leavesOut(part));
+        } else {
+            NIBBLER_VERIFY(waitFor([&] { return controller.stats().cache.has_value(); }, 15));
+            NIBBLER_VERIFY(!header->leavesOut(part));
+            NIBBLER_COMPARE(line->text(), DisplayText::cacheCounts(*controller.stats().cache));
+            NIBBLER_VERIFY(line->text().rfind("No requests yet", 0) == 0);
+        }
+
+        controller.stop();
+        NIBBLER_VERIFY(waitFor([&] { return !controller.serverActive(); }, 30));
+        MainThread::drain();
+        NIBBLER_VERIFY(header->leavesOut(part));
+        setHelp(nullptr);
+    }
 }

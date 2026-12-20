@@ -167,6 +167,8 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         m_dashboard = new PushButton("Open dashboard", PushButton::Kind::Standard);
         m_dashboard->setIcon(":/nibbler/icons/open.svg");
         m_address = card.detailRow("Address", m_dashboard);
+        m_cache = card.detailRow("Conversation cache", nullptr, true);
+        m_cachePart = static_cast<CardPart*>(m_cache->parentWidget()->parentWidget());
         openFolder = new PushButton("Open folder", PushButton::Kind::Standard);
         openFolder->setIcon(":/nibbler/icons/folder.svg");
         m_location = card.detailRow("Location", openFolder, true);
@@ -254,6 +256,7 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
             networkChanged();
     });
     m_controller->releaseChanged.connect(this, [this] { refresh(); });
+    m_controller->statsUpdated.connect(this, [this](const ServerStats&) { refreshCache(); });
     reloadNetwork();
     refresh();
     refreshApp();
@@ -544,6 +547,16 @@ void HomePage::refresh(const ServerStatus& status)
     m_address->setText(DisplayText::serverAddress(port));
     m_dashboard->setEnabled(running);
     m_location->setText(Paths::toNative(m_controller->installFolder()));
+    refreshCache();
+}
+
+void HomePage::refreshCache()
+{
+    const ServerStats& stats = m_controller->stats();
+    const bool shown = m_controller->status().state == ServerState::Running && stats.reachable && stats.cache;
+    if (shown)
+        m_cache->setText(DisplayText::cacheCounts(*stats.cache));
+    static_cast<ExpanderHeader*>(m_serverHeader)->setPartShown(m_cachePart, shown);
 }
 
 } // namespace nibbler

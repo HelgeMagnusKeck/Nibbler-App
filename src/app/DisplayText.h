@@ -6,6 +6,7 @@
 namespace nibbler {
 
 struct AppUpdateStatus;
+struct CacheCounts;
 struct ModelInstallProgress;
 struct PackageProgress;
 struct ServerStatus;
@@ -58,6 +59,12 @@ std::string modelState(const ServerStatus& status);
 
 // Where the server answers on this PC: "http://127.0.0.1:8085".
 std::string serverAddress(int port);
+
+// The conversation cache's counters, for Home's Server card, on one line:
+// "312 of 400 requests resumed (78 %) · 1,234,567 prompt tokens reused ·
+// 3 conversations evicted · 41 of 64 resume points in use", with "· 2
+// copied back from RAM" where conversations were kept there.
+std::string cacheCounts(const CacheCounts& counts);
 
 // What a job that puts the model's files in place does now, for the line
 // over its bar: "Downloading the model", "Copying the model's files",

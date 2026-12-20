@@ -1156,14 +1156,21 @@ std::string SetupPage::sixtyFourGbLine()
     const ServerController::Installation& installed = m_controller->installation();
     if (!PcCheck::sixtyFourGb(m_controller->pcCheck()) || !installed.serverPresent())
         return {};
-    static constexpr const char* kUntested =
-        " Not yet tested on such a machine: the start may still fail while the server builds its CUDA graphs "
-        "(being fixed).";
+    // Run on one such PC (issue #4); an older server's graphs took 0.87 GiB
+    // more than that start had.
+#ifdef _WIN32
+    static constexpr const char* kCaveat =
+        " Run on one such PC; servers up to 0.4.6 may fail while they build their CUDA graphs. A large Windows "
+        "pagefile is advised: 64 GB initial, 96 GB at most.";
+#else
+    static constexpr const char* kCaveat =
+        " Run on one such Windows PC; servers up to 0.4.6 may fail while they build their CUDA graphs.";
+#endif
     const ServerOptions& options = m_controller->serverOptions();
     if (!options.known)
         return std::string("64 GB machine: the experimental 64 GB settings are used once the server has said "
                            "which settings it takes.")
-            + kUntested;
+            + kCaveat;
     const ServerMemory::SixtyFourGbChoice choice = ServerMemory::sixtyFourGb(installed.settings, options);
     std::string line;
     if (choice.own) {
@@ -1185,7 +1192,7 @@ std::string SetupPage::sixtyFourGbLine()
         m_sixtyFourGbCaution = true;
         line = "64 GB machine: the experimental 64 GB settings could not be saved: " + m_sixtyFourGbError;
     }
-    return line + kUntested;
+    return line + kCaveat;
 }
 
 std::string SetupPage::selectedCheckpoint() const

@@ -6,9 +6,38 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nibbler {
+
+// The conversation cache's counters, as servers after 0.4.6 report them
+// in /metrics (engine.cache), since the server started: conversations
+// held and of them idle, requests matched against the cache (lookups)
+// and of them resumed (hits), prompt tokens not read again, conversations
+// evicted for room, resume points in use of the pool, resume points
+// taken, and conversations kept in pinned RAM with their saves and
+// restores (hostCacheGib).
+struct CacheCounts {
+    int64_t conversations = 0;
+    int64_t idle = 0;
+    int64_t lookups = 0;
+    int64_t hits = 0;
+    int64_t tokensReused = 0;
+    int64_t evictions = 0;
+    int64_t snapshotsUsed = 0;
+    int64_t snapshots = 0;
+    int64_t snapshotsTaken = 0;
+    int64_t hostConversations = 0;
+    int64_t hostSaves = 0;
+    int64_t hostRestores = 0;
+
+    bool operator==(const CacheCounts&) const = default;
+
+    // Of a /metrics body; nothing where it has no engine.cache object (an
+    // older server) or is no JSON.
+    static std::optional<CacheCounts> fromMetrics(std::string_view metricsJson);
+};
 
 // What the server reports about its work, for the tray's small
 // dashboards.
@@ -25,6 +54,8 @@ struct ServerStats {
     int queued = 0;
     // Requests finished since the server started (totals.requests).
     int64_t requests = 0;
+    // The conversation cache's counters, where the server reports them.
+    std::optional<CacheCounts> cache;
     // The speeds of the last kHistory polls, oldest first, nullopt for a
     // poll the server did not answer. A poll that only sets where the
     // counters stand -- the first one, or the first after a restart --

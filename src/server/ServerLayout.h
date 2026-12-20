@@ -137,8 +137,9 @@ struct ServerSettings {
     // server's environment.
     std::string promptK8;
     // The largest chunk a long prompt is read in, in tokens (promptChunk,
-    // --prompt-chunk): ServerLimits::kPromptChunkLarge, or 0 for the
-    // server's own (kPromptChunkDefault).
+    // --prompt-chunk): ServerLimits::kPromptChunkLarge, a smaller one the
+    // server takes (the settings for 64 GB may want one; settings.json
+    // may have one), or 0 for the server's own (kPromptChunkDefault).
     int promptChunk = 0;
     // The conversation cache of the attention layers kept as 8-bit codes
     // rather than 16-bit (kv8, --kv8): twice the context in the same
@@ -195,14 +196,26 @@ struct ServerSettings {
     // Resume points of the conversation cache: saved conversation states
     // (74.4 MiB of pinned memory each) a later turn goes on from instead
     // of reading the whole conversation again (snapshots, --snapshots N);
-    // 0 none. Empty: the server's own choice (auto: 32, 64 where there is
-    // room, fewer where short), which leaves the key out of settings.json.
+    // 0 none. Empty: the server's own choice, which leaves the key out of
+    // settings.json: 32; with a conversation cache larger than 4 GiB, set
+    // or sized, 8 per request (at least 64, half as many again with
+    // snapStride, at most 128) where there is room, in servers after
+    // 0.4.6 -- 64, and only for a cache it sized, before; fewer where
+    // short (ServerMemory::grownSnapshots()).
     std::optional<int> snapshots;
     // The model's lookup tables (20.3 GiB) in the GPU's memory share
     // rather than pinned Windows RAM, of which the GPU can map only a part
     // (tablesGpu, --tables-gpu): experimental, for PCs with 64 GB, whose
     // share then has to be about 20 GiB larger. The same tokens.
     bool tablesGpu = false;
+    // While other requests write, a prompt read goes on for up to this
+    // many ms between two of their rounds (promptSliceMs,
+    // --prompt-slice-ms; servers after 0.4.6); 0, the server's own, one
+    // small part of a prompt chunk a round. Many agents' first tokens come
+    // much sooner; a single writer beside a long read pauses meanwhile.
+    // No memory. The settings offer off and ServerLimits::kPromptSliceMs,
+    // and keep any other number settings.json has.
+    int promptSliceMs = 0;
 
     bool operator==(const ServerSettings&) const = default;
 };
@@ -242,11 +255,13 @@ inline constexpr int kAnswerRoomMin = -1;
 inline constexpr int kAnswerRoomMax = 1048576;
 inline constexpr const char* kDefaultAlias = "qwen4-35b-a3b-nibbler";
 // The server reads long prompts in chunks of 8192 tokens; 16384 is the
-// larger chunk the settings offer. The server takes 64, 256, 1024 and
-// 4096 as well, and refuses any other value; the settings offer none of
-// them.
+// larger chunk the settings' switch offers. The server takes 64, 256,
+// 1024 and 4096 as well, and refuses any other value: the settings offer
+// none of them, but keep one settings.json has (or the settings for 64 GB
+// set).
 inline constexpr int kPromptChunkDefault = 8192;
 inline constexpr int kPromptChunkLarge = 16384;
+inline constexpr std::array<int, 6> kPromptChunks { 64, 256, 1024, 4096, 8192, 16384 };
 // The server reads prompts of 4096 tokens and more on the 8-bit path; 0,
 // every prompt, is the one other value the settings offer.
 inline constexpr int kPromptK8MinDefault = 4096;
@@ -266,8 +281,14 @@ inline constexpr int kSnapStride = 8192;
 inline constexpr double kHostCacheGibMax = 32.0;
 // Resume points the settings take: the server takes any number, but each
 // holds 74.4 MiB of pinned memory for as long as it runs, so the settings
-// hold it to 256 (18.6 GiB); its own choice is 64 at most.
+// hold it to 256 (18.6 GiB); its own choice is 128 at most.
 inline constexpr int kSnapshotsMax = 256;
+// The milliseconds a prompt read may go on between two rounds of the
+// writers: the server takes 0 to 60000; the settings' switch sets 600, the
+// value its tests with 8 agents measured (first tokens about 4 times
+// sooner, the whole run about 10 % faster).
+inline constexpr int kPromptSliceMs = 600;
+inline constexpr int kPromptSliceMsMax = 60000;
 // Text the server is given on its command line: a model name, a build
 // line, a key, a host name. Longer is a mistake, not a setting.
 inline constexpr int kTextMaxLength = 256;

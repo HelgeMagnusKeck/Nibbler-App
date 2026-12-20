@@ -41,7 +41,37 @@ int64_t integer(const Json& object, const char* key)
                                    : static_cast<int64_t>(it->get<double>());
 }
 
+std::optional<CacheCounts> cacheOf(const Json& metrics)
+{
+    const auto engine = metrics.is_object() ? metrics.find("engine") : metrics.end();
+    if (!metrics.is_object() || engine == metrics.end() || !engine->is_object())
+        return std::nullopt;
+    const auto cache = engine->find("cache");
+    if (cache == engine->end() || !cache->is_object())
+        return std::nullopt;
+    const Json& c = *cache;
+    CacheCounts out;
+    out.conversations = integer(c, "conversations");
+    out.idle = integer(c, "idle");
+    out.lookups = integer(c, "lookups");
+    out.hits = integer(c, "hits");
+    out.tokensReused = integer(c, "tokens_reused");
+    out.evictions = integer(c, "evictions");
+    out.snapshotsUsed = integer(c, "snapshots_used");
+    out.snapshots = integer(c, "snapshots");
+    out.snapshotsTaken = integer(c, "snapshots_taken");
+    out.hostConversations = integer(c, "host_conversations");
+    out.hostSaves = integer(c, "host_saves");
+    out.hostRestores = integer(c, "host_restores");
+    return out;
+}
+
 } // namespace
+
+std::optional<CacheCounts> CacheCounts::fromMetrics(std::string_view metricsJson)
+{
+    return cacheOf(Json::parse(metricsJson, nullptr, false));
+}
 
 // One poll's outcome, handed from the worker to the main thread.
 struct ServerMonitor::Poll {
@@ -52,6 +82,7 @@ struct ServerMonitor::Poll {
     int slots = 0;
     int queued = 0;
     int64_t requests = 0;
+    std::optional<CacheCounts> cache;
 };
 
 // A polling thread and what it shares with the main thread.
@@ -179,6 +210,7 @@ void ServerMonitor::start(int intervalMs)
                     }
                     if (totals != m.end())
                         poll.requests = integer(*totals, "requests");
+                    poll.cache = cacheOf(m);
                 }
                 if (s.is_array()) {
                     if (poll.slots == 0)
@@ -248,6 +280,7 @@ void ServerMonitor::apply(const Poll& poll)
     m_stats.slots = poll.slots;
     m_stats.queued = poll.queued;
     m_stats.requests = poll.requests;
+    m_stats.cache = poll.reachable ? poll.cache : std::nullopt;
     m_stats.writeTokS = poll.sample ? poll.sample->writeTokS : 0;
     m_stats.readTokS = poll.sample ? poll.sample->readTokS : 0;
     if (!poll.reachable) {

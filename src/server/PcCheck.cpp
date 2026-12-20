@@ -85,18 +85,33 @@ DriverNeed driverNeed(const std::string& cuda)
 
 // What a PC with 64 GB is told: the server runs there only with smaller
 // settings (the server's docs/memory.md, "64 GB machines"), which the
-// setup applies itself; not yet tried on such a PC. Short: it is a row of
-// the setup's PC check, whose window does not scroll.
+// setup applies itself; measured on one such PC (issue #4). Short: it is a
+// row of the setup's PC check, whose window does not scroll.
 #ifdef _WIN32
 constexpr const char* k64GbNote =
-    "Experimental, not yet tested on such a PC: the setup uses the server's settings for 64 GB machines (its "
-    "docs/memory.md; changed under Settings), with the lookup tables in a larger GPU share, which Memory for "
-    "Windows below checks. The start may still fail while it builds its CUDA graphs (being fixed).";
+    "Experimental, run on one such PC: the setup uses the server's settings for 64 GB machines (its "
+    "docs/memory.md; changed under Settings), with the lookup tables in a 48 GB GPU share, which Memory for "
+    "Windows below checks, and a large pagefile is advised. Servers up to 0.4.6 may fail while they build "
+    "their CUDA graphs.";
 #else
 constexpr const char* k64GbNote =
-    "Experimental, not yet tested on such a machine: the setup uses the server's settings for 64 GB machines "
-    "(its docs/memory.md; changed under Settings), which Memory free now below checks. The start may still fail "
-    "while it builds its CUDA graphs (being fixed).";
+    "Experimental, run on one such Windows PC: the setup uses the server's settings for 64 GB machines (its "
+    "docs/memory.md; changed under Settings), which Memory free now below checks. Servers up to 0.4.6 may "
+    "fail while they build their CUDA graphs.";
+#endif
+
+#ifdef _WIN32
+// Windows' commit limit a PC with 64 GB is advised to have. The reporter
+// of issue #4 crashed once with 59 of 60.7 GB committed, and ran without a
+// crash with a pagefile of 64 GB initial, 96 GB at most (committed up to
+// 63.2 GB). Windows sees about 15 GB of memory beside a 48 GB share, so
+// that pagefile makes the limit about 79 GB as Windows starts; the limit
+// grows with the pagefile, so the figure read is the initial one.
+constexpr double kCommitAdvisedGB = 72;
+constexpr const char* kPagefileFix =
+    "Give Windows a large pagefile: Settings > System > About > Advanced system settings > Performance "
+    "Settings > Advanced > Virtual memory > Change, 65536 MB initial and 98304 MB maximum, then restart. "
+    "With a 48 GB GPU share Windows keeps only about 15 GB of memory.";
 #endif
 
 // Set when the process ends with a check still running: nvidia-smi is
@@ -468,6 +483,7 @@ PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
     facts.windowsMemoryBytes = memory.windowsBytes;
     facts.windowsFreeBytes = memory.windowsFreeBytes;
     facts.sharedGpuMemoryBytes = memory.sharedGpuBytes;
+    facts.commitLimitBytes = memory.commitLimitBytes;
     // Without the modules' size: what Windows sees, and the share the GPU
     // has of them, which Windows does not.
     if (facts.installedMemoryBytes <= 0 && facts.windowsMemoryBytes > 0)
@@ -487,7 +503,8 @@ PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
                       << gb(facts.gpuShareBytes) << "from"
                       << (facts.gpuShareSource.empty() ? "nowhere" : facts.gpuShareSource) << "| Windows"
                       << gb(facts.windowsMemoryBytes) << "," << gb(facts.windowsFreeBytes) << "free, the GPU maps"
-                      << gb(facts.sharedGpuMemoryBytes) << "of it |"
+                      << gb(facts.sharedGpuMemoryBytes) << "of it, commit limit"
+                      << gb(facts.commitLimitBytes) << "|"
                       << gb(std::max(0.0, facts.freeDiskBytes)) << "free on" << facts.diskName
                       << "| Visual C++ runtime"
                       << (facts.vcRuntimeInstalled.empty() ? "none" : facts.vcRuntimeInstalled);
@@ -672,6 +689,20 @@ std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& lim
         items.push_back(ServerMemory::check(ServerMemory::fromPc(facts), sixtyFourGb(items)
                                                                               ? ServerMemory::sixtyFourGbSettings()
                                                                               : ServerSettings()));
+
+    // A PC with 64 GB: Windows' commit limit, which its little memory
+    // beside the share and a small pagefile leave close to what it commits.
+    if (sixtyFourGb(items)) {
+        if (facts.commitLimitBytes <= 0)
+            items.push_back(item("pagefile", "Pagefile", Status::Unknown,
+                                 "the commit limit could not be read; a large pagefile is advised"));
+        else
+            items.push_back(item("pagefile", "Pagefile",
+                                 facts.commitLimitBytes >= kCommitAdvisedGB * kGiB ? Status::Ok : Status::Warning,
+                                 format("Windows can commit %s (its memory and the pagefile; %s GB advised)",
+                                        gb(facts.commitLimitBytes).c_str(), number(kCommitAdvisedGB).c_str()),
+                                 kPagefileFix));
+    }
 
     // The Visual C++ runtime, where this build of the server needs it.
     if (!facts.vcRuntimeNeeded.empty()) {
