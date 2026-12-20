@@ -59,7 +59,7 @@ control. The server also works without the app ([Good to know](#good-to-know)).
 - [Good to know](#good-to-know)
 - [Against other engines](#against-other-engines)
 - [Fast without shrinking the model](#fast-without-shrinking-the-model)
-- [For developers](#for-developers) · [License](#license)
+- [For developers](#for-developers) · [Contributing](#contributing) · [License](#license)
 
 ## What it does
 
@@ -268,6 +268,11 @@ allows it, and more accepted tokens per pass from drafting
 
 How the app works in detail, how the code is laid out, and how to build it, its Windows installer
 and its Linux archive: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Contributing
+
+Pull requests are welcome, against the `development` branch: the rules, the checklist and the sign-off are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

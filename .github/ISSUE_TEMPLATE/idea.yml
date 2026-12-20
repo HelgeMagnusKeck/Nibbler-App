@@ -1,0 +1,24 @@
+name: Feature idea
+description: Something the app should do or show
+labels: [idea]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: What the app should do, and where (setup, Home, Settings, Benchmark, Model view, tray).
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: What it would make easier.
+  - type: dropdown
+    id: pr
+    attributes:
+      label: Would you like to make the pull request?
+      options:
+        - "Yes"
+        - "Maybe, with some help"
+        - "No"
