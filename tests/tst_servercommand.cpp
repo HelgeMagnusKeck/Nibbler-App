@@ -123,10 +123,10 @@ const std::string kHelp042 = kHelpBeforeK4x2On
     + "  --no-prompt-k4x2       prompts read on the 8-bit path run the routed experts' inputs in 8-bit, as servers\n"
       "                         up to 0.4.1 did by default\n";
 
-// The newest server, after 0.4.2: the same, and the faster hyper-connection
-// kernels for the 16-bit streams; after 0.4.5 (not yet released) the
-// lookup tables in the GPU share and the resume points' number too.
-const std::string kHelpNewest = kHelp042
+// The servers after 0.4.2 up to 0.4.6: the same, and the faster
+// hyper-connection kernels for the 16-bit streams, the lookup tables in the
+// GPU share and the resume points' number.
+const std::string kHelp046 = kHelp042
     + "  --prompt-hc2           with --prompt-r16: those prompts' hyper-connection reads run the faster kernels\n"
       "                         (the fold once, cheaper gates): reads them a few % faster, changes the numbers in\n"
       "                         the last bits (default: off)\n"
@@ -134,6 +134,12 @@ const std::string kHelpNewest = kHelp042
       "                         table, drafter codebooks, 20.3 GiB) go into the GPU's memory share instead of pinned\n"
       "  --snapshots N|auto     resume points of the conversation cache: a saved conversation state (74.4 MiB of\n"
       "                         pinned RAM each, up to 4 per conversation) from which a later turn goes on\n";
+
+// The newest server, after 0.4.6 (not yet released): the same, and the
+// prompt slices.
+const std::string kHelpNewest = kHelp046
+    + "  --prompt-slice-ms N    while other requests write, a prompt read goes on for up to N ms between two of\n"
+      "                         their rounds (0..60000; default 0)\n";
 
 // A server from before pictures: none of their options.
 const char* const kHelpOld =
@@ -185,6 +191,12 @@ ServerOptions installedBeforeK4x2On()
 ServerOptions installed042()
 {
     return ServerOptions::parseHelp(kHelp042);
+}
+
+// A server from 0.4.3 to 0.4.6: all but --prompt-slice-ms.
+ServerOptions installed046()
+{
+    return ServerOptions::parseHelp(kHelp046);
 }
 
 // The server installed now.
@@ -294,7 +306,8 @@ NIBBLER_TEST_CASE(theNewestServerTakesThePromptChunkAndKv8)
     NIBBLER_VERIFY(options.supports("--prompt-hc2"));
     NIBBLER_VERIFY(options.supports("--tables-gpu"));
     NIBBLER_VERIFY(options.supports("--snapshots"));
-    NIBBLER_COMPARE(options.flags.size(), size_t(38));
+    NIBBLER_VERIFY(options.supports("--prompt-slice-ms"));
+    NIBBLER_COMPARE(options.flags.size(), size_t(39));
     // 0.4.2: all of them but the faster hyper-connection kernels; their
     // second line starts with "(the fold": no option.
     NIBBLER_VERIFY(!installed042().supports("--prompt-hc2"));
@@ -846,6 +859,45 @@ NIBBLER_TEST_CASE(theResumePointsAndTheTablesOnTheGpuArePassedOnlyWhenSetAndTake
     NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, both, ServerOptions()), "--tables-gpu"));
 }
 
+// The prompt slices: passed with their number of ms where set (the
+// switch's 600, or one settings.json has), not at 0, the server's own;
+// and only to a server after 0.4.6, which is the first to take them.
+NIBBLER_TEST_CASE(thePromptSlicesArePassedOnlyWhenSetAndTaken)
+{
+    const ServerLayout layout("C:/N");
+    const ServerSettings off;
+    NIBBLER_COMPARE(off.promptSliceMs, 0);
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, off, everything()), "--prompt-slice-ms"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, off, everything()).find("--prompt-slice-ms")
+                   == std::string::npos);
+    NIBBLER_VERIFY(ServerCommand::leftOut(off, installed046()).empty());
+
+    for (const int ms : { ServerLimits::kPromptSliceMs, 150, 60000 }) {
+        NIBBLER_DATA_ROW(std::to_string(ms));
+        ServerSettings s;
+        s.promptSliceMs = ms;
+        const std::vector<std::string> args = ServerCommand::arguments(layout, s, everything());
+        NIBBLER_COMPARE(countOf(args, "--prompt-slice-ms"), 1);
+        NIBBLER_COMPARE(valueOf(args, "--prompt-slice-ms"), std::to_string(ms));
+        NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, everything())
+                           .find(" --prompt-slice-ms " + std::to_string(ms))
+                       != std::string::npos);
+        NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+
+        // The released servers do not take it, and would end at it: left
+        // out, and said; the rest is passed.
+        for (const ServerOptions& older : { installed046(), installed042(), installed030() }) {
+            const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, s, older);
+            NIBBLER_VERIFY(!has(olderArgs, "--prompt-slice-ms"));
+            NIBBLER_VERIFY(has(olderArgs, "--port"));
+            NIBBLER_COMPARE(ServerCommand::leftOut(s, older),
+                            (std::vector<std::string> { "--prompt-slice-ms" }));
+        }
+        // Nor before the server has said what it takes.
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), "--prompt-slice-ms"));
+    }
+}
+
 NIBBLER_TEST_CASE(shortPromptsOnTheEightBitPathArePassedOnlyWhenOnAndTaken)
 {
     const ServerLayout layout("C:/N");
@@ -1063,7 +1115,19 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(now.supports("--plan"));
     NIBBLER_VERIFY(now.supports("--snapshots"));
     NIBBLER_VERIFY(now.supports("--tables-gpu"));
+    NIBBLER_VERIFY(now.supports("--prompt-slice-ms"));
     NIBBLER_VERIFY(now.supports("--alias"));
+
+    // 0.4.3 to 0.4.6: all but the prompt slices.
+    setVariable("FAKE_NIBBLER_HELP", "0.4.6");
+    const ServerOptions v046 = ServerOptions::probe(exe, &why);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(v046.known);
+    NIBBLER_VERIFY(v046.supports("--plan"));
+    NIBBLER_VERIFY(v046.supports("--snapshots"));
+    NIBBLER_VERIFY(v046.supports("--tables-gpu"));
+    NIBBLER_VERIFY(!v046.supports("--prompt-slice-ms"));
+    NIBBLER_COMPARE(v046.flags.size() + 1, now.flags.size());
 
     // 0.4.2: all but the faster hyper-connection kernels, the dry run, the
     // resume points' number and the tables in the GPU share.
@@ -1077,7 +1141,7 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(!v042.supports("--plan"));
     NIBBLER_VERIFY(!v042.supports("--snapshots"));
     NIBBLER_VERIFY(!v042.supports("--tables-gpu"));
-    NIBBLER_COMPARE(v042.flags.size() + 4, now.flags.size());
+    NIBBLER_COMPARE(v042.flags.size() + 5, now.flags.size());
 
     setVariable("FAKE_NIBBLER_HELP", "0.4.1");
     const ServerOptions v041 = ServerOptions::probe(exe, &why);
@@ -1088,7 +1152,7 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(!v041.supports("--no-prompt-k4x2"));
     NIBBLER_VERIFY(!v041.supports("--prompt-hc2"));
     NIBBLER_VERIFY(!v041.supports("--plan"));
-    NIBBLER_COMPARE(v041.flags.size() + 5, now.flags.size());
+    NIBBLER_COMPARE(v041.flags.size() + 6, now.flags.size());
 
     setVariable("FAKE_NIBBLER_HELP", "0.3.0");
     const ServerOptions v030 = ServerOptions::probe(exe, &why);

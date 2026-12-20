@@ -65,7 +65,8 @@ struct MemoryPicture {
     // cache the server sizes is estimated (MemoryView::asIfUnloaded()).
     bool loaded = false;
     std::vector<MemoryBarModel> bars;
-    // The sums, the cache and the resume points.
+    // The sums, the cache and the resume points; on the GPU with the CUDA
+    // graphs and the driver's headroom where the plan names them.
     double deviceBytes = 0;
     double pinnedBytes = 0;
     double kvGib = 0;
@@ -84,20 +85,30 @@ inline constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
 // "21.7 GB": one decimal.
 std::string gb(double bytes);
 
+// How the server sizes an automatic snapshot pool, for the estimate below:
+// by the rule of servers after 0.4.6 (ServerMemory::snapshotsPerSlot()),
+// with the settings' snapStride, which the plan does not say.
+struct SnapshotRule {
+    bool perSlot = false;
+    bool snapStride = false;
+};
+
 // A plan made while the model is loaded, as it would be with the model not
 // loaded: the server sized an automatic cache from the share that was free
 // -- little, with the model in it -- so it is sized again by the server's
 // rule from the whole share (less the display's part), and the resume
-// points it would take with that cache; the sums follow. A plan without
-// the parts, or with a cache of a set size, comes back as it is.
-MemoryPlan asIfUnloaded(const MemoryPlan& plan);
+// points it would take with that cache (`rule`,
+// ServerMemory::grownSnapshots(), with the plan's requests at once); the
+// sums follow. A cache of a set size stays as it is, its resume points
+// estimated all the same. A plan without the parts comes back as it is.
+MemoryPlan asIfUnloaded(const MemoryPlan& plan, const SnapshotRule& rule = {});
 
 // The bars, the verdict and the figures of a plan; `loaded`: made with the
 // model loaded (judged against the whole share and the whole mappable
 // part, the cache estimated) -- unless the server counted the running one
 // as stopped (plan.runningCounted): its plan is that of the model not
 // loaded, taken as it is, and the picture's `loaded` is false.
-MemoryPicture picture(const MemoryPlan& plan, bool loaded = false);
+MemoryPicture picture(const MemoryPlan& plan, bool loaded = false, const SnapshotRule& rule = {});
 
 // What a change does to the GPU's memory and the pinned memory, from
 // `from` to `to`.

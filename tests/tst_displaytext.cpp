@@ -5,6 +5,7 @@
 #include "app/DisplayText.h"
 #include "server/ModelInstaller.h"
 #include "server/ServerPackageInstaller.h"
+#include "server/ServerMonitor.h"
 #include "server/ServerProcess.h"
 
 #include <cstdint>
@@ -298,4 +299,54 @@ NIBBLER_TEST_CASE(whatTheApplicationsUpdateDoes)
     status.state = State::CheckFailed;
     status.message = "GitHub answered 500.";
     NIBBLER_COMPARE(DisplayText::appUpdateState(status), std::string("Could not check for updates: GitHub answered 500."));
+}
+
+// The conversation cache's counters on one line: requests resumed, tokens
+// reused, conversations evicted, resume points in use, and what came back
+// from the RAM cache where there is one.
+NIBBLER_TEST_CASE(theCacheCountsOnOneLine)
+{
+    CacheCounts c;
+    c.conversations = 6;
+    c.idle = 2;
+    c.lookups = 1200;
+    c.hits = 1199;
+    c.tokensReused = 4567890;
+    c.evictions = 12;
+    c.snapshotsUsed = 20;
+    c.snapshots = 128;
+    NIBBLER_COMPARE(DisplayText::cacheCounts(c),
+                    std::string("1,199 of 1,200 requests resumed (99 %) \xc2\xb7 4,567,890 prompt tokens reused "
+                                "\xc2\xb7 12 conversations evicted \xc2\xb7 20 of 128 resume points in use"));
+
+    // The RAM cache: what it gave back.
+    c.hostSaves = 3;
+    c.hostRestores = 1;
+    NIBBLER_COMPARE(DisplayText::cacheCounts(c),
+                    std::string("1,199 of 1,200 requests resumed (99 %) \xc2\xb7 4,567,890 prompt tokens reused "
+                                "\xc2\xb7 12 conversations evicted \xc2\xb7 20 of 128 resume points in use "
+                                "\xc2\xb7 1 copied back from RAM"));
+
+    // One of each: no plural; no resume points: not said.
+    CacheCounts one;
+    one.lookups = 1;
+    one.hits = 1;
+    one.tokensReused = 1;
+    one.evictions = 1;
+    NIBBLER_COMPARE(DisplayText::cacheCounts(one),
+                    std::string("1 of 1 request resumed (100 %) \xc2\xb7 1 prompt token reused "
+                                "\xc2\xb7 1 conversation evicted"));
+
+    // A server just started.
+    CacheCounts none;
+    none.snapshots = 64;
+    NIBBLER_COMPARE(DisplayText::cacheCounts(none),
+                    std::string("No requests yet \xc2\xb7 0 prompt tokens reused \xc2\xb7 0 conversations evicted "
+                                "\xc2\xb7 0 of 64 resume points in use"));
+
+    // More hits than lookups (counters read between two updates): 100 %.
+    CacheCounts odd;
+    odd.lookups = 2;
+    odd.hits = 3;
+    NIBBLER_VERIFY(DisplayText::cacheCounts(odd).starts_with("3 of 2 requests resumed (100 %)"));
 }

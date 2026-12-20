@@ -158,6 +158,7 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::SnapStride: return &form.snapStride;
     case SettingsField::QsaKey16: return &form.qsaKey16;
     case SettingsField::TablesGpu: return &form.tablesGpu;
+    case SettingsField::PromptSliceMs: return &form.promptSlices;
     default: return nullptr;
     }
 }
@@ -229,7 +230,9 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                "Saved states of conversations, from which a later turn goes on in about 0.06 s instead of "
                "reading the whole conversation again: what resumes a cached conversation. Each takes 74.4 MiB "
                "of pinned memory while the server runs. 0: none, every turn reads its whole prompt again. "
-               "Empty: the server chooses (32, or 64 where there is room; fewer where memory is short).",
+               "Empty: the server chooses: 32, or with a conversation cache over 4 GiB 8 per request (at "
+               "least 64, at most 128, half as many again with fast follow-up questions) where there is room; "
+               "fewer where memory is short (servers up to 0.4.6: 32, or 64 where there is room).",
                kNumberWidth, "Automatic");
 #ifdef _WIN32
     addSwitchRow(model, SettingsField::TablesGpu, "Lookup tables in the GPU share (experimental, for 64 GB machines)",
@@ -266,17 +269,18 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
         m_apply64Gb = new PushButton("Apply", PushButton::Kind::Standard);
 #ifdef _WIN32
         const char* note =
-            "Fills in what a PC with 64 GB needs: the lookup tables in the GPU share, 64K tokens of context, "
-            "one request at once, an 8-bit conversation cache of 1 GiB, no pictures and 8 resume points; Save "
-            "keeps them. Set the GPU's memory share to 48 GB in the NVIDIA app first (System > Advanced > GPU "
-            "memory). Not yet tested on such a PC, and the start may still fail while it builds its CUDA graphs "
-            "(being fixed).";
+            "Fills in what a PC with 64 GB needs: the lookup tables in the GPU share, 80K tokens of context, "
+            "one request at once, an 8-bit conversation cache of 1 GiB, prompt chunks of 4,096 tokens, 8 resume "
+            "points and a picture cache of 32 MiB (pictures off leaves about 1 GB more); Save keeps them. Set "
+            "the GPU's memory share to 48 GB in the NVIDIA app first (System > Advanced > GPU memory), and give "
+            "Windows a large pagefile (64 GB initial, 96 GB at most). Run on one such PC; servers up to 0.4.6 "
+            "may fail while they build their CUDA graphs.";
 #else
         const char* note =
-            "Fills in what a machine with 64 GB needs: the lookup tables in the GPU share, 64K tokens of "
-            "context, one request at once, an 8-bit conversation cache of 1 GiB, no pictures and 8 resume "
-            "points; Save keeps them. Not yet tested on such a machine, and the start may still fail while it "
-            "builds its CUDA graphs (being fixed).";
+            "Fills in what a machine with 64 GB needs: the lookup tables in the GPU share, 80K tokens of "
+            "context, one request at once, an 8-bit conversation cache of 1 GiB, prompt chunks of 4,096 tokens, "
+            "8 resume points and a picture cache of 32 MiB (pictures off leaves about 1 GB more); Save keeps "
+            "them. Run on one such Windows PC; servers up to 0.4.6 may fail while they build their CUDA graphs.";
 #endif
         addPart(model, "Settings for 64 GB machines (experimental)", note, m_apply64Gb, nullptr,
                 &m_apply64GbMessage);
@@ -437,6 +441,16 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "about 4 % faster at 128K tokens, 16 % at 512K and 30 % at 1M, with exactly the "
                  "same output. The copy uses about 5 % of the conversation memory, so slightly "
                  "fewer tokens fit.");
+    // Not one of the presets': it trades one request's speed for the
+    // others', which depends on how many run at once.
+    addSwitchRow(speed, SettingsField::PromptSliceMs, "Agents: read long prompts in slices",
+                 "For several coding agents or sessions at once. While other requests are being "
+                 "written, a long prompt is read in slices of about 0.6 s between their steps "
+                 "instead of a small piece per step. With 8 agents the first token came about 4 "
+                 "times sooner (4.0 s instead of 18.5 s on average) and the whole run about 10 % "
+                 "faster; but a single answer being written pauses for up to about 0.7 s at a time "
+                 "while another long prompt is read. No extra memory, the same answers. "
+                 "Default: off.");
 
     rows->addWidget(PageKit::stretch(m_content), 1);
     // Every card's outer corners rounded, now that its parts are all in.
@@ -1159,8 +1173,11 @@ void SettingsPage::requestMemory()
     if (const std::optional<MemoryPlan>& setup = m_controller->memoryPlan(); setup && m_unloadedKvGib <= 0) {
         if (setup->kvAuto)
             m_unloadedKvGib = setup->kvGib;
-        if (setup->snapshotsAuto)
+        if (setup->snapshotsAuto) {
             m_unloadedSnapshots = setup->snapshots;
+            m_unloadedTarget = ServerMemory::grownSnapshots(setup->slots > 0 ? setup->slots : base.slots,
+                                                            base.snapStride, true);
+        }
     }
     const bool standIns = request.loaded && m_countedPid == 0;
     m_kvPassed = standIns && m_unloadedKvGib > 0;
@@ -1168,9 +1185,14 @@ void SettingsPage::requestMemory()
     if (standIns && m_unloadedSnapshots > 0 && options.supports("--snapshots"))
         extra = { "--snapshots", std::to_string(m_unloadedSnapshots) };
     // The resume points of a plan made with nothing loaded stand in for
-    // the server's own choice only: a number set is passed as it is.
-    request.extra = [extra](const ServerSettings& settings) {
-        return settings.snapshots ? std::vector<std::string>() : extra;
+    // the server's own choice only: a number set is passed as it is. In
+    // the newer servers only for settings whose pool would be the same.
+    const bool perSlot = ServerMemory::snapshotsPerSlot(options);
+    request.extra = [extra, perSlot, target = m_unloadedTarget](const ServerSettings& settings) {
+        if (settings.snapshots
+            || (perSlot && ServerMemory::grownSnapshots(settings.slots, settings.snapStride, true) != target))
+            return std::vector<std::string>();
+        return extra;
     };
     const auto unloadedCache = [this](ServerSettings settings) {
         if (m_kvPassed && settings.kvGib <= 0)
@@ -1233,8 +1255,11 @@ void SettingsPage::refreshMemory()
     if (!m_planLoaded && m_preview.savedPlan() && installed.settings.kvGib <= 0) {
         if (m_preview.savedPlan()->kvAuto)
             m_unloadedKvGib = m_preview.savedPlan()->kvGib;
-        if (m_preview.savedPlan()->snapshotsAuto)
+        if (m_preview.savedPlan()->snapshotsAuto) {
             m_unloadedSnapshots = m_preview.savedPlan()->snapshots;
+            m_unloadedTarget =
+                ServerMemory::grownSnapshots(installed.settings.slots, installed.settings.snapStride, true);
+        }
     }
 
     std::string status;
@@ -1266,7 +1291,11 @@ void SettingsPage::refreshMemory()
             verdict = "The memory figures appear when the page is shown.";
         }
     } else {
-        const MemoryPicture now = MemoryView::picture(*plan, m_planLoaded);
+        // The resume points of a plan made with the model loaded are
+        // estimated by the installed server's rule.
+        const bool perSlot = ServerMemory::snapshotsPerSlot(options);
+        const MemoryPicture now =
+            MemoryView::picture(*plan, m_planLoaded, { perSlot, m_form.toSettings(installed.settings).snapStride });
         showBars = true;
         verdict = now.verdict;
         // With the model loaded the dry run's verdict is no verdict: the
@@ -1286,7 +1315,8 @@ void SettingsPage::refreshMemory()
         const bool edited = !(m_form.toSettings(installed.settings) == installed.settings);
         if (edited && m_preview.savedPlan()) {
             const MemoryPicture before =
-                MemoryView::picture(read(*m_preview.savedPlan(), installed.settings.kvGib <= 0), m_planLoaded);
+                MemoryView::picture(read(*m_preview.savedPlan(), installed.settings.kvGib <= 0), m_planLoaded,
+                                    { perSlot, installed.settings.snapStride });
             const std::string delta = MemoryView::deltaText(MemoryView::difference(before, now));
             status = delta.empty() ? std::string("After Save: no change") : "After Save: " + delta;
             for (size_t i = 0; i < 2 && i < now.bars.size() && i < before.bars.size(); ++i)

@@ -443,7 +443,8 @@ NIBBLER_TEST_CASE(aPcWith64GbIsJudgedByTheServersPlan)
     const PcCheckItem& tooSmall = controller.pcCheck().back();
     std::cout << "   32 GB share: " << tooSmall.fix << '\n';
     NIBBLER_COMPARE(static_cast<int>(tooSmall.status), static_cast<int>(Status::Warning));
-    NIBBLER_VERIFY(tooSmall.fix.find("at least 48 GB (at most 53 GB") != std::string::npos);
+    // The server's 53 held to the 48 GB the NVIDIA app gives a PC with 64.
+    NIBBLER_VERIFY(tooSmall.fix.find("at least 48 GB (at most 48 GB") != std::string::npos);
 }
 
 // Beside a running server -- the stand-in on the installation's port,

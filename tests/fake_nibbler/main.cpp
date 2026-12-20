@@ -51,6 +51,9 @@
 //   FAKE_NIBBLER_HELP=0.4.2         is the 0.4.2 server: all but
 //                                   --prompt-hc2, --plan, --snapshots and
 //                                   --tables-gpu
+//   FAKE_NIBBLER_HELP=0.4.6         is a server from 0.4.3 to 0.4.6: all
+//                                   but --prompt-slice-ms, and no
+//                                   engine.cache in /metrics
 //   FAKE_NIBBLER_PLAN=<json>        what --plan prints (with 0 for an
 //                                   answer with "ok":true, 1 otherwise);
 //                                   without it, a plan that fits
@@ -66,8 +69,9 @@
 // --plan, as the real one's, prints its answer on one line and ends
 // before it reads or listens: a plan of 1.0 GiB of cache per slot, in the
 // real one's parts, which follow the memory options (see the plan below).
-// Unset, it is the newest server, with --snapshots and --tables-gpu (not
-// yet released) as well.
+// Unset, it is the newest server, with --prompt-slice-ms (not yet
+// released) as well, and the conversation cache's counters in /metrics
+// (engine.cache).
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -182,8 +186,8 @@ int environmentNumber(const char* name, int fallback)
 // --prompt-r16, --prompt-gdnc, --prompt-k4x2, --prompt-a16, --prompt-k8-min, --copy-wide,
 // --snap-stride, --host-cache-gib and --qsa-key16), 0.2.1 (without --no-image-fetch either), or one from before 0.2
 // (without any picture option); 0.4.1 has all but --no-prompt-k4x2, --prompt-hc2 and --plan, 0.4.2 all but
-// --prompt-hc2 and --plan.
-enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042 };
+// --prompt-hc2 and --plan, 0.4.6 all but --prompt-slice-ms.
+enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042, kAfter046 };
 
 Since newest()
 {
@@ -198,7 +202,9 @@ Since newest()
         return kAfter030;
     if (help && std::string(help) == "0.4.2")
         return kAfter041;
-    return kAfter042;
+    if (help && std::string(help) == "0.4.6")
+        return kAfter042;
+    return kAfter046;
 }
 
 // The real server's options, as its --help lists them: those that take a
@@ -229,6 +235,7 @@ constexpr Known kKnown[] = {
     { L"--qsa-key16", false, kAfter030 },    { L"--no-prompt-k4x2", false, kAfter041 },
     { L"--prompt-hc2", false, kAfter042 },   { L"--plan", false, kAfter042 },
     { L"--snapshots", true, kAfter042 },     { L"--tables-gpu", false, kAfter042 },
+    { L"--prompt-slice-ms", true, kAfter046 },
 };
 
 const Known* known(const std::wstring& name)
@@ -313,6 +320,9 @@ void usage()
                     "                         table, drafter codebooks, 20.3 GiB) go into the GPU's memory share (default off)\n"
                     "  --snapshots N|auto     resume points of the conversation cache (74.4 MiB of pinned memory each); auto\n"
                     "                         (default): 32, or 64 when there is room; 0: none\n");
+    if (newest() >= kAfter046)
+        std::printf("  --prompt-slice-ms N    while other requests write, a prompt read goes on for up to N ms between two of\n"
+                    "                         their rounds (0..60000; default 0: one chunk part per round)\n");
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 
@@ -513,16 +523,27 @@ std::string slotsJson(const Options& options, double seconds)
 std::string metricsJson(const Options& options, double seconds, long long since)
 {
     const Counters c = countersAt(seconds);
-    char out[1024];
+    // The conversation cache's counters, as servers after 0.4.6 report
+    // them: each finished request a lookup, three of four of them hits.
+    char cache[512] = "";
+    if (newest() >= kAfter046)
+        std::snprintf(cache, sizeof(cache),
+                      ", \"cache\": {\"conversations\": %d, \"idle\": %d, \"lookups\": %lld, \"hits\": %lld, "
+                      "\"tokens_reused\": %lld, \"evictions\": %lld, \"snapshots_used\": %d, \"snapshots\": 64, "
+                      "\"snapshots_taken\": %lld, \"host_conversations\": 0, \"host_saves\": 0, "
+                      "\"host_restores\": 0}",
+                      options.slots, options.slots / 2, c.finished, c.finished * 3 / 4, 200 * c.finished,
+                      c.finished / 10, options.slots * 2, 2 * c.finished);
+    char out[1536];
     std::snprintf(out, sizeof(out),
                   "{\"requests\": [], \"totals\": {\"since\": %lld, \"requests\": %lld, "
                   "\"prompt\": %lld, \"reused\": %lld, \"written\": %lld, \"prompt_ms\": 0, "
                   "\"decode_ms\": 0, \"cost_input_per_million\": 0, \"cost_output_per_million\": 0, "
                   "\"cost_cache_write_per_million\": 0, \"cost_cache_hit_per_million\": 0, "
                   "\"cost_usd\": 0}, \"engine\": {\"eos_ids\": [248046, 248044], \"slots\": %d, "
-                  "\"queued\": 0, \"rounds\": 0, \"text_prompt\": 0}}",
+                  "\"queued\": 0, \"rounds\": 0, \"text_prompt\": 0%s}}",
                   since, c.finished, 1000 * c.finished, 200 * c.finished, 100 * c.finished,
-                  options.slots);
+                  options.slots, cache);
     return out;
 }
 

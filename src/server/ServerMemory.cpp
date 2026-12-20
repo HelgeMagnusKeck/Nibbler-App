@@ -48,6 +48,10 @@ constexpr double kVisionCacheMiB = 512;
 
 // What the display and the driver keep of the share.
 constexpr double kShareOverheadBytes = 2.5 * kGiB;
+// What the display alone keeps of a share at the least: the server's rule
+// for a need past the NVIDIA app's cap (its memplan.cpp; a 48 GB share on
+// a 64 GB laptop had 0.6 GiB in use at start).
+constexpr double kShareDisplayBytes = 1.0 * kGiB;
 // The room left for Windows beside the pinned memory, and in the GPU's
 // mappable part beside it.
 constexpr double kWindowsMarginBytes = 2.0 * kGiB;
@@ -64,10 +68,22 @@ constexpr double kFreeMarginBytes = 1.0 * kGiB;
 // DXGI reports the share a few megabytes below the value set.
 constexpr double kShareSlackGb = 0.5;
 // From this share on, a 0.4.2 server's own cache grows past 4 GiB (and
-// takes 64 snapshots); a cache of a set size then leaves this much of the
-// share for the rest, at most 16 GiB as its own rule.
+// takes 64 snapshots, the rule of the servers without --plan); a cache of
+// a set size then leaves this much of the share for the rest, at most 16
+// GiB as its own rule.
 constexpr double kLegacyGrowsGb = 44;
 constexpr double kLegacyRestGb = 38;
+// The NVIDIA app gives the GPU at most three quarters of the memory
+// installed, in whole GB: 48 of 64 (asked for 50, it sets 48 again; a
+// 64 GB laptop, 2026-12-20), 96 of 128.
+constexpr int kShareMostPercent = 75;
+// An automatic snapshot pool (the server's src/engine/memplan.h): 32; 64
+// once the cache is larger than 4 GiB; in servers after 0.4.6 8 per
+// request then, at least 64, half as many again with snapStride, at most
+// 128.
+constexpr int kSnapAutoLarge = 64;
+constexpr int kSnapAutoPerSlot = 8;
+constexpr int kSnapAutoMax = 128;
 
 #ifdef _WIN32
 constexpr UINT kNvidiaVendor = 0x10de;
@@ -145,17 +161,60 @@ ServerNeed need(const ServerSettings& settings, int snapshots)
     return out;
 }
 
+int grownSnapshots(int slots, bool snapStride, bool perSlot)
+{
+    if (!perSlot)
+        return kSnapAutoLarge;
+    int want = std::max(kSnapAutoLarge, slots * kSnapAutoPerSlot);
+    if (snapStride)
+        want += want / 2;
+    return std::min(want, kSnapAutoMax);
+}
+
+bool snapshotsPerSlot(const ServerOptions& options)
+{
+    return options.supports("--prompt-slice-ms");
+}
+
+int shareMostGb(double installedGb)
+{
+    // The modules in whole GB, as the NVIDIA app counts them: 64 GB
+    // reported a few MB short is still 64.
+    const long long installed = std::llround(installedGb);
+    return installed > 0 ? static_cast<int>(installed * kShareMostPercent / 100) : 0;
+}
+
 ServerSettings sixtyFourGbSettings(ServerSettings base)
 {
+    // Measured on a 64 GB laptop with a 48 GB share (issue #4, 2026-12-20:
+    // 47.6 of 48 GB in use, 140-200 tok/s) and on the 128 GB one with the
+    // share's free memory held to 47.41 GiB: a block of 44.35 GiB, 0.14 for
+    // the CUDA graphs and 1 GiB of headroom leave 0.8 GiB with pictures,
+    // 1.9 without.
     base.tablesGpu = true;
-    base.ctx = 65536;
+    base.ctx = 81920;
     base.slots = 1;
     base.kv8 = true;
     base.kvGib = 1;
-    base.images = false;
+    base.images = true;
+    base.imageCacheMib = 32;
+    base.promptChunk = 4096;
     base.snapshots = 8;
     return base;
 }
+
+namespace {
+
+// The recipe as the App had it before (0.3.4): 64K tokens, no pictures,
+// the server's prompt chunk and picture cache. Settings saved from it are
+// the recipe's, not the user's.
+bool earlierSixtyFourGb(const ServerSettings& s)
+{
+    return s.tablesGpu && s.ctx == 65536 && s.slots == 1 && s.kv8 && s.kvGib == 1 && !s.images
+        && s.snapshots == std::optional<int>(8) && s.promptChunk == 0 && !s.imageCacheMib;
+}
+
+} // namespace
 
 SixtyFourGbChoice sixtyFourGb(const ServerSettings& saved, const ServerOptions& options)
 {
@@ -166,17 +225,21 @@ SixtyFourGbChoice sixtyFourGb(const ServerSettings& saved, const ServerOptions& 
 
     // The user's own where a setting that changes what a start takes is
     // neither the default nor the recipe's. The network, the key, the
-    // folders and the speed options are no matter of memory here.
+    // folders and the speed options are no matter of memory here. Pictures
+    // off is the recipe's leaner choice (the server's docs/memory.md), kept
+    // as it is, and settings of the earlier recipe are the recipe's too.
     const auto byHand = [](const auto& field, const auto& recipeValue, const auto& defaultValue) {
         return !(field == recipeValue) && !(field == defaultValue);
     };
-    choice.own = byHand(saved.tablesGpu, recipe.tablesGpu, defaults.tablesGpu)
-        || byHand(saved.ctx, recipe.ctx, defaults.ctx) || byHand(saved.slots, recipe.slots, defaults.slots)
-        || byHand(saved.kv8, recipe.kv8, defaults.kv8) || byHand(saved.kvGib, recipe.kvGib, defaults.kvGib)
-        || byHand(saved.images, recipe.images, defaults.images)
-        || byHand(saved.snapshots, recipe.snapshots, defaults.snapshots)
-        || saved.imageCacheMib != defaults.imageCacheMib || saved.copyWide != defaults.copyWide
-        || saved.hostCacheGib != defaults.hostCacheGib || saved.promptChunk != defaults.promptChunk;
+    const bool earlier = earlierSixtyFourGb(saved);
+    choice.own = !earlier
+        && (byHand(saved.tablesGpu, recipe.tablesGpu, defaults.tablesGpu)
+            || byHand(saved.ctx, recipe.ctx, defaults.ctx) || byHand(saved.slots, recipe.slots, defaults.slots)
+            || byHand(saved.kv8, recipe.kv8, defaults.kv8) || byHand(saved.kvGib, recipe.kvGib, defaults.kvGib)
+            || byHand(saved.snapshots, recipe.snapshots, defaults.snapshots)
+            || byHand(saved.imageCacheMib, recipe.imageCacheMib, defaults.imageCacheMib)
+            || byHand(saved.promptChunk, recipe.promptChunk, defaults.promptChunk)
+            || saved.copyWide != defaults.copyWide || saved.hostCacheGib != defaults.hostCacheGib);
     if (choice.own)
         return choice;
 
@@ -194,8 +257,23 @@ SixtyFourGbChoice sixtyFourGb(const ServerSettings& saved, const ServerOptions& 
     take("--slots", out.slots, recipe.slots);
     take("--kv8", out.kv8, recipe.kv8);
     take("--kv-gib", out.kvGib, recipe.kvGib);
-    take("--no-vision", out.images, recipe.images);
     take("--snapshots", out.snapshots, recipe.snapshots);
+    // These only where the recipe has its own: at the server's own there is
+    // nothing to pass, and an older server misses nothing.
+    const auto takeOwn = [&](const char* flag, auto& field, const auto& value, const auto& defaultValue) {
+        if (value == defaultValue)
+            field = value;
+        else
+            take(flag, field, value);
+    };
+    // Pictures as saved: on as the recipe has them, or off, its leaner
+    // choice.
+    if (!saved.images)
+        out.images = false;
+    else
+        takeOwn("--no-vision", out.images, recipe.images, defaults.images);
+    takeOwn("--prompt-chunk", out.promptChunk, recipe.promptChunk, defaults.promptChunk);
+    takeOwn("--image-cache-mib", out.imageCacheMib, recipe.imageCacheMib, defaults.imageCacheMib);
     return choice;
 }
 
@@ -211,6 +289,7 @@ MemoryFacts read()
     if (GlobalMemoryStatusEx(&status)) {
         facts.windowsBytes = static_cast<double>(status.ullTotalPhys);
         facts.windowsFreeBytes = static_cast<double>(status.ullAvailPhys);
+        facts.commitLimitBytes = static_cast<double>(status.ullTotalPageFile);
     }
     // The NVIDIA adapter with the largest share, as the PC check reads it.
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
@@ -276,7 +355,9 @@ MemoryFacts fromPc(const PcFacts& pc)
     facts.windowsBytes = pc.windowsMemoryBytes;
     facts.windowsFreeBytes = pc.windowsFreeBytes;
     facts.sharedGpuBytes = pc.sharedGpuMemoryBytes;
-#ifndef _WIN32
+#ifdef _WIN32
+    facts.commitLimitBytes = pc.commitLimitBytes;
+#else
     facts.serverPid = pc.serverPid;
 #endif
     return facts;
@@ -303,6 +384,14 @@ ShareRange shareRange(const MemoryFacts& facts, const ServerNeed& need)
         windowsNeed = std::max(windowsNeed, (need.pinnedBytes + kSegmentMarginBytes) / fraction);
     }
     range.maxGb = static_cast<int>(std::floor((installed - windowsNeed) / kGiB));
+    // No more than the NVIDIA app gives. Past it the 8 GB step would ask
+    // for a share it cannot set: the most it gives, where the GPU side fits
+    // that with what the display keeps (the server's own rule).
+    if (const int most = shareMostGb(range.installedGb); most > 0) {
+        range.maxGb = std::min(range.maxGb, most);
+        if (range.minGb > most && need.deviceBytes + kShareDisplayBytes <= most * kGiB)
+            range.minGb = most;
+    }
     range.windowsGb = range.installedGb - range.maxGb;
     return range;
 }
@@ -372,7 +461,8 @@ PcCheckItem windowsCheck(const MemoryFacts& facts, const ServerNeed& needs, cons
                && (share > range.maxGb + kShareSlackGb || share + kShareSlackGb < range.minGb)) {
         // The setting decides, not the moment: the model would not load.
         // Too small a share only happens where the tables are in it (a PC
-        // with 64 GB): below 32 GB the share's own check fails.
+        // with 64 GB, whose share the NVIDIA app holds to 48 GB): below 32
+        // GB the share's own check fails.
         item.status = PcCheckItem::Status::Warning;
         item.fix = "The model will not load with this share. " + advice;
     } else if (facts.windowsFreeBytes > 0 && facts.windowsFreeBytes < needs.pinnedBytes + kFreeMarginBytes) {
@@ -445,7 +535,9 @@ PcCheckItem check(const MemoryPlan& plan)
     ShareRange range = shareRange(plan.facts, needs);
     if (plan.minShareGb > 0 && plan.maxShareGb > 0) {
         range.minGb = plan.minShareGb;
-        range.maxGb = plan.maxShareGb;
+        // No more than the NVIDIA app gives, whatever the server says.
+        const int most = shareMostGb(range.installedGb);
+        range.maxGb = most > 0 ? std::min(plan.maxShareGb, most) : plan.maxShareGb;
         range.windowsGb = range.installedGb - range.maxGb;
     }
     PcCheckItem item = windowsCheck(plan.facts, needs, range, plan.deviceTablesBytes > 0, kByThePlan);
@@ -463,7 +555,9 @@ PcCheckItem check(const MemoryPlan& plan)
 double legacyCacheGib(const MemoryFacts& facts, const ServerSettings& settings, const ServerOptions& options)
 {
     // A server with the dry run plans its memory itself, and a cache set by
-    // hand keeps 32 snapshots already.
+    // hand keeps 32 snapshots already. Only servers without it come here,
+    // 0.4.2 and before, so their rule holds: 64 snapshots with a grown
+    // cache, whatever the requests at once.
     if (options.supports("--plan") || settings.kvGib > 0)
         return 0;
     if (facts.sharedGpuBytes <= 0 || facts.gpuShareBytes / kGiB < kLegacyGrowsGb)
@@ -531,6 +625,10 @@ std::optional<MemoryPlan> parsePlan(std::string_view json, std::string* error)
         plan.engineKvPoolBytes = named("engineKvPool");
         plan.engineKey16Bytes = named("engineKey16");
         plan.engineOtherBytes = named("engineOther");
+        // Not in `device`: the CUDA graphs and the driver's headroom the
+        // share must also have free (servers after 0.4.6).
+        plan.deviceGraphsBytes = named("deviceGraphs");
+        plan.deviceHeadroomBytes = named("deviceHeadroom");
     }
     const Json& chosen = member(root, "plan");
     plan.kvGib = numberOf(chosen, "kvGib");

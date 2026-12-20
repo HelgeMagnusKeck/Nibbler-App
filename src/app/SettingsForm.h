@@ -9,8 +9,10 @@
 namespace nibbler {
 
 // The Performance card's presets: each sets every switch of the card (the
-// RAM for evicted conversations aside, an amount the user picks). Custom
-// is what any other mix of them is.
+// RAM for evicted conversations aside, an amount the user picks, and the
+// prompt slices, which trade one request's speed for the others' and are
+// a matter of how many run at once, not of what they do). Custom is what
+// any other mix of them is.
 enum class PerformancePreset {
     // The server's own defaults.
     Default,
@@ -54,6 +56,7 @@ enum class SettingsField {
     SnapStride,
     HostCacheGib,
     QsaKey16,
+    PromptSliceMs,
     Images,
     ImageFetch,
     ImageMaxPixels,
@@ -99,8 +102,12 @@ struct SettingsForm {
     std::string w4File;
     // "", "on" or "off".
     std::string promptK8;
-    // Long prompts read in the larger chunks (ServerLimits::kPromptChunkLarge).
+    // Long prompts read in the larger chunks (ServerLimits::kPromptChunkLarge);
+    // the chunk settings.json had, kept while the switch says the same of
+    // it (a smaller one, as the settings for 64 GB may set, while it is
+    // off), as `listen` is kept while `lan` does (0 for the server's own).
     bool largePromptChunks = false;
+    int promptChunk = 0;
     // The conversation cache as 8-bit codes.
     bool kv8 = false;
     // Long prompts read with the inner streams in 16-bit.
@@ -129,6 +136,12 @@ struct SettingsForm {
     // Writing's attention picked from a 16-bit copy of the index
     // (qsaKey16).
     bool qsaKey16 = false;
+    // Long prompts read in slices of ServerLimits::kPromptSliceMs while
+    // others write (promptSliceMs), for many agents at once; the number
+    // settings.json had, kept while the switch says the same of it, as
+    // `listen` is kept while `lan` does (0 where it had none).
+    bool promptSlices = false;
+    int promptSliceMs = 0;
     // ---- pictures ----
     bool images = true;
     bool imageFetch = true;
@@ -156,7 +169,8 @@ struct SettingsForm {
     std::string problem(SettingsField field,
                         const std::function<bool(const std::string&)>& fileExists = {}) const;
     // What is worth saying of `field` though it can be saved so: the local
-    // network without a key.
+    // network without a key; a smaller prompt chunk, or prompt slices of
+    // another length, that settings.json has and the switch keeps.
     std::string caution(SettingsField field) const;
     // Every field without a problem.
     bool valid(const std::function<bool(const std::string&)>& fileExists = {}) const;
@@ -185,10 +199,12 @@ struct SettingsForm {
 
     // ---- the settings for PCs with 64 GB (experimental) ----
     // The server's docs/memory.md, "64 GB machines": the lookup tables in
-    // the GPU's share (which needs a 48 GB share), 64K tokens of context,
-    // one request at once, the 8-bit conversation cache of 1 GiB, no
-    // pictures and 8 resume points. Applying them sets those fields and no
-    // other; whether the form has them all.
+    // the GPU's share (which needs a 48 GB share), 80K tokens of context,
+    // one request at once, the 8-bit conversation cache of 1 GiB, prompt
+    // chunks of 4,096 tokens, 8 resume points, pictures with a 32 MiB
+    // cache. Applying them sets those fields and no other; whether the
+    // form has them all, pictures off (the leaner choice) counting as
+    // theirs too.
     void apply64GbSettings();
     bool has64GbSettings() const;
 };

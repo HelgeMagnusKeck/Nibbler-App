@@ -2,6 +2,7 @@
 #include "NibblerTest.h"
 
 #include "app/SettingsForm.h"
+#include "server/ServerMemory.h"
 
 #include <iterator>
 #include <optional>
@@ -99,6 +100,7 @@ ServerSettings everythingSet()
     s.qsaKey16 = true;
     s.snapshots = 16;
     s.tablesGpu = true;
+    s.promptSliceMs = 600;
     return s;
 }
 
@@ -141,6 +143,9 @@ NIBBLER_TEST_CASE(theDefaultsAreTheServers)
     NIBBLER_VERIFY(!form.qsaKey16);
     // The tables pinned; the resume points the server's own choice.
     NIBBLER_VERIFY(!form.tablesGpu);
+    // No prompt slices: the server's own.
+    NIBBLER_VERIFY(!form.promptSlices);
+    NIBBLER_COMPARE(form.promptSliceMs, 0);
     for (const std::string* text :
          { &form.apiKey, &form.allowedHosts, &form.trustedOrigins, &form.w4File, &form.promptK8,
            &form.imageMaxPixels, &form.imageCacheMib, &form.thinkingLoop, &form.answerRoom,
@@ -495,6 +500,7 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_VERIFY(form.qsaKey16);
     NIBBLER_COMPARE(form.snapshots, std::string("16"));
     NIBBLER_VERIFY(form.tablesGpu);
+    NIBBLER_VERIFY(form.promptSlices);
     NIBBLER_VERIFY(form.valid());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -565,11 +571,114 @@ NIBBLER_TEST_CASE(largerPromptChunksAreASwitchFor16384)
     NIBBLER_VERIFY(!form.largePromptChunks);
     NIBBLER_COMPARE(form.toSettings(on).promptChunk, 0);
 
-    // Only 16384 is the switch on: another chunk (none is read from the
-    // file) shows as off.
+    // Only 16384 is the switch on: another chunk shows as off.
     ServerSettings other;
     other.promptChunk = 8192;
     NIBBLER_VERIFY(!SettingsForm::fromSettings(other).largePromptChunks);
+}
+
+// A smaller chunk settings.json has (64, 256, 1024 or 4096; the settings
+// for 64 GB may set one): kept while the switch is off, and said; on, the
+// larger chunk; off again, the smaller one back. Reset to defaults drops
+// it.
+NIBBLER_TEST_CASE(aSmallerPromptChunkIsKeptWhileTheSwitchIsOff)
+{
+    ServerSettings saved;
+    saved.promptChunk = 4096;
+    SettingsForm form = SettingsForm::fromSettings(saved);
+    NIBBLER_VERIFY(!form.largePromptChunks);
+    NIBBLER_COMPARE(form.promptChunk, 4096);
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::PromptChunk));
+    NIBBLER_COMPARE(form.problem(SettingsField::PromptChunk), std::string());
+    NIBBLER_COMPARE(form.caution(SettingsField::PromptChunk),
+                    std::string("settings.json sets chunks of 4096 tokens rather than 8192; kept while this is off."));
+    NIBBLER_VERIFY(form.toSettings(saved) == saved);
+    NIBBLER_VERIFY(form.toSettings() == saved);
+
+    form.largePromptChunks = true;
+    NIBBLER_COMPARE(form.toSettings(saved).promptChunk, 16384);
+    NIBBLER_COMPARE(form.caution(SettingsField::PromptChunk), std::string());
+    form.largePromptChunks = false;
+    NIBBLER_COMPARE(form.toSettings(saved).promptChunk, 4096);
+
+    form.resetField(SettingsField::PromptChunk);
+    NIBBLER_VERIFY(form.isDefault(SettingsField::PromptChunk));
+    NIBBLER_COMPARE(form.toSettings(saved).promptChunk, 0);
+    NIBBLER_COMPARE(form.caution(SettingsField::PromptChunk), std::string());
+
+    // 16384 saved and the switch turned off: the server's own, no caution.
+    ServerSettings large;
+    large.promptChunk = 16384;
+    SettingsForm fromLarge = SettingsForm::fromSettings(large);
+    fromLarge.largePromptChunks = false;
+    NIBBLER_COMPARE(fromLarge.toSettings(large).promptChunk, 0);
+    NIBBLER_VERIFY(fromLarge.isDefault(SettingsField::PromptChunk));
+    NIBBLER_COMPARE(fromLarge.caution(SettingsField::PromptChunk), std::string());
+}
+
+// The prompt slices: a switch for 600 ms. A number settings.json has --
+// 600 or another set by hand -- is kept while the switch is on, and one
+// other than 600 is said; off is 0, the key left out; on again, the
+// number back; on from nothing, 600. Not one of the presets'.
+NIBBLER_TEST_CASE(thePromptSlicesAreASwitchThatKeepsAHandSetNumber)
+{
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.isDefault(SettingsField::PromptSliceMs));
+    NIBBLER_COMPARE(form.problem(SettingsField::PromptSliceMs), std::string());
+    NIBBLER_COMPARE(form.toSettings().promptSliceMs, 0);
+
+    form.promptSlices = true;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::PromptSliceMs));
+    NIBBLER_VERIFY(form.valid());
+    const ServerSettings on = form.toSettings();
+    NIBBLER_COMPARE(on.promptSliceMs, ServerLimits::kPromptSliceMs);
+    NIBBLER_COMPARE(on.promptSliceMs, 600);
+    NIBBLER_COMPARE(form.caution(SettingsField::PromptSliceMs), std::string());
+    // Nothing else changes with it.
+    ServerSettings rest = on;
+    rest.promptSliceMs = 0;
+    NIBBLER_VERIFY(rest == ServerSettings());
+    NIBBLER_VERIFY(SettingsForm::fromSettings(on).promptSlices);
+    form.promptSlices = false;
+    NIBBLER_COMPARE(form.toSettings(on).promptSliceMs, 0);
+
+    // Set by hand: 300 in settings.json shows the switch on, is kept as it
+    // is, and said.
+    ServerSettings hand;
+    hand.promptSliceMs = 300;
+    SettingsForm byHand = SettingsForm::fromSettings(hand);
+    NIBBLER_VERIFY(byHand.promptSlices);
+    NIBBLER_COMPARE(byHand.promptSliceMs, 300);
+    NIBBLER_VERIFY(!byHand.isDefault(SettingsField::PromptSliceMs));
+    NIBBLER_VERIFY(byHand.toSettings(hand) == hand);
+    NIBBLER_VERIFY(byHand.toSettings() == hand);
+    NIBBLER_COMPARE(byHand.caution(SettingsField::PromptSliceMs),
+                    std::string("settings.json sets 300 ms rather than 600; kept while this is on."));
+    // Off: 0, and nothing said.
+    byHand.promptSlices = false;
+    NIBBLER_COMPARE(byHand.toSettings(hand).promptSliceMs, 0);
+    NIBBLER_VERIFY(byHand.isDefault(SettingsField::PromptSliceMs));
+    NIBBLER_COMPARE(byHand.caution(SettingsField::PromptSliceMs), std::string());
+    // On again: the number back, not 600.
+    byHand.promptSlices = true;
+    NIBBLER_COMPARE(byHand.toSettings(hand).promptSliceMs, 300);
+    // Reset to defaults: off.
+    byHand.resetField(SettingsField::PromptSliceMs);
+    NIBBLER_VERIFY(!byHand.promptSlices);
+    NIBBLER_COMPARE(byHand.toSettings(hand).promptSliceMs, 0);
+
+    // The presets leave it as it is, and it leaves them as they are.
+    SettingsForm preset = SettingsForm::defaults();
+    preset.promptSlices = true;
+    NIBBLER_COMPARE(static_cast<int>(preset.performancePreset()), static_cast<int>(PerformancePreset::Default));
+    for (const PerformancePreset p : SettingsForm::performancePresets()) {
+        NIBBLER_DATA_ROW(SettingsForm::presetName(p));
+        preset.applyPerformancePreset(p);
+        NIBBLER_VERIFY(preset.promptSlices);
+    }
+    preset.promptSlices = false;
+    preset.applyPerformancePreset(PerformancePreset::Everything);
+    NIBBLER_VERIFY(!preset.promptSlices);
 }
 
 NIBBLER_TEST_CASE(shortPromptsOnTheEightBitPathAreASwitchFor0)
@@ -764,6 +873,11 @@ NIBBLER_TEST_CASE(the64GbSettingsFillInTheServersRecipe)
     form.kv8 = false;
     form.tablesGpu = false;
     form.snapshots.clear();
+    // A smaller chunk and a picture cache of the user's own: the recipe
+    // has 4,096 tokens and 32 MiB.
+    form.largePromptChunks = false;
+    form.promptChunk = 1024;
+    form.imageCacheMib = "256";
     NIBBLER_VERIFY(!form.has64GbSettings());
     const SettingsForm before = form;
 
@@ -772,14 +886,29 @@ NIBBLER_TEST_CASE(the64GbSettingsFillInTheServersRecipe)
     NIBBLER_VERIFY(form.valid());
     const ServerSettings s = form.toSettings();
     NIBBLER_VERIFY(s.tablesGpu);
-    NIBBLER_COMPARE(s.ctx, 65536);
+    NIBBLER_COMPARE(s.ctx, 81920);
     NIBBLER_COMPARE(s.slots, 1);
     NIBBLER_VERIFY(s.kv8);
     NIBBLER_COMPARE(s.kvGib, 1.0);
-    NIBBLER_VERIFY(!s.images);
+    NIBBLER_VERIFY(s.images);
     NIBBLER_VERIFY(s.snapshots == std::optional<int>(8));
     NIBBLER_VERIFY(!form.kvAuto);
     NIBBLER_COMPARE(form.kvGib, std::string("1"));
+    const ServerSettings recipe = ServerMemory::sixtyFourGbSettings();
+    NIBBLER_COMPARE(s.promptChunk, 4096);
+    NIBBLER_VERIFY(s.imageCacheMib == std::optional<int>(32));
+    NIBBLER_COMPARE(s.promptChunk, recipe.promptChunk);
+    NIBBLER_VERIFY(s.imageCacheMib == recipe.imageCacheMib);
+    NIBBLER_COMPARE(form.promptChunk, 4096);
+    NIBBLER_VERIFY(!form.largePromptChunks);
+    NIBBLER_COMPARE(form.imageCacheMib, std::string("32"));
+    // Pictures off, the leaner choice, still counts as the recipe, its
+    // picture cache then no matter.
+    SettingsForm lean = form;
+    lean.images = false;
+    NIBBLER_VERIFY(lean.has64GbSettings());
+    lean.imageCacheMib = "256";
+    NIBBLER_VERIFY(lean.has64GbSettings());
 
     // Nothing else moved: the recipe's fields put back, the form is what it was.
     SettingsForm back = form;
@@ -791,6 +920,9 @@ NIBBLER_TEST_CASE(the64GbSettingsFillInTheServersRecipe)
     back.kv8 = before.kv8;
     back.tablesGpu = before.tablesGpu;
     back.snapshots = before.snapshots;
+    back.largePromptChunks = before.largePromptChunks;
+    back.promptChunk = before.promptChunk;
+    back.imageCacheMib = before.imageCacheMib;
     NIBBLER_VERIFY(back == before);
 
     // Any of them changed after, and it is no longer the recipe.
@@ -798,6 +930,13 @@ NIBBLER_TEST_CASE(the64GbSettingsFillInTheServersRecipe)
     NIBBLER_VERIFY(!form.has64GbSettings());
     form.apply64GbSettings();
     form.snapshots = "16";
+    NIBBLER_VERIFY(!form.has64GbSettings());
+    // The chunk and the picture cache count as well.
+    form.apply64GbSettings();
+    form.largePromptChunks = true;
+    NIBBLER_VERIFY(!form.has64GbSettings());
+    form.apply64GbSettings();
+    form.imageCacheMib = "64";
     NIBBLER_VERIFY(!form.has64GbSettings());
     // The defaults are not it.
     NIBBLER_VERIFY(!SettingsForm::defaults().has64GbSettings());
@@ -836,6 +975,7 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         { SettingsField::SnapStride, "--snap-stride" },
         { SettingsField::HostCacheGib, "--host-cache-gib" },
         { SettingsField::QsaKey16, "--qsa-key16" },
+        { SettingsField::PromptSliceMs, "--prompt-slice-ms" },
         { SettingsField::Images, "--no-vision" },
         { SettingsField::ImageFetch, "--no-image-fetch" },
         { SettingsField::ImageMaxPixels, "--image-max-pixels" },

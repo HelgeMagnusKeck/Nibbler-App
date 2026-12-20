@@ -213,6 +213,80 @@ NIBBLER_TEST_CASE(theShareRange)
     NIBBLER_VERIFY(contains(ServerMemory::shareAdvice(tiny, none), "too little memory"));
 }
 
+// The NVIDIA app gives the GPU at most three quarters of the memory
+// installed, in whole GB (asked for 50 of 64, it sets 48): the range never
+// goes past it, however little Windows would need.
+NIBBLER_TEST_CASE(theShareNeverPassesWhatTheNvidiaAppGives)
+{
+    NIBBLER_COMPARE(ServerMemory::shareMostGb(64), 48);
+    NIBBLER_COMPARE(ServerMemory::shareMostGb(128), 96);
+    // A few MB short of 64 is still 64 to it.
+    NIBBLER_COMPARE(ServerMemory::shareMostGb(63.98), 48);
+    NIBBLER_COMPARE(ServerMemory::shareMostGb(0), 0);
+
+    // The settings for 64 GB, the tables in the share: Windows keeps
+    // little, and would leave far more than the app gives.
+    const ServerNeed needs = ServerMemory::need(ServerMemory::sixtyFourGbSettings());
+    for (const double installedGb : { 64.0, 128.0 }) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(installedGb)) + " GB");
+        MemoryFacts pc;
+        pc.installedBytes = installedGb * kGiB;
+        pc.gpuShareBytes = 32 * kGiB;
+        pc.windowsBytes = (installedGb - 33) * kGiB;
+        pc.windowsFreeBytes = pc.windowsBytes - 4 * kGiB;
+        pc.sharedGpuBytes = pc.windowsBytes * 0.75;
+        const ShareRange range = ServerMemory::shareRange(pc, needs);
+        std::cout << "   " << installedGb << " GB: " << range.minGb << " to " << range.maxGb << " GB\n";
+        const int most = installedGb == 64 ? 48 : 96;
+        NIBBLER_COMPARE(range.maxGb, most);
+        NIBBLER_COMPARE(range.windowsGb, installedGb - most);
+        // A share above it is told to come down to it, no further.
+        pc.gpuShareBytes = (most + 4) * kGiB;
+        const std::string advice = ServerMemory::shareAdvice(pc, range);
+        NIBBLER_VERIFY(contains(advice, "at most " + std::to_string(most) + " GB"));
+        NIBBLER_VERIFY(contains(advice, "about 75 %"));
+        // And one too small is never told to go past it.
+        pc.gpuShareBytes = 24 * kGiB;
+        const std::string larger = ServerMemory::shareAdvice(pc, range);
+        NIBBLER_VERIFY(contains(larger, "(at most " + std::to_string(most) + " GB"));
+    }
+
+    // Without the modules' size: what Windows has and the share, as the
+    // range's own figure.
+    MemoryFacts unknown = laptop64();
+    unknown.installedBytes = 0;
+    const ShareRange guessed = ServerMemory::shareRange(unknown, ServerMemory::need());
+    NIBBLER_VERIFY(guessed.maxGb <= ServerMemory::shareMostGb(guessed.installedGb));
+}
+
+// The resume points an automatic pool takes once the cache is larger than
+// 4 GiB: 64 in the servers up to 0.4.6; after, 8 per request, at least 64,
+// half as many again with snapStride, at most 128. The newer rule came
+// with --prompt-slice-ms.
+NIBBLER_TEST_CASE(theAutomaticResumePointsFollowTheServersRule)
+{
+    struct Case {
+        int slots;
+        bool snapStride;
+        bool perSlot;
+        int expected;
+    };
+    const Case cases[] = {
+        { 1, false, true, 64 },    { 4, false, true, 64 },   { 8, false, true, 64 },
+        { 8, true, true, 96 },     { 12, false, true, 96 },  { 12, true, true, 128 },
+        { 16, false, true, 128 },  { 32, false, true, 128 }, { 1, true, true, 96 },
+        { 0, false, true, 64 },    { 8, true, false, 64 },   { 32, true, false, 64 },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(format("%d slots%s%s", c.slots, c.snapStride ? ", snapStride" : "",
+                                c.perSlot ? "" : ", up to 0.4.6"));
+        NIBBLER_COMPARE(ServerMemory::grownSnapshots(c.slots, c.snapStride, c.perSlot), c.expected);
+    }
+    NIBBLER_VERIFY(ServerMemory::snapshotsPerSlot(ServerOptions::parseHelp("  --port N\n  --prompt-slice-ms N\n")));
+    NIBBLER_VERIFY(!ServerMemory::snapshotsPerSlot(serverWithPlan()));
+    NIBBLER_VERIFY(!ServerMemory::snapshotsPerSlot(ServerOptions()));
+}
+
 namespace {
 
 // A PC with 64 GB as one user reported it: a 32 GB share, Windows 30.7 GiB
@@ -233,28 +307,50 @@ MemoryFacts pc64(double shareGb)
 ServerOptions newestServer()
 {
     return ServerOptions::parseHelp("  --port N\n  --kv-gib G\n  --ctx N\n  --slots N\n  --kv8\n  --no-vision\n"
-                                    "  --plan\n  --snapshots N\n  --tables-gpu\n");
+                                    "  --plan\n  --snapshots N\n  --tables-gpu\n  --prompt-chunk N\n"
+                                    "  --image-cache-mib N\n");
 }
 
 } // namespace
 
-// The settings for 64 GB, as the server's plan of them has it: 44.85 GiB
-// on the GPU (the weights with the tables 41.95, the engine 2.90 with its
-// 1 GiB cache) and 0.74 GiB pinned (8 snapshots, the buffers); so a share
-// of at least 48 GB, and on that PC at most about 53.
+// The settings for 64 GB, as measured on such a PC (issue #4): the tables
+// in the share, 80K tokens, one request, the 8-bit cache of 1 GiB, prompt
+// chunks of 4,096 tokens, 8 resume points, pictures with a 32 MiB cache.
+// Estimated 46.0 GiB on the GPU (the server's plan: a block of 44.35 GiB
+// and 1.1 for the pictures) and 0.74 GiB pinned; past the 8 GB step's 56
+// the least share is the 48 the NVIDIA app gives a PC with 64, which also
+// holds the most: Windows would leave about 53.
 NIBBLER_TEST_CASE(theSettingsFor64GbNeedA48GbShare)
 {
     const ServerSettings recipe = ServerMemory::sixtyFourGbSettings();
-    NIBBLER_VERIFY(recipe.tablesGpu && recipe.kv8 && !recipe.images);
-    NIBBLER_COMPARE(recipe.ctx, 65536);
+    NIBBLER_VERIFY(recipe.tablesGpu && recipe.kv8 && recipe.images);
+    NIBBLER_COMPARE(recipe.ctx, 81920);
     NIBBLER_COMPARE(recipe.slots, 1);
     NIBBLER_COMPARE(recipe.kvGib, 1.0);
     NIBBLER_VERIFY(recipe.snapshots == std::optional<int>(8));
+    NIBBLER_COMPARE(recipe.promptChunk, 4096);
+    NIBBLER_VERIFY(recipe.imageCacheMib == std::optional<int>(32));
+    // Nothing else of the defaults changes.
+    ServerSettings rest = recipe;
+    const ServerSettings defaults;
+    rest.tablesGpu = defaults.tablesGpu;
+    rest.ctx = defaults.ctx;
+    rest.slots = defaults.slots;
+    rest.kv8 = defaults.kv8;
+    rest.kvGib = defaults.kvGib;
+    rest.snapshots = defaults.snapshots;
+    rest.promptChunk = defaults.promptChunk;
+    rest.imageCacheMib = defaults.imageCacheMib;
+    NIBBLER_VERIFY(rest == defaults);
     const ServerNeed needs = ServerMemory::need(recipe);
     std::cout << "   needs: " << needs.deviceBytes / kGiB << " GiB on the GPU, " << needs.pinnedBytes / kGiB
               << " GiB pinned\n";
-    NIBBLER_VERIFY(needs.deviceBytes > 44.7 * kGiB && needs.deviceBytes < 45.0 * kGiB);
+    NIBBLER_VERIFY(needs.deviceBytes > 45.9 * kGiB && needs.deviceBytes < 46.1 * kGiB);
     NIBBLER_VERIFY(needs.pinnedBytes > 0.7 * kGiB && needs.pinnedBytes < 0.8 * kGiB);
+    // Pictures off, the leaner choice: 1.1 GiB less.
+    ServerSettings lean = recipe;
+    lean.images = false;
+    NIBBLER_VERIFY(std::abs(needs.deviceBytes - ServerMemory::need(lean).deviceBytes - 1.13 * kGiB) < 0.01 * kGiB);
     // The tables move, nothing else: the same sum as pinned.
     ServerSettings pinned = recipe;
     pinned.tablesGpu = false;
@@ -264,7 +360,20 @@ NIBBLER_TEST_CASE(theSettingsFor64GbNeedA48GbShare)
     const ShareRange reported = ServerMemory::shareRange(pc64(32), needs);
     std::cout << "   64 GB PC: " << reported.minGb << " to " << reported.maxGb << " GB\n";
     NIBBLER_COMPARE(reported.minGb, 48);
-    NIBBLER_VERIFY(reported.maxGb >= 50 && reported.maxGb <= 55);
+    NIBBLER_COMPARE(reported.maxGb, 48);
+    // Not held to the cap where the GPU side does not fit it with the
+    // display's 1 GiB: 47.1 GiB on the GPU asks for the 56 of the 8 GB
+    // step, which the PC cannot give.
+    ServerNeed tooMuch = needs;
+    tooMuch.deviceBytes = 47.1 * kGiB;
+    const ShareRange over = ServerMemory::shareRange(pc64(32), tooMuch);
+    NIBBLER_COMPARE(over.minGb, 56);
+    NIBBLER_COMPARE(over.maxGb, 48);
+    NIBBLER_VERIFY(contains(ServerMemory::shareAdvice(pc64(32), over), "too little memory"));
+    // A PC with 128 GB is held to nothing: its 96 is far above.
+    MemoryFacts large = pc64(32);
+    large.installedBytes = 128 * kGiB;
+    NIBBLER_COMPARE(ServerMemory::shareRange(large, tooMuch).minGb, 56);
     const std::string larger = ServerMemory::shareAdvice(pc64(32), reported);
     NIBBLER_VERIFY(contains(larger, "larger memory share") && contains(larger, "at least 48 GB"));
     NIBBLER_COMPARE(ServerMemory::shareAdvice(pc64(48), ServerMemory::shareRange(pc64(48), needs)), std::string());
@@ -307,14 +416,59 @@ NIBBLER_TEST_CASE(theSetupsChoiceOfTheSettingsFor64Gb)
     ServerSettings host;
     host.hostCacheGib = 8;
     NIBBLER_VERIFY(ServerMemory::sixtyFourGb(host, newestServer()).own);
+    // A prompt chunk or a picture cache of the user's own (the recipe has
+    // 4,096 and 32 MiB): kept too.
+    ServerSettings chunk;
+    chunk.promptChunk = 1024;
+    NIBBLER_VERIFY(ServerMemory::sixtyFourGb(chunk, newestServer()).own);
+    ServerSettings pictures;
+    pictures.imageCacheMib = 256;
+    NIBBLER_VERIFY(ServerMemory::sixtyFourGb(pictures, newestServer()).own);
+    // The prompt slices take no memory: no matter.
+    ServerSettings slices;
+    slices.promptSliceMs = 600;
+    choice = ServerMemory::sixtyFourGb(slices, newestServer());
+    NIBBLER_VERIFY(!choice.own);
+    NIBBLER_COMPARE(choice.settings.promptSliceMs, 600);
 
-    // 0.4.2 takes neither --tables-gpu nor --snapshots (nor --kv8 or
-    // --no-vision in this list): what it takes is applied, the rest named.
+    // Pictures off, the recipe's leaner choice: the rest of it, pictures
+    // still off.
+    ServerSettings textOnly;
+    textOnly.images = false;
+    choice = ServerMemory::sixtyFourGb(textOnly, newestServer());
+    NIBBLER_VERIFY(!choice.own);
+    NIBBLER_VERIFY(!choice.settings.images);
+    ServerSettings leanRecipe = recipe;
+    leanRecipe.images = false;
+    NIBBLER_VERIFY(choice.settings == leanRecipe);
+    // The App's earlier recipe (64K tokens, no pictures, the server's
+    // chunk and picture cache) is the recipe's, not the user's: the new
+    // one, pictures left off.
+    ServerSettings earlier;
+    earlier.tablesGpu = true;
+    earlier.ctx = 65536;
+    earlier.slots = 1;
+    earlier.kv8 = true;
+    earlier.kvGib = 1;
+    earlier.images = false;
+    earlier.snapshots = 8;
+    choice = ServerMemory::sixtyFourGb(earlier, newestServer());
+    NIBBLER_VERIFY(!choice.own);
+    NIBBLER_VERIFY(choice.missing.empty());
+    NIBBLER_VERIFY(choice.settings == leanRecipe);
+    // But 64K tokens with anything else of the user's own is theirs.
+    earlier.snapshots = 16;
+    NIBBLER_VERIFY(ServerMemory::sixtyFourGb(earlier, newestServer()).own);
+
+    // 0.4.2 takes neither --tables-gpu nor --snapshots (nor --kv8,
+    // --prompt-chunk or --image-cache-mib in this list): what it takes is
+    // applied, the rest named.
     choice = ServerMemory::sixtyFourGb({}, server042());
     NIBBLER_VERIFY(!choice.own);
-    NIBBLER_COMPARE(choice.missing,
-                    (std::vector<std::string>{ "--tables-gpu", "--kv8", "--no-vision", "--snapshots" }));
-    NIBBLER_COMPARE(choice.settings.ctx, 65536);
+    NIBBLER_COMPARE(choice.missing, (std::vector<std::string>{ "--tables-gpu", "--kv8", "--snapshots",
+                                                               "--prompt-chunk", "--image-cache-mib" }));
+    NIBBLER_VERIFY(choice.settings.images);
+    NIBBLER_COMPARE(choice.settings.ctx, 81920);
     NIBBLER_COMPARE(choice.settings.slots, 1);
     NIBBLER_COMPARE(choice.settings.kvGib, 1.0);
     NIBBLER_VERIFY(!choice.settings.tablesGpu);
@@ -356,15 +510,18 @@ NIBBLER_TEST_CASE(theCheckFromTheServersPlan)
     NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
     NIBBLER_VERIFY(contains(item.value, "14.7 GB for Windows, 8.0 GB free"));
     NIBBLER_VERIFY(contains(item.value, "its lookup tables in the GPU share (the server's plan)"));
-    // 32 GB: below the server's 48, with its range.
+    // 32 GB: below the server's 48, with its range -- its 53 held to the
+    // 48 GB the NVIDIA app gives a PC with 64.
     item = ServerMemory::check(planFor(32, 30.7, 24, true, ""));
     std::cout << "   32 GB: " << item.fix << '\n';
     NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
-    NIBBLER_VERIFY(contains(item.fix, "at least 48 GB (at most 53 GB"));
-    // 60 GB: above the server's 53.
-    item = ServerMemory::check(planFor(60, 4, 2, true, ""));
+    NIBBLER_VERIFY(contains(item.fix, "at least 48 GB (at most 48 GB"));
+    NIBBLER_VERIFY(!contains(item.fix, "53"));
+    // 52 GB (not one the NVIDIA app sets, but what DXGI might say): above
+    // the 48.
+    item = ServerMemory::check(planFor(52, 10, 6, true, ""));
     NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Warning));
-    NIBBLER_VERIFY(contains(item.fix, "at most 53 GB"));
+    NIBBLER_VERIFY(contains(item.fix, "at most 48 GB"));
 #else
     // One pool: the start's sum against what is available.
     PcCheckItem item = ServerMemory::check(planFor(0, 60, 50, true, ""));
@@ -561,6 +718,19 @@ NIBBLER_TEST_CASE(thePlanIsRead)
     NIBBLER_COMPARE(plan->facts.sharedGpuBytes, 49905668096.0);
     NIBBLER_COMPARE(plan->minShareGb, 32);
     NIBBLER_COMPARE(plan->maxShareGb, 88);
+    // A server up to 0.4.6 names no graphs and no headroom.
+    NIBBLER_COMPARE(plan->deviceGraphsBytes, -1.0);
+    NIBBLER_COMPARE(plan->deviceHeadroomBytes, -1.0);
+
+    // Newer servers do, beside the device figure (bytes).
+    std::string newer = kPlanOk;
+    const std::string at = "\"deviceVision\":1717986918.4,";
+    newer.replace(newer.find(at), at.size(), at + "\"deviceGraphs\":150323855.36,\"deviceHeadroom\":1073741824,");
+    plan = ServerMemory::parsePlan(newer, &error);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_COMPARE(plan->deviceGraphsBytes, 150323855.36);
+    NIBBLER_COMPARE(plan->deviceHeadroomBytes, 1073741824.0);
+    NIBBLER_COMPARE(plan->deviceBytes, 45043726950.4);
 
     plan = ServerMemory::parsePlan(kPlanNo, &error);
     NIBBLER_VERIFY(plan.has_value());

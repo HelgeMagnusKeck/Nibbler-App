@@ -140,6 +140,15 @@ std::string optionalText(const std::optional<int>& value)
     return value ? std::to_string(*value) : std::string();
 }
 
+// The prompt chunk to save: the one settings.json had (`kept`) while the
+// switch says the same of it, else the switch's.
+int chunkOf(bool large, int kept)
+{
+    if (large == (kept == L::kPromptChunkLarge))
+        return kept;
+    return large ? L::kPromptChunkLarge : 0;
+}
+
 std::string tooLong()
 {
     return "At most " + std::to_string(L::kTextMaxLength) + " characters.";
@@ -174,6 +183,7 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.buildInfo = s.buildInfo;
     form.lateSystemAsUser = s.lateSystemAsUser;
     form.largePromptChunks = s.promptChunk == L::kPromptChunkLarge;
+    form.promptChunk = s.promptChunk;
     form.kv8 = s.kv8;
     form.promptR16 = s.promptR16;
     form.promptHc2 = s.promptHc2;
@@ -185,6 +195,8 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.snapStride = s.snapStride;
     form.hostCacheGib = s.hostCacheGib > 0 ? ServerCommand::numberText(s.hostCacheGib) : std::string();
     form.qsaKey16 = s.qsaKey16;
+    form.promptSlices = s.promptSliceMs > 0;
+    form.promptSliceMs = s.promptSliceMs;
     return form;
 }
 
@@ -218,7 +230,9 @@ bool SettingsForm::isDefault(SettingsField field) const
     case SettingsField::Alias: return trimmed(alias).empty();
     case SettingsField::BuildInfo: return trimmed(buildInfo).empty();
     case SettingsField::LateSystemAsUser: return lateSystemAsUser == d.lateSystemAsUser;
-    case SettingsField::PromptChunk: return largePromptChunks == d.largePromptChunks;
+    case SettingsField::PromptChunk:
+        // As saved: a smaller chunk kept is no default.
+        return chunkOf(largePromptChunks, promptChunk) == 0;
     case SettingsField::Kv8: return kv8 == d.kv8;
     case SettingsField::PromptR16: return promptR16 == d.promptR16;
     case SettingsField::PromptHc2: return promptHc2 == d.promptHc2;
@@ -234,6 +248,7 @@ bool SettingsForm::isDefault(SettingsField field) const
         return trimmed(hostCacheGib).empty() || (gib && *gib == 0);
     }
     case SettingsField::QsaKey16: return qsaKey16 == d.qsaKey16;
+    case SettingsField::PromptSliceMs: return promptSlices == d.promptSlices;
     }
     return true;
 }
@@ -266,7 +281,10 @@ void SettingsForm::resetField(SettingsField field)
     case SettingsField::Alias: alias.clear(); break;
     case SettingsField::BuildInfo: buildInfo.clear(); break;
     case SettingsField::LateSystemAsUser: lateSystemAsUser = d.lateSystemAsUser; break;
-    case SettingsField::PromptChunk: largePromptChunks = d.largePromptChunks; break;
+    case SettingsField::PromptChunk:
+        largePromptChunks = d.largePromptChunks;
+        promptChunk = d.promptChunk;
+        break;
     case SettingsField::Kv8: kv8 = d.kv8; break;
     case SettingsField::PromptR16: promptR16 = d.promptR16; break;
     case SettingsField::PromptHc2: promptHc2 = d.promptHc2; break;
@@ -278,6 +296,7 @@ void SettingsForm::resetField(SettingsField field)
     case SettingsField::SnapStride: snapStride = d.snapStride; break;
     case SettingsField::HostCacheGib: hostCacheGib.clear(); break;
     case SettingsField::QsaKey16: qsaKey16 = d.qsaKey16; break;
+    case SettingsField::PromptSliceMs: promptSlices = d.promptSlices; break;
     }
 }
 
@@ -401,6 +420,7 @@ std::string SettingsForm::problem(SettingsField field,
     case SettingsField::SnapStride:
     case SettingsField::QsaKey16:
     case SettingsField::TablesGpu:
+    case SettingsField::PromptSliceMs:
         return {};
     }
     return {};
@@ -410,6 +430,14 @@ std::string SettingsForm::caution(SettingsField field) const
 {
     if (field == SettingsField::ApiKey && lan && apiKey.empty())
         return "Without a key, anyone on your network can use the server.";
+    if (field == SettingsField::PromptChunk && !largePromptChunks && promptChunk > 0
+        && promptChunk != L::kPromptChunkLarge)
+        return "settings.json sets chunks of " + std::to_string(promptChunk) + " tokens rather than "
+             + std::to_string(L::kPromptChunkDefault) + "; kept while this is off.";
+    if (field == SettingsField::PromptSliceMs && promptSlices && promptSliceMs > 0
+        && promptSliceMs != L::kPromptSliceMs)
+        return "settings.json sets " + std::to_string(promptSliceMs) + " ms rather than "
+             + std::to_string(L::kPromptSliceMs) + "; kept while this is on.";
     return {};
 }
 
@@ -465,7 +493,7 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     if (ok(SettingsField::BuildInfo))
         s.buildInfo = trimmed(buildInfo);
     s.lateSystemAsUser = lateSystemAsUser;
-    s.promptChunk = largePromptChunks ? L::kPromptChunkLarge : 0;
+    s.promptChunk = chunkOf(largePromptChunks, promptChunk);
     s.kv8 = kv8;
     s.promptR16 = promptR16;
     s.promptHc2 = promptHc2;
@@ -480,6 +508,9 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     s.qsaKey16 = qsaKey16;
     optional(SettingsField::Snapshots, snapshots, s.snapshots);
     s.tablesGpu = tablesGpu;
+    // The number settings.json had while the switch says the same of it;
+    // the switch's own once it is turned on from off.
+    s.promptSliceMs = !promptSlices ? 0 : promptSliceMs > 0 ? promptSliceMs : L::kPromptSliceMs;
     return s;
 }
 
@@ -511,6 +542,7 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::QsaKey16: return "--qsa-key16";
     case SettingsField::Snapshots: return "--snapshots";
     case SettingsField::TablesGpu: return "--tables-gpu";
+    case SettingsField::PromptSliceMs: return "--prompt-slice-ms";
     default: return "";
     }
 }
@@ -526,7 +558,8 @@ const std::vector<SettingsField>& SettingsForm::allFields()
         SettingsField::PromptR16,      SettingsField::PromptHc2,    SettingsField::PromptGdnc,
         SettingsField::PromptK4x2,     SettingsField::PromptA16,    SettingsField::PromptK8Min,
         SettingsField::CopyWide,       SettingsField::SnapStride,   SettingsField::HostCacheGib,
-        SettingsField::QsaKey16,       SettingsField::Images,       SettingsField::ImageFetch,
+        SettingsField::QsaKey16,       SettingsField::PromptSliceMs, SettingsField::Images,
+        SettingsField::ImageFetch,
         SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib, SettingsField::ThinkingLoop,
         SettingsField::AnswerRoom,     SettingsField::Alias,        SettingsField::BuildInfo,
         SettingsField::LateSystemAsUser,
@@ -644,6 +677,9 @@ void SettingsForm::apply64GbSettings()
     kvGib = recipe.kvGib;
     images = recipe.images;
     snapshots = recipe.snapshots;
+    largePromptChunks = recipe.largePromptChunks;
+    promptChunk = recipe.promptChunk;
+    imageCacheMib = recipe.imageCacheMib;
 }
 
 bool SettingsForm::has64GbSettings() const
@@ -651,9 +687,12 @@ bool SettingsForm::has64GbSettings() const
     // As the server would be started: what is typed, read as it is saved.
     const ServerSettings now = toSettings();
     const ServerSettings recipe = ServerMemory::sixtyFourGbSettings();
+    // Pictures off is the recipe's leaner choice: the picture cache is then
+    // no matter.
     return valid() && now.tablesGpu == recipe.tablesGpu && now.ctx == recipe.ctx && now.slots == recipe.slots
-           && now.kv8 == recipe.kv8 && now.kvGib == recipe.kvGib && now.images == recipe.images
-           && now.snapshots == recipe.snapshots;
+           && now.kv8 == recipe.kv8 && now.kvGib == recipe.kvGib
+           && (!now.images || (now.images == recipe.images && now.imageCacheMib == recipe.imageCacheMib))
+           && now.snapshots == recipe.snapshots && now.promptChunk == recipe.promptChunk;
 }
 
 } // namespace nibbler

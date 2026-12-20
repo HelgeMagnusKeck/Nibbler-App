@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <climits>
 #include <cmath>
@@ -191,7 +192,7 @@ constexpr const char* kOptionKeys[] = { "alias",           "images",       "imag
                                         "promptHc2",       "promptGdnc",   "promptK4x2",
                                         "promptA16",       "promptK8Min",  "copyWide",
                                         "snapStride",      "hostCacheGib", "qsaKey16",
-                                        "snapshots",       "tablesGpu" };
+                                        "snapshots",       "tablesGpu",    "promptSliceMs" };
 
 bool isOptionKey(const std::string& key)
 {
@@ -237,7 +238,7 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
         return OrderedJson(s.buildInfo);
     if (key == "promptK8" && (s.promptK8 == "on" || s.promptK8 == "off"))
         return OrderedJson(s.promptK8);
-    if (key == "promptChunk" && s.promptChunk == ServerLimits::kPromptChunkLarge)
+    if (key == "promptChunk" && s.promptChunk > 0)
         return OrderedJson(s.promptChunk);
     if (key == "kv8" && s.kv8)
         return OrderedJson(true);
@@ -265,6 +266,8 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
         return OrderedJson(*s.snapshots);
     if (key == "tablesGpu" && s.tablesGpu)
         return OrderedJson(true);
+    if (key == "promptSliceMs" && s.promptSliceMs > 0)
+        return OrderedJson(s.promptSliceMs);
     return std::nullopt;
 }
 
@@ -357,14 +360,17 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
             problems.push_back("promptK8 is not \"on\" or \"off\"");
     }
     if (!isUnset(file, "promptChunk")) {
-        // 16384 is the one larger chunk the settings know; 0 is the
+        // A chunk the server takes: 16384, the larger one the settings'
+        // switch sets, or a smaller one, kept as it is; 0 and 8192 are the
         // server's own, as left out. Anything else -- another number, text
         // -- is read as off, and said.
         const std::optional<double> chunk = numberOf(file["promptChunk"]);
-        if (chunk && *chunk == L::kPromptChunkLarge)
-            settings.promptChunk = L::kPromptChunkLarge;
-        else if (!chunk || *chunk != 0)
-            problems.push_back(format("promptChunk is not %d or 0", L::kPromptChunkLarge));
+        const bool taken = chunk
+            && std::find(L::kPromptChunks.begin(), L::kPromptChunks.end(), *chunk) != L::kPromptChunks.end();
+        if (taken && *chunk != L::kPromptChunkDefault)
+            settings.promptChunk = static_cast<int>(*chunk);
+        else if (!taken && (!chunk || *chunk != 0))
+            problems.push_back("promptChunk is not 64, 256, 1024, 4096, 8192, 16384 or 0");
     }
     // true or false; left out or null is the default (off for all but
     // promptK4x2, on since servers 0.4.2). Anything else -- the words, a
@@ -433,6 +439,17 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
         it == file.end() || !it->is_string() || toLower(trimmed(it->get<std::string>())) != "auto")
         readOption(file, "snapshots", 0, L::kSnapshotsMax, &settings.snapshots, &problems);
     readSwitch("tablesGpu", &settings.tablesGpu);
+    if (!isUnset(file, "promptSliceMs")) {
+        // Milliseconds, as the start script's [double] takes them: any from
+        // 0 (off, as left out) to the server's 60000 is kept as it is, to
+        // the whole ms. Anything else -- true or false, other text, below 0
+        // or above 60000 -- is read as off, and said.
+        const std::optional<double> ms = numberOf(file["promptSliceMs"]);
+        if (ms && *ms >= 0 && *ms <= L::kPromptSliceMsMax)
+            settings.promptSliceMs = static_cast<int>(std::llround(*ms));
+        else
+            problems.push_back(format("promptSliceMs is not a number of ms from 0 to %d", L::kPromptSliceMsMax));
+    }
 
     if (warning && !problems.empty()) {
         std::string joined;

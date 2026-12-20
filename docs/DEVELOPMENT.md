@@ -20,16 +20,29 @@ size: it cannot be resized or maximised until the setup is done.
    64 GB (60 GB and more; on Linux 56 GB of MemTotal) warns rather than
    fails: experimental, with the settings for 64 GB machines
    (`ServerMemory::sixtyFourGbSettings()`, the server's docs/memory.md
-   recipe), which the setup applies itself, and the start may still fail
-   while it builds its CUDA graphs (being fixed). The *Memory for
+   recipe, measured on one such PC: the tables in the GPU share, 81,920
+   tokens, one request at once, the 8-bit cache of 1 GiB, prompt chunks of
+   4,096 tokens, 8 resume points, pictures with a 32 MiB cache; pictures
+   off is the leaner choice and stays off), which the setup applies
+   itself; servers up to 0.4.6 may still fail while they build their CUDA
+   graphs. The *Memory for
    Windows* row then judges those settings: the tables in the share, so
-   it asks for the share they need (48 GB) where the share is smaller,
+   it asks for the share they need (48 GB: past the 8 GB step's 56, the
+   most the NVIDIA app gives, where the GPU side fits it with 1 GiB for
+   the display, as the server's own advice has it) where the share is smaller,
    and for a smaller one where it leaves Windows too little; where the
    installed server takes `--plan` and `--tables-gpu` and the model is in
    place, the row is the server's own dry run of them, its share range
    and needs (`ServerController::setPcCheck()`, the value ends "(the
    server's plan)"). On Linux *Memory free now* judges the same settings
-   (about 46 GB for a start; there is no share to set). On
+   (about 47 GB for a start; there is no share to set). On Windows a
+   64 GB PC gets a *Pagefile* row as well: Windows' commit limit (its
+   memory and its pagefile as large as it is now, `GlobalMemoryStatusEx`'s
+   `ullTotalPageFile`) below 72 GB warns, with the pagefile the server's
+   docs/memory.md advises (64 GB initial, 96 GB at most: the reporter of
+   issue #4 crashed once with 59 of 60.7 GB committed, and not again with
+   it; with a 48 GB share Windows has about 15 GB, so that pagefile makes
+   the limit about 79 GB). On
    Linux the driver is judged by the CUDA version it supports against the
    server package's (`package.json` `cuda`; 13.0 before one is installed,
    which DGX OS 7's driver 580 runs), as the server's `install.sh` does:
@@ -40,7 +53,10 @@ size: it cannot be resized or maximised until the setup is done.
    (DXGI's shared system memory). A share too large for that, or too
    little memory free now, warns with what to do (the share to set in the
    NVIDIA app, or to close programs) and does not block: it is a setting,
-   so *Next* stays on.
+   so *Next* stays on. No advice asks for more than the NVIDIA app gives:
+   it caps the share at 75 % of the memory installed (48 GB of 64, 96 of
+   128; `ServerMemory::shareMostGb()`), and every range the App names,
+   its own or the server's dry run's, ends there.
 2. *Server*: where it goes (`%LOCALAPPDATA%\Nibbler` unless another
    folder is chosen), and the server's latest release, downloaded from
    GitHub, checked against its SHA-256 and installed, with a progress bar.
@@ -71,8 +87,9 @@ size: it cannot be resized or maximised until the setup is done.
    (`ServerMemory::sixtyFourGb()`): only those it takes (an older server's
    missing options are named on this step), and never over memory
    settings of the user's own (anything other than the defaults or the
-   recipe); a line under the card says which, with the open CUDA graphs
-   issue.
+   recipe, the App's earlier recipe counting as the recipe); a line under
+   the card says which, with older servers' CUDA graphs caveat and, on
+   Windows, the pagefile advised.
 
 **A start that fails.** Home's info bar begins with the server's own
 reason, taken from the end of its log (`serverStartReason()` in
@@ -125,8 +142,10 @@ empty is the server's own choice), the lookup tables in the GPU share
 (experimental, for 64 GB machines), the
 W4 file with Windows' file picker, and *Settings for 64 GB machines*
 with an Apply button that fills in the server's docs/memory.md recipe --
-the tables in the GPU share, 64K context, one request at once, the 8-bit
-cache of 1 GiB, no pictures, 8 resume points -- for Save to keep (off
+the tables in the GPU share, 81,920 tokens of context, one request at
+once, the 8-bit cache of 1 GiB, prompt chunks of 4,096 tokens, 8 resume
+points, pictures with a 32 MiB cache (pictures off, the leaner choice,
+counts as the recipe too) -- for Save to keep (off
 for a server without `--tables-gpu` and `--snapshots`); under Performance: the 8-bit prompt
 path, on unless `settings.json` says `"off"` (on leaves the key out, the
 server's own default; a file's `"on"` shows on and stays until the switch
@@ -134,7 +153,8 @@ is touched), larger prompt chunks, the 8-bit conversation
 cache, 16-bit streams while reading, faster hyper-connections while
 reading (a row that is off until the 16-bit streams are on, as the
 pictures' rows are without pictures), chunked linear attention, 8-bit
-reading for short prompts), *Pictures* (on or off,
+reading for short prompts, agents' long prompts read in slices),
+*Pictures* (on or off,
 pictures from web links, the largest picture, the picture cache), *Thinking* (the thinking loop,
 the answer room) and *Compatibility* (the model's name in the API, the
 build information, late system messages as the user's). Each field is
@@ -172,7 +192,13 @@ their own. Once the card's bars have scrolled above the rows (or the
 card is closed), smaller copies of them stand under the page's heading
 with that difference, so a setting far down the page shows what it does
 as it changes (`ScrollArea::scrolled`). The finer parts newer servers
-name (`deviceTables`, `engineKvPool`) are used in the bars where there.
+name (`deviceTables`, `engineKvPool`) are used in the bars where there;
+so are the CUDA graphs and the driver's headroom (`deviceGraphs`,
+`deviceHeadroom`, servers after 0.4.6), which are not in the plan's
+`device` but which the share must also have free: parts of the GPU's bar
+and of its sum, and with the model loaded the verdict counts them with
+1 GiB for the display (2.5 GiB for all three where a plan does not name
+them).
 Every dry run the application asks is given the port of the server
 (`--port`, the one a running server was started with): servers from
 0.4.6 count a server running on that port as stopped and say so
@@ -183,7 +209,12 @@ the server but cannot count its memory), while the model is loaded the
 dry run counts the running
 server as another program: the page passes the automatic cache's size
 (and, where the server takes `--snapshots`, the resume points') of a
-plan made with nothing loaded, or estimates them by the server's rule,
+plan made with nothing loaded, or estimates them by the server's rule
+(the one of servers after 0.4.6, which take `--prompt-slice-ms`: 8 resume
+points a request at once, 64 at least, half again with snapshots along
+long reads, 128 at most, with a cache over 4 GiB of its own or set,
+stepping down by 16 to 32 where the pinned room is short; older servers:
+64 with a cache of their own over 4 GiB, else 32),
 compares the needs with the whole share rather than what is free, and
 says "With the model loaded" instead of the dry run's verdict. The page
 learns which it is from the plans themselves, for each process on the
@@ -203,7 +234,12 @@ model* / *Unload the model* at the right; while the model loads, the
 header fills from the left as far as the load has come, as the
 benchmark's rows do (`CardBuilder::header()` with trailing widgets,
 `CardPart::setProgress()`). Under it: the server's version (with *Check
-for updates*), address (*Open dashboard*) and folder. Last, the Setup
+for updates*), address (*Open dashboard*), the conversation cache's
+counters while the server runs and reports them (servers after 0.4.6,
+`engine.cache` in `/metrics`, read by `ServerMonitor` as `CacheCounts`:
+"312 of 400 requests resumed (78 %) · 1,234,567 prompt tokens reused ·
+3 conversations evicted · 20 of 128 resume points in use"; the row is
+left out for older servers and while stopped) and folder. Last, the Setup
 card: *Load the model whenever Nibbler starts*, and *Run the setup again*
 to repair, update or move the installation.
 
@@ -641,7 +677,7 @@ the file's order.
 | `trustedOrigins` | `--trusted-origin`, once each | a list of web page origins; `"*"` any |
 | `buildInfo` | `--build-info` | what `/props` says the server is |
 | `promptK8` | `NIBBLER_PROMPT_K8=1` or `0` in the server's environment | `"on"` or `"off"`; left out: the build's own choice, which is on. The settings page's switch writes `"off"` or leaves the key out |
-| `promptChunk` | `--prompt-chunk` | `16384`: long prompts read in chunks of 16384 tokens, about 1.2 GB more GPU memory while reading; left out or `0`: the server's 8192, and any other value reads as that (with a warning). Servers after 0.3.0 |
+| `promptChunk` | `--prompt-chunk` | `16384`: long prompts read in chunks of 16384 tokens, about 1.2 GB more GPU memory while reading (the settings page's switch); `64`, `256`, `1024` or `4096`: smaller chunks, less working memory (for 64 GB machines), kept as they are while the switch is off; left out, `0` or `8192`: the server's 8192, and any other value reads as that (with a warning). Servers after 0.3.0 |
 | `kv8` | `--kv8` when `true` | the conversation cache of the attention layers as 8-bit codes rather than 16-bit: twice the context in the same memory, long prompts read faster, writing about as fast, answers no longer bit-for-bit the 16-bit cache's; `false` or left out: 16-bit, and anything else reads as that (with a warning). Servers after 0.3.0 |
 | `promptR16` | `--prompt-r16` when `true` | prompts of 4,096 tokens and more read with the model's inner streams in 16-bit rather than 32-bit: about 5 % faster, no extra memory, the numbers slightly different; `false` or left out: 32-bit, and anything else reads as that (with a warning). Servers after 0.3.0 |
 | `promptHc2` | `--prompt-hc2` when `true` and `promptR16` is too | with `promptR16`: the hyper-connection reads of those prompts run the server's faster kernels: 8K- to 16K-token prompts about 4 % faster, no extra memory, the numbers slightly different. Without `promptR16` the server does nothing with it: the application then leaves the option out (the key stays in the file) and the settings page switches the row off. `false` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.2: 0.4.2 and older are not given the option, their row is off and says so, and their start script ignores the key |
@@ -652,8 +688,9 @@ the file's order.
 | `copyWide` | `--copy-wide 128` when on | after a confirmed copy from the prompt, a round of one request may verify up to 128 rows rather than 32: rewrites and edits 8-61 % faster, new code, tests and thinking unchanged, greedy output the same; about 0.6 GB more GPU memory. The settings page's switch writes `128` or leaves the key out; any other number above 0 (the server takes 64 too) reads as on and is passed as it is by the start script, as 128 by the app; `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers 0.4.1 from 2026-12-17 on |
 | `snapStride` | `--snap-stride 8192` when on | long prompts also keep a snapshot every 8,192 tokens and where they leave the cached prefix, so a new conversation about the same long document resumes near its end: on a 104K-token document a new question 0.9 s rather than 15 s, every further one 0.03 s; no measurable extra read time, no extra GPU memory, the same tokens. The settings page's switch writes `8192` or leaves the key out; any other number above 0 reads as on and is passed as it is by the start script (the server rounds it up to whole prompt chunks), as 8192 by the app; `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers from 2026-12-17 on |
 | `hostCacheGib` | `--host-cache-gib` | GiB of Windows RAM, pinned and taken as the server starts, for the conversations the GPU's cache evicts: a later turn copies them back rather than reading its prompt again (47K tokens: 72 ms to the first token rather than 6 s, 120K: 90 ms rather than 18 s), the same tokens; 1 GiB holds about 92K tokens with `kv8`. The settings page takes 0 to 32 (8 is a good start) and leaves the key out at 0 or empty; a larger number in the file is kept and passed, and the page asks for one it takes before it saves. `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers from 2026-12-17 on |
-| `snapshots` | `--snapshots N` | resume points of the conversation cache, 0 to 256: saved conversation states (74.4 MiB of pinned memory each) a later turn goes on from instead of reading the whole conversation again; `0` none. Left out, `null`, empty or `"auto"`: the server's own choice (32, or 64 where there is room; fewer where short), and the application never writes the key then; anything else reads as that (with a warning). While the model is loaded, the memory card's dry run is given the resume points of a plan made with nothing loaded only where the key is left out. Servers after 0.4.5 |
+| `snapshots` | `--snapshots N` | resume points of the conversation cache, 0 to 256: saved conversation states (74.4 MiB of pinned memory each) a later turn goes on from instead of reading the whole conversation again; `0` none. Left out, `null`, empty or `"auto"`: the server's own choice (after 0.4.6: 8 a request at once, 64 at least, half again with `snapStride`, 128 at most, with a cache over 4 GiB, stepping down by 16 to 32 where the pinned room is short, else 32; up to 0.4.6: 32, or 64 where there is room; fewer where short), and the application never writes the key then; anything else reads as that (with a warning). While the model is loaded, the memory card's dry run is given the resume points of a plan made with nothing loaded only where the key is left out. Servers after 0.4.5 |
 | `tablesGpu` | `--tables-gpu` when `true` | experimental, for 64 GB machines: the model's lookup tables (20.3 GiB) in the GPU's share rather than pinned Windows RAM, of which the GPU can map only a part; the share then needs about 20 GiB more (48 GB on a 64 GB PC). The same tokens at the same speed. On the DGX Spark, one memory for both, it changes nothing. `false` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.5 |
+| `promptSliceMs` | `--prompt-slice-ms N` when above 0 | 0 to 60000 ms: while other requests write, a long prompt is read in slices of about N ms between their rounds rather than in one go, so many agents at once each get their first token sooner (8 agents: about 4.0 s rather than 18.5 s, the whole run about 10 % faster), while a single answer being written pauses up to about 0.7 s at each slice; no extra memory. The settings page's switch writes `600` or leaves the key out; another number above 0 shows on and is kept while the switch stays on; `0` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.6 |
 | `qsaKey16` | `--qsa-key16` when `true` | writing picks the attended parts of a long conversation from a 16-bit copy of the attention index: about 4 % faster at 128K tokens, 16 % at 512K, 30 % at 1M, the same tokens; the copy takes about 5 % of the conversation cache (660 bytes a token), so slightly fewer tokens fit; `false` or left out: off, and anything else reads as that (with a warning). Servers from 2026-12-17 on |
 
 An option is passed only where the installed server takes it: a server

@@ -26,16 +26,22 @@ constexpr double kKvAutoMaxGiB = 16.0;
 constexpr double kKvAutoReserveGiB = 6.0;
 constexpr double kKvAutoFloorGiB = 1.0;
 constexpr double kKvAutoHeadroomGiB = 1.0;
-// Its resume points where it sizes them: 64 where the cache grew past 4
-// GiB and the pinned room has 4 GiB to spare, else 32 (fewer, halved,
-// where those do not fit, down to 8).
+// Its resume points where it sizes them: more than 32 where the cache is
+// larger than 4 GiB and the pinned room has 4 GiB to spare beside them
+// (ServerMemory::grownSnapshots(): 64; in servers after 0.4.6 8 per
+// request, at least 64, half as many again with snapStride, at most 128,
+// stepping down by 16 to 32 where the room is short), else 32 (fewer,
+// halved, where those do not fit, down to 8).
 constexpr int kSnapAuto = 32;
-constexpr int kSnapAutoLarge = 64;
+constexpr int kSnapStep = 16;
 constexpr int kSnapAutoMin = 8;
 constexpr double kPinnedGrowRoomGiB = 4.0;
 // What the display and the driver keep of the share, and the margins the
 // server keeps beside the pinned memory (src/engine/memplan.cpp).
 constexpr double kShareOverheadBytes = 2.5 * kGiB;
+// Of that, the display's part, where the plan names the CUDA graphs and
+// the driver's headroom itself (servers after 0.4.6).
+constexpr double kShareDisplayBytes = 1.0 * kGiB;
 constexpr double kSegmentMarginBytes = 1.0 * kGiB;
 constexpr double kUnifiedMarginBytes = 2.0 * kGiB;
 
@@ -104,7 +110,8 @@ MemoryPlan resizedCache(const MemoryPlan& plan)
         free -= plan.pinnedBytes;
     const double blockMin = fixed + kKvAutoMinGiB * kGiB;
     const double spare = free - blockMin - kKvAutoReserveGiB * kGiB;
-    const double shortBy = blockMin + kKvAutoHeadroomGiB * kGiB - free;
+    // The CUDA graphs come after the block, where the server names them.
+    const double shortBy = blockMin + std::max(0.0, plan.deviceGraphsBytes) + kKvAutoHeadroomGiB * kGiB - free;
     double kv = kKvAutoMinGiB;
     if (spare > 0)
         kv = std::min(kKvAutoMaxGiB, kKvAutoMinGiB + spare / kGiB);
@@ -122,7 +129,7 @@ MemoryPlan resizedCache(const MemoryPlan& plan)
 
 } // namespace
 
-MemoryPlan asIfUnloaded(const MemoryPlan& plan)
+MemoryPlan asIfUnloaded(const MemoryPlan& plan, const SnapshotRule& rule)
 {
     MemoryPlan out = plan;
     if (!plan.hasParts || plan.facts.gpuShareBytes <= 0)
@@ -144,8 +151,16 @@ MemoryPlan asIfUnloaded(const MemoryPlan& plan)
         if (plan.unified)
             room -= out.deviceBytes;
         int n = kSnapAuto;
-        if (plan.kvAuto && kv > kKvAutoMinGiB && rest + kSnapAutoLarge * each + kPinnedGrowRoomGiB * kGiB <= room)
-            n = kSnapAutoLarge;
+        // A cache set by hand grows the pool too in the newer servers.
+        if (kv > kKvAutoMinGiB && (plan.kvAuto || rule.perSlot)) {
+            const auto fits = [&](int count) { return rest + count * each + kPinnedGrowRoomGiB * kGiB <= room; };
+            int g = ServerMemory::grownSnapshots(std::max(1, plan.slots), rule.snapStride, rule.perSlot);
+            // The older servers take their 64 or none of them.
+            while (rule.perSlot && g > kSnapAuto && !fits(g))
+                g = std::max(kSnapAuto, g - kSnapStep);
+            if (g > kSnapAuto && fits(g))
+                n = g;
+        }
         while (n > kSnapAutoMin && rest + n * each > room)
             n /= 2;
         out.snapshots = n;
@@ -155,16 +170,21 @@ MemoryPlan asIfUnloaded(const MemoryPlan& plan)
     return out;
 }
 
-MemoryPicture picture(const MemoryPlan& source, bool loaded)
+MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule& rule)
 {
     // A server that counted the running one as stopped planned as if the
     // model were not loaded: nothing to estimate.
     loaded = loaded && !source.runningCounted;
-    const MemoryPlan plan = loaded ? asIfUnloaded(source) : source;
+    const MemoryPlan plan = loaded ? asIfUnloaded(source, rule) : source;
     MemoryPicture out;
     out.loaded = loaded;
     out.unified = plan.unified;
-    out.deviceBytes = plan.deviceBytes;
+    // The CUDA graphs and the driver's headroom, where named: not in the
+    // plan's device figure, but the share must have them free too.
+    const double graphs = std::max(0.0, plan.deviceGraphsBytes);
+    const double headroom = std::max(0.0, plan.deviceHeadroomBytes);
+    const bool namesGraphs = plan.deviceGraphsBytes >= 0 && plan.deviceHeadroomBytes >= 0;
+    out.deviceBytes = plan.deviceBytes + graphs + headroom;
     out.pinnedBytes = plan.pinnedBytes;
     out.kvGib = plan.kvGib;
     out.kvTokens = plan.kvTokens;
@@ -190,6 +210,10 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded)
             device.insert(device.begin() + 1, { "Model tables", plan.deviceTablesBytes, MemoryColour::First });
         if (plan.deviceVisionBytes > 0)
             device.push_back({ "Pictures and videos", plan.deviceVisionBytes, MemoryColour::Fourth });
+        if (graphs > 0)
+            device.push_back({ "CUDA graphs", graphs, MemoryColour::Third });
+        if (headroom > 0)
+            device.push_back({ "Driver headroom", headroom, MemoryColour::Third });
         pinned = { { "Model tables", plan.pinnedTablesBytes, MemoryColour::First } };
         if (plan.pinnedSnapshotsBytes > 0)
             pinned.push_back({ "Resume points", plan.pinnedSnapshotsBytes, MemoryColour::Second });
@@ -250,9 +274,12 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded)
         // The share is partly the running server's: the needs against the
         // whole of it, less what the display and the margins take.
         if (plan.unified) {
-            out.fits = plan.deviceBytes + plan.pinnedBytes + kUnifiedMarginBytes <= out.bars[0].capacityBytes;
+            out.fits = out.deviceBytes + plan.pinnedBytes + kUnifiedMarginBytes <= out.bars[0].capacityBytes;
         } else {
-            out.fits = plan.deviceBytes + kShareOverheadBytes <= facts.gpuShareBytes
+            // The display's part beside the graphs and headroom where the
+            // plan names them; the old overhead for all three where not.
+            const double overhead = namesGraphs ? kShareDisplayBytes : kShareOverheadBytes;
+            out.fits = out.deviceBytes + overhead <= facts.gpuShareBytes
                 && (facts.sharedGpuBytes <= 0 || plan.pinnedBytes + kSegmentMarginBytes <= facts.sharedGpuBytes);
         }
     }
@@ -264,9 +291,9 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded)
         out.verdict = "With the model loaded";
         out.detail = plan.unified
             ? format("These settings need %s of this machine's %s",
-                     gb(plan.deviceBytes + plan.pinnedBytes).c_str(), gb(out.bars[0].capacityBytes).c_str())
+                     gb(out.deviceBytes + plan.pinnedBytes).c_str(), gb(out.bars[0].capacityBytes).c_str())
             : format("These settings need %s of the GPU's %s share and %s of the %s %s the GPU can map",
-                     gb(plan.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(), gb(plan.pinnedBytes).c_str(),
+                     gb(out.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(), gb(plan.pinnedBytes).c_str(),
                      gb(out.bars[1].capacityBytes).c_str(), kPinnedMemory);
         out.detail += ", compared with the whole of it, not with what is free now (the running model holds part of "
                       "it)";
@@ -287,12 +314,12 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded)
             out.detail = plan.error;
         } else if (plan.unified) {
             out.detail = format("It needs %s of this machine's %s (estimated with the model loaded).",
-                                gb(plan.deviceBytes + plan.pinnedBytes).c_str(),
+                                gb(out.deviceBytes + plan.pinnedBytes).c_str(),
                                 gb(out.bars[0].capacityBytes).c_str());
         } else {
             out.detail = format("It needs %s of the GPU's %s share and %s of the %s %s the GPU can map "
                                 "(estimated with the model loaded).",
-                                gb(plan.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(),
+                                gb(out.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(),
                                 gb(plan.pinnedBytes).c_str(), gb(facts.sharedGpuBytes).c_str(), kPinnedMemory);
         }
     }
@@ -393,6 +420,8 @@ std::string MemoryPreview::keyOf(const ServerSettings& settings, const std::vect
     // whether the model was loaded: a plan of the same is the same plan.
     // The network's settings are no part of what it costs.
     ServerSettings memory = settings;
+    // Nor are the prompt slices: they take no memory.
+    memory.promptSliceMs = 0;
     memory.port = 0;
     memory.listen.clear();
     memory.apiKey.clear();

@@ -258,6 +258,12 @@ private:
     bool m_planLoaded = false;
     double m_unloadedKvGib = 0;
     int m_unloadedSnapshots = 0;
+    // The pool a grown cache takes with the settings those resume points
+    // were chosen for (ServerMemory::grownSnapshots()): in servers after
+    // 0.4.6 it follows the requests at once and snapStride, so the number
+    // stands in only for settings that give the same pool; for others the
+    // page estimates it.
+    int m_unloadedTarget = 0;
     bool m_kvPassed = false;
     // The process of the running server the installed one counted as
     // stopped (a plan said so, MemoryPlan::runningCounted; -1 where it

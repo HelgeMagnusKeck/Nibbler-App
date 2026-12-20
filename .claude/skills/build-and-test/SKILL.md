@@ -127,12 +127,15 @@ A test executable that aborts leaves its `TempDir`s and
   either; and
   `FAKE_NIBBLER_HELP=old` one from before 0.2, without any picture
   option (`--no-vision`, `--image-*`, `--no-image-fetch`).
+  `FAKE_NIBBLER_HELP=0.4.6` is a server from 0.4.3 to 0.4.6, without
+  `--prompt-slice-ms` (unreleased, in the newest stage) and without the
+  conversation cache's counters (`engine.cache`) in `/metrics`;
   `FAKE_NIBBLER_HELP=0.4.2` is the released 0.4.2, without `--snapshots`,
-  `--tables-gpu` (both unreleased, in the newest stage) or `--prompt-hc2`
-  and `--plan`, and `0.4.1` one without `--no-prompt-k4x2` either; the
+  `--tables-gpu`, `--prompt-hc2` and `--plan` either, and `0.4.1` one
+  without `--no-prompt-k4x2` either; the
   list at the top of `tests\fake_nibbler\main.cpp` has them all. An
   option of a server not yet released goes in the fake's newest stage
-  (`kAfter042` today), so the tests can start the released one without it.
+  (`kAfter046` today), so the tests can start the released one without it.
   The fake prints `fake: arguments: ...` and the `NIBBLER_PROMPT_K8` it
   was given, for the tests to read. `tst_servercommand` and
   `tst_settingspage` probe it too (`FAKE_NIBBLER_EXE`).

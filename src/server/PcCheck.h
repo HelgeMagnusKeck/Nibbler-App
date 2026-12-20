@@ -20,7 +20,7 @@ struct PcCheckItem {
     // the installation goes on.
     enum class Status { Ok, Failed, Unknown, Warning };
     // "arm64", "gpu", "driver", "memory", "gpuShare", "windowsMemory",
-    // "vcRuntime", "disk". On Linux "arm64", "gpu", "driver",
+    // "pagefile" (64 GB only), "vcRuntime", "disk". On Linux "arm64", "gpu", "driver",
     // "cudaLibrary", "glibc", "memory", "memoryFree", "disk".
     std::string id;
     // "Windows on Arm", "NVIDIA GPU", ...
@@ -76,6 +76,11 @@ struct PcFacts {
     // installed.
     std::string vcRuntimeNeeded;
     std::string vcRuntimeInstalled;
+#ifdef _WIN32
+    // Windows' commit limit, its memory and its pagefile as large as it is
+    // now (GlobalMemoryStatusEx's ullTotalPageFile); 0 where unknown.
+    double commitLimitBytes = 0;
+#endif
 #ifndef _WIN32
     // Linux (the DGX Spark). `architecture` is uname's machine
     // ("aarch64"); the memory fields hold /proc/meminfo's MemTotal (the
@@ -143,7 +148,10 @@ struct PcCheckLimits {
 // as PowerShell's 1GB is. A PC with 64 GB warns rather than fails (the
 // server runs there only with the settings for it, experimental), and the
 // memory for Windows is then judged with those settings: the tables in the
-// share, which needs to be larger for them (48 GB).
+// share, which needs to be larger for them (48 GB); and Windows' commit
+// limit, which a large pagefile keeps from running out with the little
+// memory such a share leaves Windows ("pagefile": below 72 GB warns, with
+// the pagefile the server's docs/memory.md advises).
 //
 // On Linux the checks are those of the server's install.sh: Arm Linux,
 // the GPU (compute capability 12.1), its driver by the CUDA version it

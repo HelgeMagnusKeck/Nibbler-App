@@ -384,9 +384,9 @@ NIBBLER_TEST_CASE(diskCountsTheModelFilesThere)
 }
 
 // A PC with 64 GB: a warning that lets the setup go on, with what to do --
-// the 48 GB share and the settings for it -- and the known open issue. The
-// memory for Windows is not judged besides: those settings keep the tables
-// out of it.
+// the 48 GB share and the settings for it, a large pagefile -- and the
+// caveat of older servers. The memory for Windows is judged with those
+// settings, which keep the tables out of it.
 NIBBLER_TEST_CASE(sixtyFourGbIsAnExperiment)
 {
     PcFacts facts = passingFacts();
@@ -395,12 +395,14 @@ NIBBLER_TEST_CASE(sixtyFourGbIsAnExperiment)
     facts.windowsMemoryBytes = 14.7 * kGiB;
     facts.windowsFreeBytes = 8 * kGiB;
     facts.sharedGpuMemoryBytes = 7.4 * kGiB;
+    // The pagefile of 64 GB initial the reporter of issue #4 set.
+    facts.commitLimitBytes = 78.7 * kGiB;
     const std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
     NIBBLER_VERIFY(PcCheck::allPassed(items));
     NIBBLER_VERIFY(PcCheck::sixtyFourGb(items));
     NIBBLER_VERIFY(!PcCheck::sixtyFourGb(PcCheck::evaluate(passingFacts())));
     NIBBLER_COMPARE(idsOf(items), (std::vector<std::string>{ "arm64", "gpu", "driver", "memory", "gpuShare",
-                                                              "windowsMemory", "disk" }));
+                                                              "windowsMemory", "pagefile", "disk" }));
     const PcCheckItem* memory = find(items, "memory");
     NIBBLER_COMPARE(static_cast<int>(memory->status), static_cast<int>(Status::Warning));
     NIBBLER_COMPARE(memory->value, std::string("64.0 GB installed (needs 120 GB; 64 GB is experimental)"));
@@ -409,7 +411,11 @@ NIBBLER_TEST_CASE(sixtyFourGbIsAnExperiment)
     NIBBLER_VERIFY(memory->fix.find("changed under Settings") != std::string::npos);
     NIBBLER_VERIFY(memory->fix.find("Memory for Windows below") != std::string::npos);
     NIBBLER_VERIFY(memory->fix.find("docs/memory.md") != std::string::npos);
-    NIBBLER_VERIFY(memory->fix.find("CUDA graphs (being fixed)") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("48 GB GPU share") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("a large pagefile is advised") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("Servers up to 0.4.6 may fail while they build their CUDA graphs")
+                   != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("being fixed") == std::string::npos);
     for (const PcCheckItem& item : items) {
         NIBBLER_DATA_ROW(item.id);
         if (item.id != "memory")
@@ -449,6 +455,65 @@ NIBBLER_TEST_CASE(sixtyFourGbIsAnExperiment)
     const std::vector<PcCheckItem> less = PcCheck::evaluate(facts);
     NIBBLER_COMPARE(static_cast<int>(find(less, "memory")->status), static_cast<int>(Status::Failed));
     NIBBLER_VERIFY(find(less, "memory")->fix.find("64 GB only as an experiment") != std::string::npos);
+}
+
+// A PC with 64 GB: Windows' commit limit, its memory and its pagefile. The
+// reporter of issue #4 crashed once with 59 of 60.7 GB committed, and not
+// again with a pagefile of 64 GB initial, 96 GB at most: below 72 GB the
+// row warns, with that pagefile; it never blocks. Only on such a PC.
+NIBBLER_TEST_CASE(aPcWith64GbIsAdvisedALargePagefile)
+{
+    PcFacts facts = passingFacts();
+    facts.installedMemoryBytes = 64 * kGiB;
+    facts.gpuShareBytes = 48 * kGiB - 3 * kMiB;
+    facts.windowsMemoryBytes = 14.7 * kGiB;
+    facts.windowsFreeBytes = 8 * kGiB;
+    facts.sharedGpuMemoryBytes = 7.4 * kGiB;
+
+    // The reporter's first pagefile, Windows' own choice.
+    facts.commitLimitBytes = 60.7 * kGiB;
+    std::vector<PcCheckItem> items = PcCheck::evaluate(facts);
+    const PcCheckItem* pagefile = find(items, "pagefile");
+    NIBBLER_VERIFY(pagefile != nullptr);
+    std::cout << "   60.7 GB: " << pagefile->value << " -- " << pagefile->fix << '\n';
+    NIBBLER_COMPARE(pagefile->name, std::string("Pagefile"));
+    NIBBLER_COMPARE(static_cast<int>(pagefile->status), static_cast<int>(Status::Warning));
+    NIBBLER_COMPARE(pagefile->value,
+                    std::string("Windows can commit 60.7 GB (its memory and the pagefile; 72 GB advised)"));
+    NIBBLER_VERIFY(pagefile->fix.find("large pagefile") != std::string::npos);
+    NIBBLER_VERIFY(pagefile->fix.find("65536 MB initial and 98304 MB maximum") != std::string::npos);
+    NIBBLER_VERIFY(pagefile->fix.find("Virtual memory") != std::string::npos);
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+
+    // At the line and above: Ok, nothing to do.
+    for (const double gbLimit : { 72.0, 78.7, 110.0 }) {
+        NIBBLER_DATA_ROW(std::to_string(gbLimit));
+        facts.commitLimitBytes = gbLimit * kGiB;
+        items = PcCheck::evaluate(facts);
+        pagefile = find(items, "pagefile");
+        NIBBLER_VERIFY(pagefile != nullptr);
+        NIBBLER_COMPARE(static_cast<int>(pagefile->status), static_cast<int>(Status::Ok));
+        NIBBLER_COMPARE(pagefile->fix, std::string());
+    }
+    facts.commitLimitBytes = 71.9 * kGiB;
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts), "pagefile")->status),
+                    static_cast<int>(Status::Warning));
+
+    // Not read: unknown, still with the advice in words.
+    facts.commitLimitBytes = 0;
+    items = PcCheck::evaluate(facts);
+    pagefile = find(items, "pagefile");
+    NIBBLER_VERIFY(pagefile != nullptr);
+    NIBBLER_COMPARE(static_cast<int>(pagefile->status), static_cast<int>(Status::Unknown));
+    NIBBLER_VERIFY(pagefile->value.find("a large pagefile is advised") != std::string::npos);
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+
+    // A PC with 128 GB: no such row, whatever the limit.
+    PcFacts large = passingFacts();
+    large.commitLimitBytes = 40 * kGiB;
+    NIBBLER_VERIFY(find(PcCheck::evaluate(large), "pagefile") == nullptr);
+    large.commitLimitBytes = 0;
+    NIBBLER_VERIFY(find(PcCheck::evaluate(large), "pagefile") == nullptr);
 }
 
 // What could not be read is unknown, and does not block.
@@ -783,7 +848,9 @@ NIBBLER_TEST_CASE(sixtyFourGbIsAnExperiment)
     NIBBLER_VERIFY(memory->value.find("60.0 GB (needs 100 GB; 64 GB is experimental)") != std::string::npos);
     NIBBLER_VERIFY(memory->fix.find("the setup uses the server's settings for 64 GB machines") != std::string::npos);
     NIBBLER_VERIFY(memory->fix.find("Memory free now below") != std::string::npos);
-    NIBBLER_VERIFY(memory->fix.find("CUDA graphs (being fixed)") != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("Servers up to 0.4.6 may fail while they build their CUDA graphs")
+                   != std::string::npos);
+    NIBBLER_VERIFY(memory->fix.find("pagefile") == std::string::npos);
     NIBBLER_VERIFY(PcCheck::sixtyFourGb(items));
     NIBBLER_VERIFY(!PcCheck::sixtyFourGb(PcCheck::evaluate(passingFacts())));
     // What is free now, judged with the settings for 64 GB: the model and
@@ -792,7 +859,7 @@ NIBBLER_TEST_CASE(sixtyFourGbIsAnExperiment)
     NIBBLER_VERIFY(free != nullptr);
     std::cout << "   64 GB: " << free->value << '\n';
     NIBBLER_COMPARE(static_cast<int>(free->status), static_cast<int>(Status::Ok));
-    NIBBLER_VERIFY(free->value.find("a start takes about 45.6 GB") != std::string::npos);
+    NIBBLER_VERIFY(free->value.find("a start takes about 46.7 GB") != std::string::npos);
     facts.windowsFreeBytes = 40 * kGiB;
     const std::vector<PcCheckItem> busy = PcCheck::evaluate(facts);
     NIBBLER_COMPARE(static_cast<int>(find(busy, "memoryFree")->status), static_cast<int>(Status::Warning));

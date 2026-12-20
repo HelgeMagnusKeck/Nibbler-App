@@ -404,6 +404,7 @@ NIBBLER_TEST_CASE(anOldServersMissingSettingsAreOff)
                                        SettingsField::PromptA16, SettingsField::PromptK8Min,
                                        SettingsField::CopyWide, SettingsField::SnapStride,
                                        SettingsField::HostCacheGib, SettingsField::QsaKey16,
+                                       SettingsField::PromptSliceMs,
                                        SettingsField::Snapshots, SettingsField::TablesGpu }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.row(field)->isEnabled());
@@ -525,7 +526,7 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
         SettingsField::PromptR16,   SettingsField::PromptHc2,   SettingsField::PromptGdnc,
         SettingsField::PromptK4x2,  SettingsField::PromptA16,   SettingsField::PromptK8Min,
         SettingsField::CopyWide,    SettingsField::SnapStride,  SettingsField::HostCacheGib,
-        SettingsField::QsaKey16,
+        SettingsField::QsaKey16, SettingsField::PromptSliceMs,
     };
     // Configuration: its rows, then the settings for 64 GB machines, a
     // part with a button rather than a setting of its own, last.
@@ -605,7 +606,7 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
                                        SettingsField::PromptK4x2, SettingsField::PromptA16,
                                        SettingsField::PromptK8Min, SettingsField::CopyWide,
                                        SettingsField::SnapStride, SettingsField::HostCacheGib,
-                                       SettingsField::QsaKey16 }) {
+                                       SettingsField::QsaKey16, SettingsField::PromptSliceMs }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(shown(page.row(field)));
         NIBBLER_VERIFY(page.row(field)->isEnabled());
@@ -1097,6 +1098,83 @@ NIBBLER_TEST_CASE(snapshotsAlongLongReadsAreSaved_andOffTakesTheKeyOut)
     }
 }
 
+// Long prompts in slices: on saves 600 ms, off takes the key out; another
+// number of ms in the file shows on, is said under the row and is kept
+// while the switch stays on.
+NIBBLER_TEST_CASE(thePromptSlicesAreSaved_andAHandSetNumberIsKept)
+{
+    {
+        Fixture f;
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        MainThread::drain();
+        ToggleSwitch* toggle = page.toggleSwitch(SettingsField::PromptSliceMs);
+        NIBBLER_VERIFY(toggle != nullptr);
+        NIBBLER_VERIFY(!toggle->isOn());
+        NIBBLER_VERIFY(page.row(SettingsField::PromptSliceMs)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptSliceMs), std::string());
+        NIBBLER_VERIFY(page.form().isDefault(SettingsField::PromptSliceMs));
+
+        toggle->setOn(true);
+        NIBBLER_VERIFY(page.form().promptSlices);
+        NIBBLER_VERIFY(!page.form().isDefault(SettingsField::PromptSliceMs));
+        NIBBLER_VERIFY(page.saveButton()->isEnabled());
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(f.saved().promptSliceMs, 600);
+        NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"promptSliceMs\": 600") != std::string::npos);
+        NIBBLER_VERIFY(toggle->isOn());
+
+        toggle->setOn(false);
+        NIBBLER_VERIFY(page.form().isDefault(SettingsField::PromptSliceMs));
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(f.saved().promptSliceMs, 0);
+        NIBBLER_VERIFY(readFile(f.settingsFile()).find("promptSliceMs") == std::string::npos);
+    }
+    {
+        Fixture f(R"({"promptSliceMs": 300, "mine": "kept"})");
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        MainThread::drain();
+        NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptSliceMs)->isOn());
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptSliceMs),
+                        std::string("settings.json sets 300 ms rather than 600; kept while this is on."));
+        // Saved with something else changed: the 300 stays.
+        page.toggleSwitch(SettingsField::SnapStride)->setOn(true);
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(f.saved().promptSliceMs, 300);
+        NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"mine\": \"kept\"") != std::string::npos);
+        // Off and on again before Save: the number back.
+        page.toggleSwitch(SettingsField::PromptSliceMs)->setOn(false);
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptSliceMs), std::string());
+        page.toggleSwitch(SettingsField::PromptSliceMs)->setOn(true);
+        NIBBLER_VERIFY(!page.saveButton()->isEnabled());
+        // Off saved, the key out; on again after that: the App's 600.
+        page.toggleSwitch(SettingsField::PromptSliceMs)->setOn(false);
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(f.saved().promptSliceMs, 0);
+        NIBBLER_VERIFY(readFile(f.settingsFile()).find("promptSliceMs") == std::string::npos);
+        page.toggleSwitch(SettingsField::PromptSliceMs)->setOn(true);
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(f.saved().promptSliceMs, 600);
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptSliceMs), std::string());
+    }
+    {
+        // A server before the slices: the row off and saying why, the
+        // file's choice shown as it is.
+        Fixture f(R"({"promptSliceMs": 600})", "0.4.6");
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        MainThread::drain();
+        NIBBLER_VERIFY(!f.controller->serverOptions().supports("--prompt-slice-ms"));
+        NIBBLER_VERIFY(f.controller->serverOptions().supports("--snap-stride"));
+        NIBBLER_VERIFY(!page.row(SettingsField::PromptSliceMs)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptSliceMs),
+                        std::string("The server installed does not take this setting; a newer one does."));
+        NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptSliceMs)->isOn());
+        NIBBLER_VERIFY(page.row(SettingsField::SnapStride)->isEnabled());
+    }
+}
+
 // The RAM cache: an amount typed, as the conversation cache's; empty or 0
 // takes the key out, more than 32 is refused before it is saved.
 NIBBLER_TEST_CASE(theRamCacheIsTyped_andEmptyOrNoughtTakesTheKeyOut)
@@ -1241,13 +1319,17 @@ NIBBLER_TEST_CASE(the64GbSettingsAreFilledInAtAClick)
 
     apply->clicked.emit();
     NIBBLER_VERIFY(page.form().has64GbSettings());
-    NIBBLER_COMPARE(page.sliderReadout(SettingsField::Ctx), std::string("64K"));
+    // 81,920 tokens: off the steps, the number itself.
+    NIBBLER_COMPARE(page.sliderReadout(SettingsField::Ctx), std::string("81,920"));
     NIBBLER_COMPARE(page.sliderReadout(SettingsField::Slots), std::string("1"));
     NIBBLER_COMPARE(page.textField(SettingsField::KvGib)->text(), std::string("1"));
     NIBBLER_COMPARE(page.textField(SettingsField::Snapshots)->text(), std::string("8"));
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::TablesGpu)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Kv8)->isOn());
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Images)->isOn());
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Images)->isOn());
+    NIBBLER_COMPARE(page.textField(SettingsField::ImageCacheMib)->text(), std::string("32"));
+    // Prompt chunks of 4,096 tokens: the larger chunks' switch off.
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::PromptChunk)->isOn());
     NIBBLER_VERIFY(!apply->isEnabled());
     NIBBLER_COMPARE(page.apply64GbMessage(), std::string("Filled in: Save keeps them."));
     // Not saved until Save.
@@ -1257,13 +1339,23 @@ NIBBLER_TEST_CASE(the64GbSettingsAreFilledInAtAClick)
     NIBBLER_VERIFY(page.save());
     const ServerSettings saved = f.saved();
     NIBBLER_VERIFY(saved.tablesGpu);
-    NIBBLER_COMPARE(saved.ctx, 65536);
+    NIBBLER_COMPARE(saved.ctx, 81920);
     NIBBLER_COMPARE(saved.slots, 1);
     NIBBLER_VERIFY(saved.kv8);
     NIBBLER_COMPARE(saved.kvGib, 1.0);
-    NIBBLER_VERIFY(!saved.images);
+    NIBBLER_VERIFY(saved.images);
+    NIBBLER_VERIFY(saved.imageCacheMib == std::optional<int>(32));
+    NIBBLER_COMPARE(saved.promptChunk, 4096);
     NIBBLER_VERIFY(saved.snapshots == std::optional<int>(8));
+    NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"promptChunk\": 4096") != std::string::npos);
     NIBBLER_COMPARE(page.apply64GbMessage(), std::string("These settings are in use."));
+    // The chunk kept is said under its row.
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptChunk),
+                    std::string("settings.json sets chunks of 4096 tokens rather than 8192; kept while this is off."));
+    // Pictures off, the leaner choice: still in use.
+    page.toggleSwitch(SettingsField::Images)->setOn(false);
+    NIBBLER_VERIFY(!apply->isEnabled());
+    page.toggleSwitch(SettingsField::Images)->setOn(true);
 
     // One of them changed: the button is on again.
     setSlots(page, 2);
