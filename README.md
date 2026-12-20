@@ -11,9 +11,9 @@ that runs entirely on your own computer: an RTX Spark laptop under Windows or a 
 model with one click, shows how fast it runs, and lets you change every setting without ever
 opening a config file.
 
-<!-- The two images come from the Nibbler server repo's docs/readme (stats.py, nvidia.svg): copy them again when they change. -->
+<!-- The image comes from the Nibbler server repo's docs/readme (stats.py writes stats.svg): copy it again when it changes. -->
 <p align="center">
-  <img src="docs/readme/stats.svg" alt="1,249 tok/s rewriting a C++ file, 575 tok/s editing a file, 264 tok/s writing new code, 572 tok/s with 8 requests at once, 8,382 tok/s prefill at its fastest, 411 tok/s mean speed of 15 writing tests" width="100%">
+  <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,249 tok/s rewriting a C++ file, 575 tok/s editing a file, 264 tok/s writing new code, 572 tok/s with 8 requests at once, 8,382 tok/s prefill at its fastest, 411 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, now Nibbler&#39;s default: GPQA Diamond 86.7 (BF16 86.5), mean NLL 3.7262 (RadixArk 3.7257)" width="100%">
 </p>
 
 - **One setup, then one click.** The setup checks your PC, installs the server and downloads the
@@ -38,10 +38,6 @@ opening a config file.
   (videos with FFmpeg installed).
 - **Your code stays on your computer.** No cloud and no account. The server answers only this
   computer unless you turn on local network access.
-
-<p align="center">
-  <a href="https://huggingface.co/nvidia/Qwen4-35B-A3B-NVFP4"><img src="docs/readme/nvidia.svg" alt="nvidia/Qwen4-35B-A3B-NVFP4: NVIDIA's NVFP4 checkpoint, now Nibbler's default; GPQA Diamond 86.7 (BF16 86.5), mean NLL 3.7262 (RadixArk 3.7257)" width="100%"></a>
-</p>
 
 > **New: NVIDIA's own model files.** New installations now download
 > **[nvidia/Qwen4-35B-A3B-NVFP4](https://huggingface.co/nvidia/Qwen4-35B-A3B-NVFP4)**, the 4-bit version NVIDIA made
