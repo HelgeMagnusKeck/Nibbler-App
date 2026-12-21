@@ -205,6 +205,13 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         flag("--tables-gpu");
     if (s.promptSliceMs > 0)
         add("--prompt-slice-ms", std::to_string(s.promptSliceMs));
+    // The cache's size means nothing without the table on the SSD; at the
+    // server's own size it is not said.
+    if (s.ngramSsd) {
+        flag("--ngram-ssd");
+        if (s.ngramCacheMib && *s.ngramCacheMib != ServerLimits::kNgramCacheMibDefault)
+            add("--ngram-cache-mib", std::to_string(*s.ngramCacheMib));
+    }
     return out;
 }
 
@@ -347,7 +354,8 @@ std::vector<std::string> leftOut(const ServerSettings& settings, const ServerOpt
     for (const char* flag :
          { "--alias", "--allowed-host", "--answer-room", "--api-key", "--build-info", "--copy-wide",
            "--ctx", "--host", "--host-cache-gib", "--image-cache-mib", "--image-max-pixels",
-           "--kv-gib", "--kv8", "--late-system-as-user", "--model-dir", "--models", "--no-image-fetch",
+           "--kv-gib", "--kv8", "--late-system-as-user", "--model-dir", "--models", "--ngram-cache-mib",
+           "--ngram-ssd", "--no-image-fetch",
            "--no-prompt-k4x2", "--no-vision", "--no-w4", "--port", "--prompt-a16", "--prompt-chunk",
            "--prompt-gdnc", "--prompt-hc2", "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16",
            "--prompt-slice-ms", "--qsa-key16", "--slots", "--snap-stride", "--snapshots", "--tables-gpu", "--thinking-loop",

@@ -440,6 +440,57 @@ NIBBLER_TEST_CASE(theDifferenceIsSaidInGb)
     NIBBLER_COMPARE(MemoryView::gb(1717986918.4), std::string("1.6 GB"));
 }
 
+// The n-gram table on the SSD (--ngram-ssd): its 19.07 GiB leave the
+// pinned tables, and its page cache (hostNgramCache) is plain RAM -- no
+// part of the pinned bar, which is what the GPU can map, but said beside
+// it, and counted in the RAM a change makes; on unified memory a part of
+// the one bar.
+NIBBLER_TEST_CASE(theNgramPageCacheIsPlainRam)
+{
+    const double ngramTable = 19.07 * kGiB;
+    const auto onSsd = [&](const char* source) {
+        std::string json = source;
+        const std::string tables = "\"pinnedTables\":21751857152.0,";
+        json.replace(json.find(tables), tables.size(),
+                     "\"pinnedTables\":" + std::to_string(21751857152.0 - ngramTable) + ",");
+        const std::string pinned = "\"pinned\":26930774016.0,";
+        json.replace(json.find(pinned), pinned.size(),
+                     "\"pinned\":" + std::to_string(26930774016.0 - ngramTable) + ",");
+        const std::string buffers = "\"pinnedBuffers\":184549376.0";
+        json.replace(json.find(buffers), buffers.size(), buffers + ",\"hostNgramCache\":1073741824");
+        return parsed(json.c_str());
+    };
+
+    const MemoryPlan plan = onSsd(kPlanOk);
+    NIBBLER_COMPARE(plan.hostNgramCacheBytes, kGiB);
+    const MemoryPicture picture = MemoryView::picture(plan);
+    NIBBLER_VERIFY(picture.fits);
+    NIBBLER_COMPARE(picture.plainBytes, kGiB);
+    const MemoryBarModel& ram = picture.bars[1];
+    NIBBLER_VERIFY(part(ram, "N-gram page cache") == nullptr);
+    NIBBLER_VERIFY(near(part(ram, "Model tables")->bytes, 21751857152.0 - ngramTable, 1.0));
+    NIBBLER_VERIFY(near(ram.needBytes(), 26930774016.0 - ngramTable, 1.0));
+    NIBBLER_VERIFY(contains(picture.detail, "Left free after loading"));
+    NIBBLER_VERIFY(contains(picture.detail, "The n-gram table's page cache takes 1.0 GB of "));
+    NIBBLER_VERIFY(contains(picture.detail, " besides, not pinned."));
+
+    // The table in memory: no page cache, nothing said of it.
+    const MemoryPicture before = MemoryView::picture(parsed(kPlanOk));
+    NIBBLER_COMPARE(before.plainBytes, 0.0);
+    NIBBLER_VERIFY(!contains(before.detail, "page cache"));
+    // The change: about 18 GB less RAM, the GPU's memory as it was.
+    const MemoryView::Delta delta = MemoryView::difference(before, picture);
+    NIBBLER_VERIFY(near(delta.pinnedBytes, -ngramTable + kGiB, 1.0));
+    NIBBLER_COMPARE(MemoryView::deltaText(delta), std::string("\xe2\x88\x92" "18.1 GB RAM"));
+
+    // Unified memory: the cache is a part of the one bar.
+    const MemoryPicture unified = MemoryView::picture(onSsd(kPlanUnified));
+    NIBBLER_COMPARE(unified.bars.size(), size_t(1));
+    NIBBLER_COMPARE(part(unified.bars[0], "N-gram page cache")->bytes, kGiB);
+    NIBBLER_VERIFY(near(unified.bars[0].needBytes(), 45043726950.4 + 26930774016.0 - ngramTable + kGiB, 1.0));
+    NIBBLER_VERIFY(!contains(unified.detail, "page cache"));
+}
+
 // Changes within the wait are taken together: three requests in a row
 // are one round of plans, of the last.
 NIBBLER_TEST_CASE(requestsAreTakenTogether)
@@ -466,6 +517,36 @@ NIBBLER_TEST_CASE(requestsAreTakenTogether)
     NIBBLER_VERIFY(preview.savedPlan() && preview.savedPlan()->contextTokens == 196608);
     NIBBLER_VERIFY(preview.formCurrent());
     NIBBLER_COMPARE(preview.runs(), 2);
+}
+
+// The n-gram table on the SSD and its page cache's size are part of what
+// a plan is had for: a form that differs from the saved settings in them
+// alone is a plan of its own.
+NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsAPlanOfItsOwn)
+{
+    FakeRunner fake;
+    fake.answer = [](const ServerSettings& settings) {
+        MemoryPlan plan = parsed(kPlanOk);
+        plan.hostNgramCacheBytes = settings.ngramSsd ? settings.ngramCacheMib.value_or(1024) * 1048576.0 : 0.0;
+        return plan;
+    };
+    for (const std::optional<int> mib : { std::optional<int>(), std::optional<int>(2048) }) {
+        NIBBLER_DATA_ROW(mib ? std::to_string(*mib) : std::string("default"));
+        fake.calls->store(0);
+        MemoryPreview preview;
+        preview.setDelayMs(10);
+        MemoryPreview::Request request;
+        request.options = ServerOptions::parseHelp("  --plan\n  --ngram-ssd\n  --ngram-cache-mib N\n");
+        request.form.ngramSsd = true;
+        request.form.ngramCacheMib = mib;
+        request.run = fake.runner();
+        preview.request(request);
+        NIBBLER_VERIFY(waitFor([&] { return !preview.busy(); }));
+        NIBBLER_COMPARE(fake.calls->load(), 2);
+        NIBBLER_VERIFY(preview.formPlan() && preview.savedPlan());
+        NIBBLER_COMPARE(preview.formPlan()->hostNgramCacheBytes, mib.value_or(1024) * 1048576.0);
+        NIBBLER_COMPARE(preview.savedPlan()->hostNgramCacheBytes, 0.0);
+    }
 }
 
 // A newer request waits for the plan that runs (one at a time) and

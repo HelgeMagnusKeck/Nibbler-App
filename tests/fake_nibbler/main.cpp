@@ -55,7 +55,8 @@
 //                                   but --prompt-slice-ms and --no-w4,
 //                                   and no engine.cache in /metrics
 //   FAKE_NIBBLER_HELP=0.4.8         is a server 0.4.7 or 0.4.8: all but
-//                                   --no-w4
+//                                   --no-w4, --ngram-ssd and
+//                                   --ngram-cache-mib
 //   FAKE_NIBBLER_HELP=newdefaults   is a server with the newer defaults
 //                                   (the server's master of 2026-12-20):
 //                                   all of them, and --no-kv8,
@@ -78,10 +79,15 @@
 // --plan, as the real one's, prints its answer on one line and ends
 // before it reads or listens: a plan of 1.0 GiB of cache per slot, in the
 // real one's parts, which follow the memory options (see the plan below).
-// Unset, it is the newest server, with --prompt-slice-ms and --no-w4
-// (not yet released) as well, and the conversation cache's counters in
-// /metrics (engine.cache) -- but the older defaults, which the tests take
-// for granted; FAKE_NIBBLER_HELP=newdefaults is the server's master.
+// With --ngram-ssd the n-gram table's 19.07 GiB leave the tables (pinned,
+// or on the GPU with --tables-gpu) and its page cache is named as
+// hostNgramCache (--ngram-cache-mib, 1024 MiB unless said; outside 64 to
+// 65536 it ends with 2, as the real one does).
+// Unset, it is the newest server, with --prompt-slice-ms, --no-w4 and
+// --ngram-ssd (not yet released) as well, and the conversation cache's
+// counters in /metrics (engine.cache) -- but the older defaults, which the
+// tests take for granted; FAKE_NIBBLER_HELP=newdefaults is the server's
+// master with them all.
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -250,6 +256,7 @@ constexpr Known kKnown[] = {
     { L"--prompt-hc2", false, kAfter042 },   { L"--plan", false, kAfter042 },
     { L"--snapshots", true, kAfter042 },     { L"--tables-gpu", false, kAfter042 },
     { L"--prompt-slice-ms", true, kAfter046 }, { L"--no-w4", false, kAfter048 },
+    { L"--ngram-ssd", false, kAfter048 },   { L"--ngram-cache-mib", true, kAfter048 },
     { L"--no-kv8", false, kNewDefaults },   { L"--no-prompt-r16", false, kNewDefaults },
     { L"--no-prompt-hc2", false, kNewDefaults }, { L"--no-prompt-gdnc", false, kNewDefaults },
     { L"--no-prompt-a16", false, kNewDefaults }, { L"--no-qsa-key16", false, kNewDefaults },
@@ -341,7 +348,11 @@ void usage()
         std::printf("  --prompt-slice-ms N    while other requests write, a prompt read goes on for up to N ms between two of\n"
                     "                         their rounds (0..60000; default 0: one chunk part per round)\n");
     if (newest() >= kAfter048)
-        std::printf("  --no-w4                dense_w4 off: the side file is not loaded, even where it is there\n");
+        std::printf("  --no-w4                dense_w4 off: the side file is not loaded, even where it is there\n"
+                    "  --ngram-ssd            keep the 19 GiB n-gram table on the SSD instead of pinned Windows RAM or, with\n"
+                    "                         --tables-gpu, the GPU share: a page cache holds the rows in use (the same tokens;\n"
+                    "                         default off)\n"
+                    "  --ngram-cache-mib N    with --ngram-ssd: the page cache in MiB (default 1024)\n");
     // The real one names its off switches in the lines of the options they
     // turn off, never at a line's start.
     if (newest() >= kNewDefaults)
@@ -662,6 +673,8 @@ int run(int argc, wchar_t** argv)
         bool copyWide = false;
         bool largeChunks = false;
         bool tablesGpu = false;
+        bool ngramSsd = false;
+        double ngramCacheMib = 1024;
         int snapshots = -1;
         double kvGib = 0;
         double hostCacheGib = 0;
@@ -687,6 +700,8 @@ int run(int argc, wchar_t** argv)
             memory.qsaKey16 = true;
         else if (name == L"--tables-gpu")
             memory.tablesGpu = true;
+        else if (name == L"--ngram-ssd")
+            memory.ngramSsd = true;
         if (!option->takesValue)
             continue;
         const std::wstring value = argv[++i];
@@ -713,6 +728,14 @@ int run(int argc, wchar_t** argv)
             memory.imageCacheMib = std::wcstod(value.c_str(), nullptr);
         else if (name == L"--copy-wide")
             memory.copyWide = true;
+        else if (name == L"--ngram-cache-mib") {
+            memory.ngramCacheMib = std::wcstod(value.c_str(), nullptr);
+            // As the real one: checked with the other arguments.
+            if (memory.ngramCacheMib < 64 || memory.ngramCacheMib > 65536) {
+                std::fprintf(stderr, "nibbler: --ngram-cache-mib must be 64..65536\n");
+                return 2;
+            }
+        }
         else if (name == L"--snapshots") {
             const long count = std::wcstol(value.c_str(), nullptr, 10);
             memory.snapshots = value == L"auto" ? -1 : count < 0 ? 0 : static_cast<int>(count);
@@ -750,15 +773,17 @@ int run(int argc, wchar_t** argv)
         // unless set (49,344 tokens a GiB, twice with --kv8, 3 % fewer with
         // --qsa-key16) and the vision tower's 1.1 GiB with its picture
         // cache; pinned: tables 20 (on the GPU with --tables-gpu, named
-        // there as deviceTables), 32 snapshots of 74.4 MiB (or as many as
-        // --snapshots says), buffers and the host tier.
+        // there as deviceTables; 19.07 of them on the SSD with --ngram-ssd),
+        // 32 snapshots of 74.4 MiB (or as many as --snapshots says), buffers
+        // and the host tier; the n-gram page cache as hostNgramCache, by
+        // servers that have the option.
         const double gib = 1073741824.0;
         const double kv = memory.kvGib > 0 ? memory.kvGib : static_cast<double>(options.slots);
         const double rest = 4.4 + (options.ctx - 196608) / 1048576.0 * 0.4 + (memory.copyWide ? 0.5 : 0.0)
             + (memory.largeChunks ? 1.0 : 0.0);
         const double vision = memory.vision ? 1.1 + memory.imageCacheMib / 1024.0 : 0.0;
         const double weights = 16.0;
-        const double tables = 20.0, buffers = 0.175;
+        const double tables = memory.ngramSsd ? 20.0 - 19.07 : 20.0, buffers = 0.175;
         const int snapshotCount = memory.snapshots >= 0 ? memory.snapshots : 32;
         const double snapshots = snapshotCount * 74.4 / 1024.0;
         const double onDevice = memory.tablesGpu ? tables : 0.0;
@@ -766,6 +791,10 @@ int run(int argc, wchar_t** argv)
         char deviceTables[64] = "";
         if (memory.tablesGpu)
             std::snprintf(deviceTables, sizeof(deviceTables), "\"deviceTables\":%.1f,", tables * gib);
+        char ngramCache[64] = "";
+        if (newest() >= kAfter048)
+            std::snprintf(ngramCache, sizeof(ngramCache), ",\"hostNgramCache\":%.1f",
+                          memory.ngramSsd ? memory.ngramCacheMib * 1048576.0 : 0.0);
         const double tokensPerGib = 49344.0 * (memory.kv8 ? 2.0 : 1.0) * (memory.qsaKey16 ? 0.97 : 1.0);
         // A "running" stand-in on the plan's --port, as servers from 0.4.6
         // name it: counted as stopped, or (":uncounted", as on Linux) found
@@ -787,14 +816,14 @@ int run(int argc, wchar_t** argv)
                     "\"ramTotal\":67085537280,\"ramFree\":53687091200,\"ramInstalled\":137438953472%s},"
                     "\"need\":{\"device\":%.1f,\"deviceWeights\":%.1f,%s\"deviceEngine\":%.1f,\"deviceVision\":%.1f,"
                     "\"pinned\":%.1f,\"pinnedTables\":%.1f,\"pinnedSnapshots\":%.1f,\"pinnedHostTier\":%.1f,"
-                    "\"pinnedBuffers\":%.1f},"
+                    "\"pinnedBuffers\":%.1f%s},"
                     "\"plan\":{\"kvGib\":%.2f,\"kvAuto\":%s,\"kvTokens\":%lld,\"snapshots\":%d,"
                     "\"snapshotsAuto\":%s,\"context\":%d,"
                     "\"slots\":%d},\"advice\":{\"minShareGb\":32,\"maxShareGb\":88,\"text\":\"\"}}\n",
                     running, (weights + onDevice + rest + kv + vision) * gib, (weights + onDevice) * gib,
                     deviceTables,
                     (rest + kv) * gib, vision * gib, (pinnedTables + snapshots + buffers + memory.hostCacheGib) * gib,
-                    pinnedTables * gib, snapshots * gib, memory.hostCacheGib * gib, buffers * gib, kv,
+                    pinnedTables * gib, snapshots * gib, memory.hostCacheGib * gib, buffers * gib, ngramCache, kv,
                     memory.kvGib > 0 ? "false" : "true", static_cast<long long>(kv * tokensPerGib), snapshotCount,
                     memory.snapshots >= 0 ? "false" : "true", options.ctx, options.slots);
         return 0;

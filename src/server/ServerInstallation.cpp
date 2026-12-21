@@ -193,7 +193,7 @@ constexpr const char* kOptionKeys[] = { "alias",           "images",       "imag
                                         "promptA16",       "promptK8Min",  "copyWide",
                                         "snapStride",      "hostCacheGib", "qsaKey16",
                                         "snapshots",       "tablesGpu",    "promptSliceMs",
-                                        "w4" };
+                                        "w4",              "ngramSsd",     "ngramCacheMib" };
 
 bool isOptionKey(const std::string& key)
 {
@@ -275,6 +275,12 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
     // only as false.
     if (key == "w4" && !s.w4)
         return OrderedJson(false);
+    if (key == "ngramSsd" && s.ngramSsd)
+        return OrderedJson(true);
+    // Kept while the table is in memory, as the picture cache is with the
+    // pictures off: the start script passes it only with ngramSsd.
+    if (key == "ngramCacheMib" && s.ngramCacheMib)
+        return OrderedJson(*s.ngramCacheMib);
     return std::nullopt;
 }
 
@@ -500,6 +506,11 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bo
         else
             problems.push_back(format("promptSliceMs is not a number of ms from 0 to %d", L::kPromptSliceMsMax));
     }
+    // The n-gram table on the SSD: true or false, left out or null off;
+    // its page cache a whole number of MiB the server takes.
+    readSwitch("ngramSsd", &settings.ngramSsd);
+    readOption(file, "ngramCacheMib", L::kNgramCacheMibMin, L::kNgramCacheMibMax, &settings.ngramCacheMib,
+               &problems);
 
     if (warning && !problems.empty()) {
         std::string joined;

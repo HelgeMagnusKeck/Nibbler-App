@@ -185,6 +185,8 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.kvGib = form.kvAuto ? std::string() : ServerCommand::numberText(s.kvGib);
     form.snapshots = optionalText(s.snapshots);
     form.tablesGpu = s.tablesGpu;
+    form.ngramSsd = s.ngramSsd;
+    form.ngramCacheMib = optionalText(s.ngramCacheMib);
     form.w4 = s.w4;
     form.w4File = s.w4File;
     form.promptK8 = s.promptK8;
@@ -251,6 +253,8 @@ bool SettingsForm::isDefault(SettingsField field) const
     case SettingsField::KvGib: return kvAuto;
     case SettingsField::Snapshots: return trimmed(snapshots).empty();
     case SettingsField::TablesGpu: return !tablesGpu;
+    case SettingsField::NgramSsd: return ngramSsd == d.ngramSsd;
+    case SettingsField::NgramCacheMib: return trimmed(ngramCacheMib).empty();
     case SettingsField::W4: return w4 == d.w4;
     case SettingsField::W4File: return unquoted(w4File).empty();
     case SettingsField::PromptK8: return promptK8.empty();
@@ -303,6 +307,8 @@ void SettingsForm::resetField(SettingsField field)
         break;
     case SettingsField::Snapshots: snapshots.clear(); break;
     case SettingsField::TablesGpu: setTablesGpu(false); break;
+    case SettingsField::NgramSsd: ngramSsd = d.ngramSsd; break;
+    case SettingsField::NgramCacheMib: ngramCacheMib.clear(); break;
     case SettingsField::W4: w4 = d.w4; break;
     case SettingsField::W4File: w4File.clear(); break;
     case SettingsField::PromptK8: promptK8.clear(); break;
@@ -334,7 +340,7 @@ void SettingsForm::resetField(SettingsField field)
     }
 }
 
-std::string SettingsForm::problem(SettingsField field, const SideFileCheck& w4) const
+std::string SettingsForm::problem(SettingsField field, const SideFileCheck& sideFile) const
 {
     switch (field) {
     case SettingsField::Port:
@@ -399,7 +405,7 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& w4) 
             return kW4PathExample;
         // A checkpoint's shard is a .safetensors too: the size tells it
         // from the side file, and a folder is taken as the file in it.
-        return w4.check(path).problem;
+        return sideFile.check(path).problem;
     }
     case SettingsField::ImageMaxPixels:
         if (!trimmed(imageMaxPixels).empty()
@@ -410,6 +416,13 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& w4) 
         if (!trimmed(imageCacheMib).empty()
             && !inRange(imageCacheMib, L::kImageCacheMibMin, L::kImageCacheMibMax))
             return "Enter a whole number of MiB from 16 to 65536, or leave it empty.";
+        return {};
+    case SettingsField::NgramCacheMib:
+        // Its row shows only with the table on the SSD: off, what it holds
+        // is not held against Save.
+        if (ngramSsd && !trimmed(ngramCacheMib).empty()
+            && !inRange(ngramCacheMib, L::kNgramCacheMibMin, L::kNgramCacheMibMax))
+            return "Enter a whole number of MiB from 64 to 65536, or leave it empty.";
         return {};
     case SettingsField::ThinkingLoop:
         if (!trimmed(thinkingLoop).empty() && !inRange(thinkingLoop, 0, L::kThinkingLoopMax))
@@ -453,6 +466,7 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& w4) 
     case SettingsField::SnapStride:
     case SettingsField::QsaKey16:
     case SettingsField::TablesGpu:
+    case SettingsField::NgramSsd:
     case SettingsField::W4:
     case SettingsField::PromptSliceMs:
         return {};
@@ -475,10 +489,10 @@ std::string SettingsForm::caution(SettingsField field) const
     return {};
 }
 
-bool SettingsForm::valid(const SideFileCheck& w4) const
+bool SettingsForm::valid(const SideFileCheck& sideFile) const
 {
     for (const SettingsField field : allFields())
-        if (!problem(field, w4).empty())
+        if (!problem(field, sideFile).empty())
             return false;
     return true;
 }
@@ -488,12 +502,12 @@ std::string SettingsForm::w4Path() const
     return unquoted(w4File);
 }
 
-void SettingsForm::resolveW4File(const SideFileCheck& w4)
+void SettingsForm::resolveW4File(const SideFileCheck& sideFile)
 {
     const std::string path = w4Path();
-    if (path.empty() || !problem(SettingsField::W4File, w4).empty())
+    if (path.empty() || !problem(SettingsField::W4File, sideFile).empty())
         return;
-    const SideFileCheck::Result found = w4.check(path);
+    const SideFileCheck::Result found = sideFile.check(path);
     if (found.ok() && found.file != path)
         w4File = found.file;
 }
@@ -558,6 +572,13 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     s.qsaKey16 = qsaKey16;
     optional(SettingsField::Snapshots, snapshots, s.snapshots);
     s.tablesGpu = tablesGpu;
+    s.ngramSsd = ngramSsd;
+    // A size the server takes, or none; anything else (typed, then the
+    // switch turned off) keeps what `base` has.
+    if (trimmed(ngramCacheMib).empty())
+        s.ngramCacheMib.reset();
+    else if (inRange(ngramCacheMib, L::kNgramCacheMibMin, L::kNgramCacheMibMax))
+        s.ngramCacheMib = static_cast<int>(*wholeNumber(ngramCacheMib));
     s.newDefaults = newDefaults;
     // The number settings.json had while the switch says the same of it;
     // the switch's own once it is turned on from off.
@@ -593,6 +614,8 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::QsaKey16: return "--qsa-key16";
     case SettingsField::Snapshots: return "--snapshots";
     case SettingsField::TablesGpu: return "--tables-gpu";
+    case SettingsField::NgramSsd: return "--ngram-ssd";
+    case SettingsField::NgramCacheMib: return "--ngram-cache-mib";
     case SettingsField::W4: return "--no-w4";
     case SettingsField::PromptSliceMs: return "--prompt-slice-ms";
     default: return "";
@@ -605,7 +628,8 @@ const std::vector<SettingsField>& SettingsForm::allFields()
         SettingsField::Port,           SettingsField::Lan,          SettingsField::ApiKey,
         SettingsField::AllowedHosts,   SettingsField::TrustedOrigins, SettingsField::Ctx,
         SettingsField::Slots,          SettingsField::KvGib,        SettingsField::Snapshots,
-        SettingsField::TablesGpu,      SettingsField::W4,           SettingsField::W4File,
+        SettingsField::TablesGpu,      SettingsField::NgramSsd,     SettingsField::NgramCacheMib,
+        SettingsField::W4,             SettingsField::W4File,
         SettingsField::PromptK8,       SettingsField::PromptChunk,  SettingsField::Kv8,
         SettingsField::PromptR16,      SettingsField::PromptHc2,    SettingsField::PromptGdnc,
         SettingsField::PromptK4x2,     SettingsField::PromptA16,    SettingsField::PromptK8Min,

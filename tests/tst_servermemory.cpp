@@ -168,6 +168,21 @@ NIBBLER_TEST_CASE(theServersNeeds)
     ServerSettings fixed;
     fixed.kvGib = 8;
     NIBBLER_VERIFY(ServerMemory::need(fixed).deviceBytes > defaults.deviceBytes + 6.9 * kGiB);
+    // The n-gram table on the SSD: 19.07 GiB less of the tables, pinned or
+    // in the share.
+    ServerSettings ssd;
+    ssd.ngramSsd = true;
+    const ServerNeed onSsd = ServerMemory::need(ssd);
+    NIBBLER_VERIFY(std::fabs(defaults.pinnedBytes - onSsd.pinnedBytes - 19.07 * kGiB) < 0.01 * kGiB);
+    NIBBLER_COMPARE(onSsd.deviceBytes, defaults.deviceBytes);
+    ServerSettings tables;
+    tables.tablesGpu = true;
+    ServerSettings tablesSsd = tables;
+    tablesSsd.ngramSsd = true;
+    NIBBLER_VERIFY(std::fabs(ServerMemory::need(tables).deviceBytes - ServerMemory::need(tablesSsd).deviceBytes
+                             - 19.07 * kGiB)
+                   < 0.01 * kGiB);
+    NIBBLER_COMPARE(ServerMemory::need(tablesSsd).pinnedBytes, ServerMemory::need(tables).pinnedBytes);
 }
 
 // The share range: 32 GB the least; the most where Windows keeps what its
@@ -732,6 +747,18 @@ NIBBLER_TEST_CASE(thePlanIsRead)
     NIBBLER_COMPARE(plan->deviceGraphsBytes, 150323855.36);
     NIBBLER_COMPARE(plan->deviceHeadroomBytes, 1073741824.0);
     NIBBLER_COMPARE(plan->deviceBytes, 45043726950.4);
+    // No n-gram page cache named, none taken.
+    NIBBLER_COMPARE(plan->hostNgramCacheBytes, 0.0);
+
+    // With --ngram-ssd the server names its page cache: plain RAM, not in
+    // the pinned sum.
+    std::string ssd = kPlanOk;
+    const std::string pinnedAt = "\"pinned\":";
+    ssd.replace(ssd.find(pinnedAt), pinnedAt.size(), "\"hostNgramCache\":1073741824," + pinnedAt);
+    plan = ServerMemory::parsePlan(ssd, &error);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_COMPARE(plan->hostNgramCacheBytes, 1073741824.0);
+    NIBBLER_COMPARE(plan->pinnedBytes, ServerMemory::parsePlan(kPlanOk)->pinnedBytes);
 
     plan = ServerMemory::parsePlan(kPlanNo, &error);
     NIBBLER_VERIFY(plan.has_value());
@@ -789,6 +816,30 @@ NIBBLER_TEST_CASE(thePlanIsAskedOfTheServer)
     setVariable("FAKE_NIBBLER_PLAN", nullptr);
     NIBBLER_VERIFY(!plan.has_value());
     NIBBLER_VERIFY(contains(error, "exit code 1"));
+
+    // The n-gram table on the SSD: passed, the stand-in's tables 19.07 GiB
+    // smaller and its page cache named, 1 GiB unless set.
+    const MemoryPlan inMemory = *ServerMemory::runPlan(layout, settings, options, &error);
+    NIBBLER_COMPARE(inMemory.hostNgramCacheBytes, 0.0);
+    ServerSettings ssd = settings;
+    ssd.ngramSsd = true;
+    plan = ServerMemory::runPlan(layout, ssd, options, &error);
+    NIBBLER_VERIFY(plan.has_value() && plan->ok);
+    NIBBLER_COMPARE(plan->hostNgramCacheBytes, 1024.0 * 1048576.0);
+    NIBBLER_VERIFY(std::fabs(inMemory.pinnedTablesBytes - plan->pinnedTablesBytes - 19.07 * kGiB) < 0.01 * kGiB);
+    ssd.ngramCacheMib = 512;
+    plan = ServerMemory::runPlan(layout, ssd, options, &error);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_COMPARE(plan->hostNgramCacheBytes, 512.0 * 1048576.0);
+    // A server 0.4.8 does not take it: not passed, the tables in memory.
+    setVariable("FAKE_NIBBLER_HELP", "0.4.8");
+    const ServerOptions v048 = ServerOptions::probe(layout.exe(), &why);
+    plan = ServerMemory::runPlan(layout, ssd, v048, &error);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(v048.known && !v048.supports("--ngram-ssd"));
+    NIBBLER_VERIFY(plan.has_value() && plan->ok);
+    NIBBLER_COMPARE(plan->hostNgramCacheBytes, 0.0);
+    NIBBLER_COMPARE(plan->pinnedTablesBytes, inMemory.pinnedTablesBytes);
 
     // 0.4.2 has no dry run: not asked.
     setVariable("FAKE_NIBBLER_HELP", "0.4.2");

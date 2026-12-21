@@ -103,6 +103,11 @@ struct MemoryPlan {
     double pinnedSnapshotsBytes = 0;
     double pinnedHostTierBytes = 0;
     double pinnedBuffersBytes = 0;
+    // Plain RAM, not pinned, the start takes besides the two sums: the
+    // n-gram table's page cache with --ngram-ssd (hostNgramCache, servers
+    // after 0.4.8). 0 without the option or where the server does not
+    // name it. Bytes.
+    double hostNgramCacheBytes = 0;
     // Finer parts newer servers name (all of the old ones unchanged): the
     // lookup tables where they are kept on the GPU (--tables-gpu), and
     // the engine's block by what it is for -- the requests at once, the
@@ -166,7 +171,8 @@ namespace ServerMemory {
 // request's context); on the GPU its weights 21.69 GiB, its buffers about
 // 2.7 GiB (1.9 GiB for one request at a time, as the server's plan of the
 // settings for 64 GB has it), the smallest cache 1 GiB and the vision
-// tower 1.6 GiB. With tablesGpu the tables are on the GPU.
+// tower 1.6 GiB. With tablesGpu the tables are on the GPU; with ngramSsd
+// their n-gram table (19.07 GiB) stays on the SSD.
 ServerNeed need(const ServerSettings& settings = {}, int snapshots = 32);
 
 // The resume points an automatic snapshot pool takes once the cache is

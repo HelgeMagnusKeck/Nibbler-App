@@ -74,6 +74,11 @@ struct MemoryPicture {
     bool kvAuto = false;
     int snapshots = 0;
     double snapshotsBytes = 0;
+    // Plain RAM the server takes besides, not pinned: the n-gram table's
+    // page cache with --ngram-ssd (MemoryPlan::hostNgramCacheBytes). Not
+    // in the pinned bar, which is the part of the RAM the GPU can map; in
+    // the one bar of unified memory, which it comes out of too.
+    double plainBytes = 0;
     bool unified = false;
 };
 
@@ -110,8 +115,9 @@ MemoryPlan asIfUnloaded(const MemoryPlan& plan, const SnapshotRule& rule = {});
 // loaded, taken as it is, and the picture's `loaded` is false.
 MemoryPicture picture(const MemoryPlan& plan, bool loaded = false, const SnapshotRule& rule = {});
 
-// What a change does to the GPU's memory and the pinned memory, from
-// `from` to `to`.
+// What a change does to the GPU's memory and the RAM, from `from` to
+// `to`: the pinned memory and the plain RAM of the n-gram page cache
+// together, as both come out of the RAM.
 struct Delta {
     double deviceBytes = 0;
     double pinnedBytes = 0;

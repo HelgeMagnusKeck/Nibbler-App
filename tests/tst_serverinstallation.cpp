@@ -498,6 +498,8 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     settings.tablesGpu = true;
     settings.promptSliceMs = 600;
     settings.w4 = false;
+    settings.ngramSsd = true;
+    settings.ngramCacheMib = 2048;
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
 
     const std::string text = fileText(layout.settingsFile());
@@ -554,6 +556,11 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     // On by default: written only when off, as false.
     NIBBLER_VERIFY(json["w4"].is_boolean());
     NIBBLER_COMPARE(json["w4"].get<bool>(), false);
+    NIBBLER_VERIFY(json["ngramSsd"].is_boolean());
+    NIBBLER_COMPARE(json["ngramSsd"].get<bool>(), true);
+    // A number of MiB, as the start scripts' [int] and int() take it.
+    NIBBLER_VERIFY(json["ngramCacheMib"].is_number_integer());
+    NIBBLER_COMPARE(json["ngramCacheMib"].get<int>(), 2048);
 
     std::string warning;
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == settings);
@@ -564,6 +571,64 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == ServerSettings());
+}
+
+// ngramSsd: true or false, left out or null off; ngramCacheMib: a whole
+// number of MiB from 64 to 65536, left out or null the server's own, and
+// anything else the server's own, said. The cache's key is kept while the
+// switch is off; the switch's key goes once it is off.
+NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsASwitchAndAPageCache)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+
+    struct Case {
+        const char* json;
+        bool ngramSsd;
+        std::optional<int> cacheMib;
+        const char* warned;
+    };
+    const Case cases[] = {
+        { "{}", false, std::nullopt, "" },
+        { R"({"ngramSsd": null, "ngramCacheMib": null})", false, std::nullopt, "" },
+        { R"({"ngramSsd": true})", true, std::nullopt, "" },
+        { R"({"ngramSsd": false, "ngramCacheMib": 512})", false, 512, "" },
+        { R"({"ngramSsd": true, "ngramCacheMib": 64})", true, 64, "" },
+        { R"({"ngramSsd": true, "ngramCacheMib": 65536})", true, 65536, "" },
+        { R"({"ngramSsd": true, "ngramCacheMib": "2048"})", true, 2048, "" },
+        { R"({"ngramSsd": "yes"})", false, std::nullopt, "ngramSsd" },
+        { R"({"ngramSsd": true, "ngramCacheMib": 63})", true, std::nullopt, "ngramCacheMib" },
+        { R"({"ngramSsd": true, "ngramCacheMib": 65537})", true, std::nullopt, "ngramCacheMib" },
+        { R"({"ngramSsd": true, "ngramCacheMib": 1.5})", true, std::nullopt, "ngramCacheMib" },
+        { R"({"ngramSsd": true, "ngramCacheMib": "lots"})", true, std::nullopt, "ngramCacheMib" },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), c.json));
+        std::string warning;
+        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_COMPARE(settings.ngramSsd, c.ngramSsd);
+        NIBBLER_VERIFY(settings.ngramCacheMib == c.cacheMib);
+        NIBBLER_COMPARE(warning.empty(), std::string(c.warned).empty());
+        if (*c.warned)
+            NIBBLER_VERIFY(warning.find(c.warned) != std::string::npos);
+        // Nothing else read from them.
+        ServerSettings others = settings;
+        others.ngramSsd = false;
+        others.ngramCacheMib.reset();
+        NIBBLER_VERIFY(others == ServerSettings());
+    }
+
+    // Turned off, the switch's key goes and the cache's stays.
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"ngramSsd": true, "ngramCacheMib": 2048})"));
+    ServerSettings settings = ServerInstallation::readSettings(layout);
+    settings.ngramSsd = false;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
+    const nlohmann::json json = nlohmann::json::parse(fileText(layout.settingsFile()));
+    NIBBLER_VERIFY(!json.contains("ngramSsd"));
+    NIBBLER_COMPARE(json["ngramCacheMib"].get<int>(), 2048);
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == settings);
 }
 
 // snapshots: a whole number from 0 (none) to the settings' most is kept,

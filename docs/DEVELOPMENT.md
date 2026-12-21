@@ -139,7 +139,10 @@ steps, such as 128000, shows as itself with the thumb on the nearest step,
 and stays as it is until the slider is moved), requests at once, the
 conversation cache, automatic or in GiB, the resume points (snapshots;
 empty is the server's own choice), the lookup tables in the GPU share
-(experimental, for 64 GB machines), and *Settings for 64 GB machines*
+(experimental, for 64 GB machines), the n-gram table on the SSD (for
+64 GB machines; off for a server that does not list `--ngram-ssd` in its
+`--help`) with its page cache in MiB, a row shown only while that is on,
+and *Settings for 64 GB machines*
 with an Apply button that fills in the server's docs/memory.md recipe --
 the tables in the GPU share, 81,920 tokens of context, one request at
 once, the 8-bit cache of 1 GiB, prompt chunks of 4,096 tokens, 8 resume
@@ -197,7 +200,13 @@ so are the CUDA graphs and the driver's headroom (`deviceGraphs`,
 `device` but which the share must also have free: parts of the GPU's bar
 and of its sum, and with the model loaded the verdict counts them with
 1 GiB for the display (2.5 GiB for all three where a plan does not name
-them).
+them). With the n-gram table on the SSD (`--ngram-ssd`, servers after
+0.4.8) the tables shrink by its 19.07 GiB as the plan says, and its page
+cache (`hostNgramCache`) is plain RAM, not pinned: no part of the pinned
+bar (the part the GPU can map), but said after the verdict's line ("The
+n-gram table's page cache takes 1.0 GB of Windows memory besides, not
+pinned.") and counted in the RAM of the header's difference; on unified
+memory a part of the one bar.
 Every dry run the application asks is given the port of the server
 (`--port`, the one a running server was started with): servers from
 0.4.6 count a server running on that port as stopped and say so
@@ -693,6 +702,8 @@ the file's order.
 | `hostCacheGib` | `--host-cache-gib` | GiB of Windows RAM, pinned and taken as the server starts, for the conversations the GPU's cache evicts: a later turn copies them back rather than reading its prompt again (47K tokens: 72 ms to the first token rather than 6 s, 120K: 90 ms rather than 18 s), the same tokens; 1 GiB holds about 92K tokens with `kv8`. The settings page takes 0 to 32 (8 is a good start) and leaves the key out at 0 or empty; a larger number in the file is kept and passed, and the page asks for one it takes before it saves. `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers from 2026-12-17 on |
 | `snapshots` | `--snapshots N` | resume points of the conversation cache, 0 to 256: saved conversation states (74.4 MiB of pinned memory each) a later turn goes on from instead of reading the whole conversation again; `0` none. Left out, `null`, empty or `"auto"`: the server's own choice (after 0.4.6: 8 a request at once, 64 at least, half again with `snapStride`, 128 at most, with a cache over 4 GiB, stepping down by 16 to 32 where the pinned room is short, else 32; up to 0.4.6: 32, or 64 where there is room; fewer where short), and the application never writes the key then; anything else reads as that (with a warning). While the model is loaded, the memory card's dry run is given the resume points of a plan made with nothing loaded only where the key is left out. Servers after 0.4.5 |
 | `tablesGpu` | `--tables-gpu` when `true` | experimental, for 64 GB machines: the model's lookup tables (20.3 GiB) in the GPU's share rather than pinned Windows RAM, of which the GPU can map only a part; the share then needs about 20 GiB more (48 GB on a 64 GB PC). The same tokens at the same speed. On the DGX Spark, one memory for both, it changes nothing. `false` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.5 |
+| `ngramSsd` | `--ngram-ssd` when `true` | for 64 GB machines: the model's n-gram table (19.07 GiB of the lookup tables) stays in the checkpoint's files on the SSD rather than pinned Windows RAM, or, with `tablesGpu`, the GPU's share; a page cache of plain RAM (`ngramCacheMib`) holds the rows in use. About 18 GB less Windows RAM (with `tablesGpu` a share 19 GiB smaller: 32 GB rather than 48 on a 64 GB PC) and a start a few seconds shorter, for writing about 9 % slower and long prompts read about 15 % slower (measured 2026-12-21 on the 128 GB laptop with the server's defaults). The same tokens. `false` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.8: an older one is passed nothing, its row is off and says so, and the start log names the option left out |
+| `ngramCacheMib` | `--ngram-cache-mib` with `ngramSsd`, where not 1024 | the n-gram page cache, 64 to 65536 MiB; left out, `null` or empty: the server's 1024, and a number out of range reads as that (with a warning). Kept in the file while `ngramSsd` is off, as the picture cache is with pictures off; the settings page shows its row only while the switch is on and checks it only then |
 | `promptSliceMs` | `--prompt-slice-ms N` when above 0 | 0 to 60000 ms: while other requests write, a long prompt is read in slices of about N ms between their rounds rather than in one go, so many agents at once each get their first token sooner (8 agents: about 4.0 s rather than 18.5 s, the whole run about 10 % faster), while a single answer being written pauses up to about 0.7 s at each slice; no extra memory. The settings page's switch writes `600` or leaves the key out; another number above 0 shows on and is kept while the switch stays on; `0` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.6 |
 | `qsaKey16` | `--qsa-key16` when `true` | writing picks the attended parts of a long conversation from a 16-bit copy of the attention index: about 4 % faster at 128K tokens, 16 % at 512K, 30 % at 1M, the same tokens; the copy takes about 5 % of the conversation cache (660 bytes a token), so slightly fewer tokens fit; `false` or left out: off, and anything else reads as that (with a warning). Servers from 2026-12-17 on |
 

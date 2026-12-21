@@ -140,10 +140,14 @@ const std::string kHelp048 = kHelp046
     + "  --prompt-slice-ms N    while other requests write, a prompt read goes on for up to N ms between two of\n"
       "                         their rounds (0..60000; default 0)\n";
 
-// The newest server, after 0.4.8 (not yet released): the same, and the
-// side file left unused on purpose.
+// The newest server, after 0.4.8 (not yet released): the same, the side
+// file left unused on purpose, and the n-gram table on the SSD.
 const std::string kHelpNewest = kHelp048
-    + "  --no-w4                dense_w4 off: the side file is not loaded, even where it is there\n";
+    + "  --no-w4                dense_w4 off: the side file is not loaded, even where it is there\n"
+      "  --ngram-ssd            keep the 19 GiB n-gram table on the SSD instead of pinned Windows RAM or, with\n"
+      "                         --tables-gpu, the GPU share: a page cache holds the rows in use (the same tokens;\n"
+      "                         default off)\n"
+      "  --ngram-cache-mib N    with --ngram-ssd: the page cache in MiB (default 1024)\n";
 
 // A server with the newer defaults (after 0.4.8, the server's master of
 // 2026-12-20): the same options, the 8-bit cache, the prompt options, the
@@ -343,7 +347,9 @@ NIBBLER_TEST_CASE(theNewestServerTakesThePromptChunkAndKv8)
     NIBBLER_VERIFY(options.supports("--snapshots"));
     NIBBLER_VERIFY(options.supports("--prompt-slice-ms"));
     NIBBLER_VERIFY(options.supports("--no-w4"));
-    NIBBLER_COMPARE(options.flags.size(), size_t(40));
+    NIBBLER_VERIFY(options.supports("--ngram-ssd"));
+    NIBBLER_VERIFY(options.supports("--ngram-cache-mib"));
+    NIBBLER_COMPARE(options.flags.size(), size_t(42));
     // 0.4.2: all of them but the faster hyper-connection kernels; their
     // second line starts with "(the fold": no option.
     NIBBLER_VERIFY(!installed042().supports("--prompt-hc2"));
@@ -934,6 +940,65 @@ NIBBLER_TEST_CASE(thePromptSlicesArePassedOnlyWhenSetAndTaken)
     }
 }
 
+// The n-gram table on the SSD: --ngram-ssd where it is on, its page cache
+// with it where set and not the server's own 1024, never without it; and
+// only to a server that lists them (after 0.4.8). An older one is told
+// nothing, and the start says so.
+NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsPassedOnlyWhenOnAndTaken)
+{
+    const ServerLayout layout("C:/N");
+    const ServerSettings off;
+    NIBBLER_VERIFY(!off.ngramSsd);
+    for (const char* flag : { "--ngram-ssd", "--ngram-cache-mib" }) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, off, everything()), flag));
+        NIBBLER_VERIFY(ServerCommand::commandLine(layout, off, everything()).find(flag) == std::string::npos);
+    }
+
+    ServerSettings on;
+    on.ngramSsd = true;
+    std::vector<std::string> args = ServerCommand::arguments(layout, on, everything());
+    NIBBLER_COMPARE(countOf(args, "--ngram-ssd"), 1);
+    NIBBLER_VERIFY(!has(args, "--ngram-cache-mib"));
+    NIBBLER_COMPARE(args.back(), std::string("--ngram-ssd"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, on, everything()).find(" --ngram-ssd") != std::string::npos);
+    NIBBLER_VERIFY(ServerCommand::leftOut(on, everything()).empty());
+
+    // The server's own size is not said; any other is, after the switch.
+    on.ngramCacheMib = ServerLimits::kNgramCacheMibDefault;
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, on, everything()), "--ngram-cache-mib"));
+    for (const int mib : { 64, 2048, 65536 }) {
+        NIBBLER_DATA_ROW(std::to_string(mib));
+        on.ngramCacheMib = mib;
+        args = ServerCommand::arguments(layout, on, everything());
+        NIBBLER_COMPARE(countOf(args, "--ngram-cache-mib"), 1);
+        NIBBLER_COMPARE(valueOf(args, "--ngram-cache-mib"), std::to_string(mib));
+        NIBBLER_VERIFY(ServerCommand::commandLine(layout, on, everything())
+                           .find(" --ngram-ssd --ngram-cache-mib " + std::to_string(mib))
+                       != std::string::npos);
+        NIBBLER_VERIFY(ServerCommand::leftOut(on, everything()).empty());
+    }
+
+    // A size kept while the switch is off: nothing passed.
+    ServerSettings sizedOff;
+    sizedOff.ngramCacheMib = 2048;
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, sizedOff, everything()), "--ngram-cache-mib"));
+    NIBBLER_VERIFY(ServerCommand::leftOut(sizedOff, installed048()).empty());
+
+    // The released servers do not take them, and would end at them: left
+    // out, and said; the rest is passed.
+    for (const ServerOptions& older : { installed048(), installed046(), installed042(), installed030(), old() }) {
+        const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, on, older);
+        NIBBLER_VERIFY(!has(olderArgs, "--ngram-ssd"));
+        NIBBLER_VERIFY(!has(olderArgs, "--ngram-cache-mib"));
+        NIBBLER_VERIFY(has(olderArgs, "--port"));
+        NIBBLER_COMPARE(ServerCommand::leftOut(on, older),
+                        (std::vector<std::string> { "--ngram-ssd", "--ngram-cache-mib" }));
+    }
+    // Nor before the server has said what it takes.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, on, ServerOptions()), "--ngram-ssd"));
+}
+
 NIBBLER_TEST_CASE(shortPromptsOnTheEightBitPathArePassedOnlyWhenOnAndTaken)
 {
     const ServerLayout layout("C:/N");
@@ -1312,9 +1377,12 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(now.supports("--tables-gpu"));
     NIBBLER_VERIFY(now.supports("--prompt-slice-ms"));
     NIBBLER_VERIFY(now.supports("--no-w4"));
+    NIBBLER_VERIFY(now.supports("--ngram-ssd"));
+    NIBBLER_VERIFY(now.supports("--ngram-cache-mib"));
     NIBBLER_VERIFY(now.supports("--alias"));
 
-    // 0.4.7 and 0.4.8: all but the side file's switch.
+    // 0.4.7 and 0.4.8: all but the side file's switch and the n-gram table
+    // on the SSD.
     setVariable("FAKE_NIBBLER_HELP", "0.4.8");
     const ServerOptions v048 = ServerOptions::probe(exe, &why);
     setVariable("FAKE_NIBBLER_HELP", nullptr);
@@ -1322,7 +1390,9 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(v048.supports("--prompt-slice-ms"));
     NIBBLER_VERIFY(v048.supports("--w4-file"));
     NIBBLER_VERIFY(!v048.supports("--no-w4"));
-    NIBBLER_COMPARE(v048.flags.size() + 1, now.flags.size());
+    NIBBLER_VERIFY(!v048.supports("--ngram-ssd"));
+    NIBBLER_VERIFY(!v048.supports("--ngram-cache-mib"));
+    NIBBLER_COMPARE(v048.flags.size() + 3, now.flags.size());
 
     // 0.4.3 to 0.4.6: all but the prompt slices.
     setVariable("FAKE_NIBBLER_HELP", "0.4.6");
@@ -1334,7 +1404,7 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(v046.supports("--tables-gpu"));
     NIBBLER_VERIFY(!v046.supports("--prompt-slice-ms"));
     NIBBLER_VERIFY(!v046.supports("--no-w4"));
-    NIBBLER_COMPARE(v046.flags.size() + 2, now.flags.size());
+    NIBBLER_COMPARE(v046.flags.size() + 4, now.flags.size());
 
     // 0.4.2: all but the faster hyper-connection kernels, the dry run, the
     // resume points' number and the tables in the GPU share.
@@ -1348,7 +1418,7 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(!v042.supports("--plan"));
     NIBBLER_VERIFY(!v042.supports("--snapshots"));
     NIBBLER_VERIFY(!v042.supports("--tables-gpu"));
-    NIBBLER_COMPARE(v042.flags.size() + 6, now.flags.size());
+    NIBBLER_COMPARE(v042.flags.size() + 8, now.flags.size());
 
     setVariable("FAKE_NIBBLER_HELP", "0.4.1");
     const ServerOptions v041 = ServerOptions::probe(exe, &why);
@@ -1359,7 +1429,7 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(!v041.supports("--no-prompt-k4x2"));
     NIBBLER_VERIFY(!v041.supports("--prompt-hc2"));
     NIBBLER_VERIFY(!v041.supports("--plan"));
-    NIBBLER_COMPARE(v041.flags.size() + 7, now.flags.size());
+    NIBBLER_COMPARE(v041.flags.size() + 9, now.flags.size());
 
     setVariable("FAKE_NIBBLER_HELP", "0.3.0");
     const ServerOptions v030 = ServerOptions::probe(exe, &why);

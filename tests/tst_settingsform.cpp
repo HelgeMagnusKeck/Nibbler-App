@@ -41,6 +41,7 @@ std::string& textOf(SettingsForm& form, SettingsField field)
     case SettingsField::KvGib: return form.kvGib;
     case SettingsField::Snapshots: return form.snapshots;
     case SettingsField::HostCacheGib: return form.hostCacheGib;
+    case SettingsField::NgramCacheMib: return form.ngramCacheMib;
     case SettingsField::W4File: return form.w4File;
     case SettingsField::ImageMaxPixels: return form.imageMaxPixels;
     case SettingsField::ImageCacheMib: return form.imageCacheMib;
@@ -110,6 +111,8 @@ ServerSettings everythingSet()
     s.promptSliceMs = 600;
     // On by default: away from it is off.
     s.w4 = false;
+    s.ngramSsd = true;
+    s.ngramCacheMib = 2048;
     return s;
 }
 
@@ -155,10 +158,12 @@ NIBBLER_TEST_CASE(theDefaultsAreTheServers)
     // No prompt slices: the server's own.
     NIBBLER_VERIFY(!form.promptSlices);
     NIBBLER_COMPARE(form.promptSliceMs, 0);
+    // The n-gram table in memory, its page cache the server's own.
+    NIBBLER_VERIFY(!form.ngramSsd);
     for (const std::string* text :
          { &form.apiKey, &form.allowedHosts, &form.trustedOrigins, &form.w4File, &form.promptK8,
            &form.imageMaxPixels, &form.imageCacheMib, &form.thinkingLoop, &form.answerRoom,
-           &form.alias, &form.buildInfo, &form.hostCacheGib, &form.snapshots })
+           &form.alias, &form.buildInfo, &form.hostCacheGib, &form.snapshots, &form.ngramCacheMib })
         NIBBLER_COMPARE(*text, std::string());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -651,6 +656,8 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_VERIFY(form.tablesGpu);
     NIBBLER_VERIFY(form.promptSlices);
     NIBBLER_VERIFY(!form.w4);
+    NIBBLER_VERIFY(form.ngramSsd);
+    NIBBLER_COMPARE(form.ngramCacheMib, std::string("2048"));
     NIBBLER_VERIFY(form.valid());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -943,6 +950,64 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreSwitches)
     }
 }
 
+// The n-gram table on the SSD: a switch, off by default; its page cache
+// whole MiB from 64 to 65536, empty for the server's 1024 -- checked only
+// with the switch on, since its row shows only then.
+NIBBLER_TEST_CASE(theNgramTableOnTheSsdHasAPageCacheInMib)
+{
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.isDefault(SettingsField::NgramSsd));
+    NIBBLER_VERIFY(form.isDefault(SettingsField::NgramCacheMib));
+    NIBBLER_VERIFY(!form.toSettings().ngramSsd);
+    NIBBLER_VERIFY(!form.toSettings().ngramCacheMib);
+
+    form.ngramSsd = true;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::NgramSsd));
+    NIBBLER_VERIFY(form.valid());
+    ServerSettings on = form.toSettings();
+    NIBBLER_VERIFY(on.ngramSsd);
+    // The server's own cache: no key.
+    NIBBLER_VERIFY(!on.ngramCacheMib);
+    on.ngramSsd = false;
+    NIBBLER_VERIFY(on == ServerSettings());
+
+    const char* const mib = "Enter a whole number of MiB from 64 to 65536, or leave it empty.";
+    struct Row {
+        const char* text;
+        const char* message;
+    };
+    for (const Row& row : { Row { "", "" }, Row { "64", "" }, Row { "1024", "" }, Row { " 4096 ", "" },
+                            Row { "65536", "" }, Row { "63", mib }, Row { "65537", mib }, Row { "0", mib },
+                            Row { "1.5", mib }, Row { "lots", mib } }) {
+        NIBBLER_DATA_ROW(std::string("'") + row.text + "'");
+        form.ngramCacheMib = row.text;
+        NIBBLER_COMPARE(form.problem(SettingsField::NgramCacheMib), std::string(row.message));
+        NIBBLER_COMPARE(form.valid(), std::string(row.message).empty());
+    }
+    form.ngramCacheMib = "2048";
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::NgramCacheMib));
+    const ServerSettings sized = form.toSettings();
+    NIBBLER_VERIFY(sized.ngramCacheMib == std::optional<int>(2048));
+    NIBBLER_VERIFY(SettingsForm::fromSettings(sized).ngramSsd);
+    NIBBLER_COMPARE(SettingsForm::fromSettings(sized).ngramCacheMib, std::string("2048"));
+
+    // Off, a size that is no size is not held against Save, and the one
+    // saved stays; a good one is kept for the next time it is on.
+    form.ngramSsd = false;
+    form.ngramCacheMib = "lots";
+    NIBBLER_COMPARE(form.problem(SettingsField::NgramCacheMib), std::string());
+    NIBBLER_VERIFY(form.valid());
+    const ServerSettings off = form.toSettings(sized);
+    NIBBLER_VERIFY(!off.ngramSsd);
+    NIBBLER_VERIFY(off.ngramCacheMib == std::optional<int>(2048));
+    form.ngramCacheMib = "512";
+    NIBBLER_VERIFY(form.toSettings(sized).ngramCacheMib == std::optional<int>(512));
+
+    form.resetField(SettingsField::NgramSsd);
+    form.resetField(SettingsField::NgramCacheMib);
+    NIBBLER_VERIFY(form.toSettings(sized) == ServerSettings());
+}
+
 // The two-term 4-bit experts: a switch that is on by default; Reset to
 // defaults turns it back on.
 NIBBLER_TEST_CASE(theTwoTermExpertsAreASwitchThatIsOnByDefault)
@@ -1149,6 +1214,8 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         { SettingsField::KvGib, "" },
         { SettingsField::Snapshots, "--snapshots" },
         { SettingsField::TablesGpu, "--tables-gpu" },
+        { SettingsField::NgramSsd, "--ngram-ssd" },
+        { SettingsField::NgramCacheMib, "--ngram-cache-mib" },
         // Off is what a server has to be told, and what an older one
         // cannot be.
         { SettingsField::W4, "--no-w4" },

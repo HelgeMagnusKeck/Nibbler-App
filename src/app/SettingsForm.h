@@ -43,6 +43,8 @@ enum class SettingsField {
     KvGib,
     Snapshots,
     TablesGpu,
+    NgramSsd,
+    NgramCacheMib,
     W4,
     W4File,
     PromptK8,
@@ -101,6 +103,11 @@ struct SettingsForm {
     // The lookup tables in the GPU's share (tablesGpu): experimental, for
     // PCs with 64 GB.
     bool tablesGpu = false;
+    // The n-gram table on the SSD behind a page cache of plain RAM
+    // (ngramSsd), and that cache in MiB, empty for the server's own
+    // (ngramCacheMib; its row shows only with the switch on).
+    bool ngramSsd = false;
+    std::string ngramCacheMib;
     // The dense W4 side file used at all (w4); on by default.
     bool w4 = true;
     std::string w4File;
@@ -182,24 +189,24 @@ struct SettingsForm {
     void resetField(SettingsField field);
 
     // What is wrong with `field` as it stands, in a sentence; empty where
-    // nothing is. `w4` looks at the W4 file's path -- a file, which has to
-    // have the side file's size where models.json gives it, or a folder
-    // that holds the side file (SideFileCheck::check) -- where it looks at
-    // the disk; without that only the path's text is checked.
-    std::string problem(SettingsField field, const SideFileCheck& w4 = {}) const;
+    // nothing is. `sideFile` looks at the W4 file's path -- a file, which
+    // has to have the side file's size where models.json gives it, or a
+    // folder that holds the side file (SideFileCheck::check) -- where it
+    // looks at the disk; without that only the path's text is checked.
+    std::string problem(SettingsField field, const SideFileCheck& sideFile = {}) const;
     // What is worth saying of `field` though it can be saved so: the local
     // network without a key; a smaller prompt chunk, or prompt slices of
     // another length, that settings.json has and the switch keeps.
     std::string caution(SettingsField field) const;
     // Every field without a problem.
-    bool valid(const SideFileCheck& w4 = {}) const;
+    bool valid(const SideFileCheck& sideFile = {}) const;
     // The W4 file's path as typed, without the quotes Explorer's "Copy as
     // path" puts round it; empty for the models folder's.
     std::string w4Path() const;
     // A W4 file typed as its folder becomes the side file's path in it,
     // which is what is saved (the server's --w4-file takes a file); any
     // other path stays as it is.
-    void resolveW4File(const SideFileCheck& w4);
+    void resolveW4File(const SideFileCheck& sideFile);
 
     // The settings the form says. Of a valid form; a field with a problem
     // keeps what `base` has.

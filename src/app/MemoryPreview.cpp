@@ -49,9 +49,11 @@ constexpr double kUnifiedMarginBytes = 2.0 * kGiB;
 #ifdef _WIN32
 constexpr const char* kPinnedMemory = "Windows memory";
 constexpr const char* kPinnedShort = "RAM";
+constexpr const char* kPlainMemory = "Windows memory";
 #else
 constexpr const char* kPinnedMemory = "pinned system memory";
 constexpr const char* kPinnedShort = "RAM";
+constexpr const char* kPlainMemory = "system memory";
 #endif
 
 std::string signedGb(double bytes)
@@ -191,6 +193,7 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule&
     out.kvAuto = plan.kvAuto;
     out.snapshots = plan.snapshots;
     out.snapshotsBytes = plan.pinnedSnapshotsBytes;
+    out.plainBytes = std::max(0.0, plan.hostNgramCacheBytes);
 
     std::vector<MemorySegment> device;
     std::vector<MemorySegment> pinned;
@@ -241,6 +244,9 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule&
                 part.colour = MemoryColour::First;
             bar.parts.push_back(part);
         }
+        // The n-gram page cache: plain memory, but of the same memory.
+        if (out.plainBytes > 0)
+            bar.parts.push_back({ "N-gram page cache", out.plainBytes, MemoryColour::Fourth });
         out.bars.push_back(bar);
     } else {
         MemoryBarModel gpu;
@@ -274,7 +280,8 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule&
         // The share is partly the running server's: the needs against the
         // whole of it, less what the display and the margins take.
         if (plan.unified) {
-            out.fits = out.deviceBytes + plan.pinnedBytes + kUnifiedMarginBytes <= out.bars[0].capacityBytes;
+            out.fits = out.deviceBytes + plan.pinnedBytes + out.plainBytes + kUnifiedMarginBytes
+                <= out.bars[0].capacityBytes;
         } else {
             // The display's part beside the graphs and headroom where the
             // plan names them; the old overhead for all three where not.
@@ -291,7 +298,8 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule&
         out.verdict = "With the model loaded";
         out.detail = plan.unified
             ? format("These settings need %s of this machine's %s",
-                     gb(out.deviceBytes + plan.pinnedBytes).c_str(), gb(out.bars[0].capacityBytes).c_str())
+                     gb(out.deviceBytes + plan.pinnedBytes + out.plainBytes).c_str(),
+                     gb(out.bars[0].capacityBytes).c_str())
             : format("These settings need %s of the GPU's %s share and %s of the %s %s the GPU can map",
                      gb(out.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(), gb(plan.pinnedBytes).c_str(),
                      gb(out.bars[1].capacityBytes).c_str(), kPinnedMemory);
@@ -314,7 +322,7 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule&
             out.detail = plan.error;
         } else if (plan.unified) {
             out.detail = format("It needs %s of this machine's %s (estimated with the model loaded).",
-                                gb(out.deviceBytes + plan.pinnedBytes).c_str(),
+                                gb(out.deviceBytes + plan.pinnedBytes + out.plainBytes).c_str(),
                                 gb(out.bars[0].capacityBytes).c_str());
         } else {
             out.detail = format("It needs %s of the GPU's %s share and %s of the %s %s the GPU can map "
@@ -323,6 +331,12 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule&
                                 gb(plan.pinnedBytes).c_str(), gb(facts.sharedGpuBytes).c_str(), kPinnedMemory);
         }
     }
+    // The n-gram page cache is no part of the pinned bar (the RAM the GPU
+    // can map): said beside it. On unified memory it is in the bar.
+    if (!plan.unified && out.plainBytes > 0)
+        out.detail += std::string(out.detail.empty() ? "" : " ")
+                    + format("The n-gram table's page cache takes %s of %s besides, not pinned.",
+                             gb(out.plainBytes).c_str(), kPlainMemory);
     return out;
 }
 
@@ -330,7 +344,7 @@ Delta difference(const MemoryPicture& from, const MemoryPicture& to)
 {
     Delta delta;
     delta.deviceBytes = to.deviceBytes - from.deviceBytes;
-    delta.pinnedBytes = to.pinnedBytes - from.pinnedBytes;
+    delta.pinnedBytes = (to.pinnedBytes + to.plainBytes) - (from.pinnedBytes + from.plainBytes);
     return delta;
 }
 
@@ -364,7 +378,8 @@ const ServerOptions& everyOption()
         for (const char* flag :
              { "--alias", "--allowed-host", "--answer-room", "--api-key", "--build-info", "--copy-wide", "--ctx",
                "--host", "--host-cache-gib", "--image-cache-mib", "--image-max-pixels", "--kv-gib", "--kv8",
-               "--late-system-as-user", "--model-dir", "--models", "--no-image-fetch", "--no-prompt-k4x2",
+               "--late-system-as-user", "--model-dir", "--models", "--ngram-cache-mib", "--ngram-ssd",
+               "--no-image-fetch", "--no-prompt-k4x2",
                "--no-vision", "--no-w4", "--port", "--prompt-a16", "--prompt-chunk", "--prompt-gdnc", "--prompt-hc2",
                "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16", "--qsa-key16", "--slots", "--snap-stride",
                "--snapshots", "--tables-gpu", "--thinking-loop", "--trusted-origin", "--w4-file" })

@@ -16,6 +16,7 @@
 #include "core/utils/Sha256.h"
 #include "core/utils/WideString.h"
 #include "app/DisplayText.h"
+#include "server/ServerCommand.h"
 #include "server/ServerInstallation.h"
 #include "theme/PlatformStyle.h"
 #include "ui/Application.h"
@@ -407,7 +408,8 @@ NIBBLER_TEST_CASE(anOldServersMissingSettingsAreOff)
                                        SettingsField::CopyWide, SettingsField::SnapStride,
                                        SettingsField::HostCacheGib, SettingsField::QsaKey16,
                                        SettingsField::PromptSliceMs,
-                                       SettingsField::Snapshots, SettingsField::TablesGpu }) {
+                                       SettingsField::Snapshots, SettingsField::TablesGpu,
+                                       SettingsField::NgramSsd }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field), newer);
@@ -542,9 +544,10 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
     {
         const Widget* column = page.card("Configuration");
         NIBBLER_VERIFY(column != nullptr);
-        const std::vector<SettingsField> fields = { SettingsField::Ctx, SettingsField::Slots,
-                                                    SettingsField::KvGib, SettingsField::Snapshots,
-                                                    SettingsField::TablesGpu };
+        const std::vector<SettingsField> fields = { SettingsField::Ctx,           SettingsField::Slots,
+                                                    SettingsField::KvGib,         SettingsField::Snapshots,
+                                                    SettingsField::TablesGpu,     SettingsField::NgramSsd,
+                                                    SettingsField::NgramCacheMib };
         if (column) {
             const std::vector<Widget*>& parts = column->children();
             NIBBLER_COMPARE(parts.size(), fields.size() + 2);
@@ -1349,6 +1352,98 @@ NIBBLER_TEST_CASE(theTablesInTheGpuShareAreSaved_andOffTakesTheKeyOut)
     }
 }
 
+// The n-gram table on the SSD: a switch, off by default, saved as true and
+// taken out of the file when off; its page cache's row shows only while
+// it is on, takes MiB from 64 to 65536 and is saved as a number (empty:
+// the server's 1024, no key). A file's values are shown.
+NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsSaved_withItsPageCache)
+{
+    {
+        Fixture f;
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        MainThread::drain();
+        ToggleSwitch* toggle = page.toggleSwitch(SettingsField::NgramSsd);
+        NIBBLER_VERIFY(toggle != nullptr);
+        if (!toggle)
+            return;
+        NIBBLER_VERIFY(!toggle->isOn());
+        NIBBLER_VERIFY(page.row(SettingsField::NgramSsd)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::NgramSsd), std::string());
+        // Off: no page cache to size.
+        NIBBLER_VERIFY(page.row(SettingsField::NgramCacheMib)->isHidden());
+
+        toggle->setOn(true);
+        NIBBLER_VERIFY(!page.row(SettingsField::NgramCacheMib)->isHidden());
+        NIBBLER_VERIFY(page.row(SettingsField::NgramCacheMib)->isEnabled());
+        NIBBLER_COMPARE(page.textField(SettingsField::NgramCacheMib)->text(), std::string());
+        NIBBLER_COMPARE(page.textField(SettingsField::NgramCacheMib)->placeholder(), std::string("1024"));
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(f.saved().ngramSsd);
+        NIBBLER_VERIFY(!f.saved().ngramCacheMib);
+        std::string file = readFile(f.settingsFile());
+        NIBBLER_VERIFY(file.find("\"ngramSsd\": true") != std::string::npos);
+        NIBBLER_VERIFY(file.find("ngramCacheMib") == std::string::npos);
+
+        // A size the server does not take: said, and not saved.
+        typeInto(page, SettingsField::NgramCacheMib, "32");
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::NgramCacheMib),
+                        std::string("Enter a whole number of MiB from 64 to 65536, or leave it empty."));
+        NIBBLER_VERIFY(page.textField(SettingsField::NgramCacheMib)->isInvalid());
+        NIBBLER_VERIFY(!page.save());
+        typeInto(page, SettingsField::NgramCacheMib, "2048");
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::NgramCacheMib), std::string());
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(f.saved().ngramCacheMib == std::optional<int>(2048));
+        NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"ngramCacheMib\": 2048") != std::string::npos);
+
+        // Off: the row goes, the switch's key too; the size stays for the
+        // next time.
+        toggle->setOn(false);
+        NIBBLER_VERIFY(page.row(SettingsField::NgramCacheMib)->isHidden());
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(!f.saved().ngramSsd);
+        file = readFile(f.settingsFile());
+        NIBBLER_VERIFY(file.find("ngramSsd") == std::string::npos);
+        NIBBLER_VERIFY(file.find("\"ngramCacheMib\": 2048") != std::string::npos);
+    }
+    {
+        Fixture f(R"({"ngramSsd": true, "ngramCacheMib": 512})");
+        NIBBLER_VERIFY(f.optionsKnown());
+        MainThread::drain();
+        NIBBLER_VERIFY(f.page->toggleSwitch(SettingsField::NgramSsd)->isOn());
+        NIBBLER_COMPARE(f.page->textField(SettingsField::NgramCacheMib)->text(), std::string("512"));
+        NIBBLER_VERIFY(!f.page->row(SettingsField::NgramCacheMib)->isHidden());
+    }
+}
+
+// A server 0.4.8 has no n-gram table on the SSD: its row is off and says
+// why, the page cache's row is not shown even where the file turns it on,
+// and nothing of it is passed to the server.
+NIBBLER_TEST_CASE(anOlderServersNgramTableStaysInMemory)
+{
+    Fixture f(R"({"ngramSsd": true, "ngramCacheMib": 2048})", "0.4.8");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    const ServerOptions& options = f.controller->serverOptions();
+    NIBBLER_VERIFY(options.supports("--prompt-slice-ms"));
+    NIBBLER_VERIFY(!options.supports("--ngram-ssd"));
+    NIBBLER_VERIFY(!page.row(SettingsField::NgramSsd)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::NgramSsd),
+                    std::string("The server installed does not take this setting; a newer one does."));
+    NIBBLER_VERIFY(page.row(SettingsField::NgramCacheMib)->isHidden());
+    // The file's values are kept as they are.
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::NgramSsd)->isOn());
+    const ServerSettings saved = f.saved();
+    NIBBLER_VERIFY(saved.ngramSsd);
+    const std::vector<std::string> args = ServerCommand::arguments(f.controller->layout(), saved, options);
+    NIBBLER_VERIFY(std::find(args.begin(), args.end(), "--ngram-ssd") == args.end());
+    NIBBLER_VERIFY(std::find(args.begin(), args.end(), "--ngram-cache-mib") == args.end());
+    NIBBLER_COMPARE(ServerCommand::leftOut(saved, options),
+                    (std::vector<std::string> { "--ngram-ssd", "--ngram-cache-mib" }));
+}
+
 // The settings for 64 GB machines: Apply fills in the server's recipe,
 // shown on every row it touches, and Save keeps it; the button is done
 // once the form has it.
@@ -1865,6 +1960,35 @@ NIBBLER_TEST_CASE(theMemoryCardShowsWhatTheSettingsTake)
     NIBBLER_COMPARE(page.memoryStripLine(), std::string("Memory \xc2\xb7 Fits"));
     NIBBLER_COMPARE(f.saved().hostCacheGib, 8.0);
     NIBBLER_VERIFY(!f.saved().images);
+}
+
+// The n-gram table on the SSD reaches the dry run: its 19.07 GiB leave the
+// pinned bar, and its page cache, plain RAM, is said beside the bars and
+// counted in the RAM the change makes.
+NIBBLER_TEST_CASE(theMemoryCardFollowsTheNgramTableOnTheSsd)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    showModelSection(page);
+    planFromTheFake(f);
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "Fits"; }));
+    NIBBLER_VERIFY(!has(page.memoryDetail(), "page cache"));
+
+    page.toggleSwitch(SettingsField::NgramSsd)->setOn(true);
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: \xe2\x88\x92" "18.1 GB RAM"; }));
+    NIBBLER_VERIFY(has(page.memoryDetail(), "The n-gram table's page cache takes 1.0 GB of "));
+    MemoryBar* ram = page.memoryBar(1);
+    NIBBLER_VERIFY(ram != nullptr);
+    if (ram) {
+        const std::vector<std::string> legend = ram->legend();
+        NIBBLER_VERIFY(std::find(legend.begin(), legend.end(), "Model tables 0.9 GB") != legend.end());
+    }
+
+    // A larger page cache: more of the RAM.
+    typeInto(page, SettingsField::NgramCacheMib, "4096");
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: \xe2\x88\x92" "15.1 GB RAM"; }));
+    NIBBLER_VERIFY(has(page.memoryDetail(), "page cache takes 4.0 GB of "));
 }
 
 // The resume points and the tables in the GPU share reach the dry run: a

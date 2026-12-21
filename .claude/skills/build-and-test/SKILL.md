@@ -139,7 +139,8 @@ A test executable that aborts leaves its `TempDir`s and
   `FAKE_NIBBLER_HELP=0.4.2` is the released 0.4.2, without `--snapshots`,
   `--tables-gpu`, `--prompt-hc2` and `--plan` either, and `0.4.1` one
   without `--no-prompt-k4x2` either; `FAKE_NIBBLER_HELP=0.4.8` is a
-  server 0.4.7 or 0.4.8, without `--no-w4`; and
+  server 0.4.7 or 0.4.8, without `--no-w4`, `--ngram-ssd` and
+  `--ngram-cache-mib`; and
   `FAKE_NIBBLER_HELP=newdefaults` is the server's master with the newer
   defaults (kv8, the prompt options, wide rounds, snapshot stride and the
   index copy on), which also takes `--no-kv8`, `--no-prompt-r16`,
@@ -155,7 +156,11 @@ A test executable that aborts leaves its `TempDir`s and
 - The newest fake also takes `--plan`, the server's dry run of its memory
   (servers after 0.4.2): it prints one line of JSON and ends before it
   reads or listens, a plan that fits unless `FAKE_NIBBLER_PLAN=<json>`
-  gives the answer (exit code 1 where that has no `"ok":true`).
+  gives the answer (exit code 1 where that has no `"ok":true`). Its parts
+  follow the memory options; with `--ngram-ssd` the tables lose the
+  n-gram table's 19.07 GiB and `hostNgramCache` names the page cache
+  (`--ngram-cache-mib`, 1024 MiB unless given; outside 64..65536 it ends
+  with 2, as the real one does).
 - A controller with no folder chosen probes the default one, so the
   harness's scratch profile points `NIBBLER_SERVER_ROOT` away from
   `%LOCALAPPDATA%\Nibbler` as well: no test runs the real `nibbler.exe`.

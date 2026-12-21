@@ -130,6 +130,7 @@ std::string* textOf(SettingsForm& form, SettingsField field)
     case SettingsField::KvGib: return &form.kvGib;
     case SettingsField::Snapshots: return &form.snapshots;
     case SettingsField::HostCacheGib: return &form.hostCacheGib;
+    case SettingsField::NgramCacheMib: return &form.ngramCacheMib;
     case SettingsField::W4File: return &form.w4File;
     case SettingsField::ImageMaxPixels: return &form.imageMaxPixels;
     case SettingsField::ImageCacheMib: return &form.imageCacheMib;
@@ -161,6 +162,7 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::SnapStride: return &form.snapStride;
     case SettingsField::QsaKey16: return &form.qsaKey16;
     case SettingsField::TablesGpu: return &form.tablesGpu;
+    case SettingsField::NgramSsd: return &form.ngramSsd;
     case SettingsField::W4: return &form.w4;
     case SettingsField::PromptSliceMs: return &form.promptSlices;
     default: return nullptr;
@@ -249,6 +251,26 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "the DGX Spark, where the system and the GPU share one memory, it changes nothing. The same "
                  "answers at the same speed. Default: off.");
 #endif
+#ifdef _WIN32
+    addSwitchRow(model, SettingsField::NgramSsd, "Keep the n-gram table on the SSD (for 64 GB machines)",
+                 "Leaves the model's n-gram table (19 GiB of its lookup tables) in the model's files on the SSD "
+                 "instead of pinned Windows RAM, or instead of the GPU share with the lookup tables there; a "
+                 "page cache in RAM holds the parts in use. Saves about 18 GB of Windows RAM; with the lookup "
+                 "tables in the GPU share, the share needs 19 GiB less instead (32 GB rather than 48 on a PC "
+                 "with 64 GB). The price, measured on a PC with 128 GB: writing about 9 % slower, long prompts "
+                 "read about 15 % slower. The same answers. Default: off.");
+#else
+    addSwitchRow(model, SettingsField::NgramSsd, "Keep the n-gram table on the SSD (for 64 GB machines)",
+                 "Leaves the model's n-gram table (19 GiB of its lookup tables) in the model's files on the SSD "
+                 "instead of memory; a page cache in memory holds the parts in use. Saves about 18 GB of "
+                 "memory. The price, measured on a Windows PC with 128 GB: writing about 9 % slower, long "
+                 "prompts read about 15 % slower. The same answers. Default: off.");
+#endif
+    // Shown only with the table on the SSD (refreshRows()).
+    addTextRow(model, SettingsField::NgramCacheMib, "N-gram page cache",
+               "The RAM that holds the parts of the n-gram table in use, in MiB, from 64 to 65536 (plain RAM, "
+               "not pinned). Empty: 1024.",
+               kNumberWidth, std::to_string(ServerLimits::kNgramCacheMibDefault));
     {
         // The server's start for 64 GB, filled in at a click and kept
         // with Save, as the presets set the Performance card's switches.
@@ -1019,6 +1041,13 @@ void SettingsPage::refreshRows()
         row.message->setTextRole(role);
         row.message->setText(message);
         row.message->setVisible(!message.empty());
+    }
+    if (const auto it = m_rows.find(SettingsField::NgramCacheMib); it != m_rows.end()) {
+        // The page cache's size matters only with the table on the SSD, and
+        // only to a server that can put it there.
+        CardPart* part = it->second.card;
+        if (ExpanderHeader* head = part->owner())
+            head->setPartShown(part, m_form.ngramSsd && options.supports("--ngram-ssd"));
     }
     if (m_apply64Gb) {
         // Only for a server that takes both of its new options; done once

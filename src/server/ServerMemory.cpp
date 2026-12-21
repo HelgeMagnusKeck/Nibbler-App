@@ -34,6 +34,8 @@ constexpr double kMiB = 1024.0 * 1024.0;
 
 // The server 0.4.2's needs (ServerMemory::need()).
 constexpr double kTablesBytes = 20.26 * kGiB;
+// Of them the n-gram table, which --ngram-ssd leaves on the SSD.
+constexpr double kNgramTableBytes = 19.07 * kGiB;
 constexpr double kSnapshotBytes = 74.4 * kMiB;
 constexpr double kBuffersBytes = 160 * kMiB;
 constexpr double kWeightsBytes = 21.69 * kGiB;
@@ -150,14 +152,15 @@ ServerNeed need(const ServerSettings& settings, int snapshots)
     const double history = 4.0 * std::max(1, settings.slots) * static_cast<double>(std::max(0, settings.ctx));
     // Resume points set in the settings are what the server takes.
     const int resumePoints = std::max(0, settings.snapshots.value_or(snapshots));
-    const double pinnedTables = settings.tablesGpu ? 0.0 : kTablesBytes;
+    const double tables = kTablesBytes - (settings.ngramSsd ? kNgramTableBytes : 0.0);
+    const double pinnedTables = settings.tablesGpu ? 0.0 : tables;
     out.pinnedBytes = pinnedTables + resumePoints * kSnapshotBytes + kBuffersBytes + history;
     const double cache = settings.kvGib > 0 ? settings.kvGib * kGiB : kLeastCacheBytes;
     const double vision = settings.images
         ? kVisionBytes + settings.imageCacheMib.value_or(static_cast<int>(kVisionCacheMiB)) * kMiB
         : 0.0;
     const double engine = settings.slots <= 1 ? kEngineOneRequestBytes : kEngineBytes;
-    out.deviceBytes = kWeightsBytes + (kTablesBytes - pinnedTables) + engine + cache + vision;
+    out.deviceBytes = kWeightsBytes + (tables - pinnedTables) + engine + cache + vision;
     return out;
 }
 
@@ -607,6 +610,7 @@ std::optional<MemoryPlan> parsePlan(std::string_view json, std::string* error)
     const Json& needs = member(root, "need");
     plan.deviceBytes = numberOf(needs, "device");
     plan.pinnedBytes = numberOf(needs, "pinned");
+    plan.hostNgramCacheBytes = numberOf(needs, "hostNgramCache");
     // The parts, where the server names them: all of the GPU's three, or
     // none is taken (a part missing would leave a sum that does not add up).
     plan.hasParts = needs.is_object() && needs.contains("deviceWeights") && needs.contains("deviceEngine")

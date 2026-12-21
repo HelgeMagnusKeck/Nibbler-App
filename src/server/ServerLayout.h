@@ -234,6 +234,17 @@ struct ServerSettings {
     // No memory. The settings offer off and ServerLimits::kPromptSliceMs,
     // and keep any other number settings.json has.
     int promptSliceMs = 0;
+    // The model's n-gram table (19.07 GiB of the lookup tables) left in
+    // the checkpoint's files on the SSD, its rows read through a page
+    // cache of plain RAM (ngramSsd, --ngram-ssd; servers after 0.4.8):
+    // about 18 GB less RAM -- or, with tablesGpu, a GPU share 19 GiB
+    // smaller -- for about 9 % slower writing and 15 % slower reading of
+    // long prompts. The same tokens.
+    bool ngramSsd = false;
+    // That page cache in MiB (ngramCacheMib, --ngram-cache-mib, passed
+    // only with ngramSsd); empty for the server's own
+    // (ServerLimits::kNgramCacheMibDefault).
+    std::optional<int> ngramCacheMib;
 
     // Settings.json with none of the keys, for a server of that generation
     // (newDefaults) and with or without the tables in the GPU share.
@@ -315,6 +326,11 @@ inline constexpr int kSnapshotsMax = 256;
 // sooner, the whole run about 10 % faster).
 inline constexpr int kPromptSliceMs = 600;
 inline constexpr int kPromptSliceMsMax = 60000;
+// The n-gram table's page cache with --ngram-ssd, in MiB: what the server
+// takes, and its own size.
+inline constexpr int kNgramCacheMibMin = 64;
+inline constexpr int kNgramCacheMibMax = 65536;
+inline constexpr int kNgramCacheMibDefault = 1024;
 // Text the server is given on its command line: a model name, a build
 // line, a key, a host name. Longer is a mistake, not a setting.
 inline constexpr int kTextMaxLength = 256;
