@@ -169,6 +169,20 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         m_address = card.detailRow("Address", m_dashboard);
         m_cache = card.detailRow("Conversation cache", nullptr, true);
         m_cachePart = static_cast<CardPart*>(m_cache->parentWidget()->parentWidget());
+        auto* sideFileSetup = new PushButton("Open the setup", PushButton::Kind::Standard);
+        m_sideFile = card.detailRow(DisplayText::sideFileOffTitle().c_str(), sideFileSetup, true);
+        m_sideFile->setText(DisplayText::sideFileOffDetail());
+        m_sideFile->setTextRole(TextRole::Caution);
+        m_sideFilePart = static_cast<CardPart*>(m_sideFile->parentWidget()->parentWidget());
+        sideFileSetup->clicked.connect(this, [this] { sideFileRequested.emit(); });
+        // A W4 file in settings.json that is there but is not the side
+        // file: as slow, put right on the settings' W4 file row.
+        auto* w4Settings = new PushButton("Open the W4 settings", PushButton::Kind::Standard);
+        m_w4Wrong = card.detailRow(DisplayText::w4FileWrongTitle().c_str(), w4Settings, true);
+        m_w4Wrong->setText(DisplayText::w4FileWrongDetail());
+        m_w4Wrong->setTextRole(TextRole::Caution);
+        m_w4WrongPart = static_cast<CardPart*>(m_w4Wrong->parentWidget()->parentWidget());
+        w4Settings->clicked.connect(this, [this] { w4FileRequested.emit(); });
         openFolder = new PushButton("Open folder", PushButton::Kind::Standard);
         openFolder->setIcon(":/nibbler/icons/folder.svg");
         m_location = card.detailRow("Location", openFolder, true);
@@ -547,6 +561,10 @@ void HomePage::refresh(const ServerStatus& status)
     m_address->setText(DisplayText::serverAddress(port));
     m_dashboard->setEnabled(running);
     m_location->setText(Paths::toNative(m_controller->installFolder()));
+    const bool sideFileOff = installed.ready() && m_controller->sideFileOff();
+    static_cast<ExpanderHeader*>(m_serverHeader)->setPartShown(m_sideFilePart, sideFileOff);
+    static_cast<ExpanderHeader*>(m_serverHeader)
+        ->setPartShown(m_w4WrongPart, installed.ready() && !sideFileOff && installed.w4FileWrong());
     refreshCache();
 }
 

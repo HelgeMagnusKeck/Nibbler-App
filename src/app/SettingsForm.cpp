@@ -115,13 +115,27 @@ std::string unquoted(const std::string& text)
 
 bool isFullPath(const std::string& path)
 {
+#ifdef _WIN32
     const auto separator = [](char c) { return c == '\\' || c == '/'; };
     // D:\... and \\server\share\...
     if (path.size() >= 3 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':'
         && separator(path[2]))
         return true;
     return path.size() >= 3 && separator(path[0]) && separator(path[1]);
+#else
+    // /home/..., /mnt/...: from the root.
+    return path.size() >= 2 && path[0] == '/';
+#endif
 }
+
+// What the W4 file's row asks for where the text is no full path.
+#ifdef _WIN32
+constexpr const char* kW4PathExample =
+    "Enter the full path of the side file or of its folder, such as D:\\Models\\w4\\dense-nvfp4.safetensors.";
+#else
+constexpr const char* kW4PathExample =
+    "Enter the full path of the side file or of its folder, such as /home/you/models/w4/dense-nvfp4.safetensors.";
+#endif
 
 // The address answers this PC only.
 bool isLocalOnly(const std::string& listen)
@@ -171,6 +185,7 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.kvGib = form.kvAuto ? std::string() : ServerCommand::numberText(s.kvGib);
     form.snapshots = optionalText(s.snapshots);
     form.tablesGpu = s.tablesGpu;
+    form.w4 = s.w4;
     form.w4File = s.w4File;
     form.promptK8 = s.promptK8;
     form.images = s.images;
@@ -197,17 +212,34 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.qsaKey16 = s.qsaKey16;
     form.promptSlices = s.promptSliceMs > 0;
     form.promptSliceMs = s.promptSliceMs;
+    form.newDefaults = s.newDefaults;
     return form;
 }
 
-SettingsForm SettingsForm::defaults()
+SettingsForm SettingsForm::defaults(bool newDefaults, bool tablesGpu)
 {
-    return fromSettings(ServerSettings());
+    return fromSettings(ServerSettings::defaultsFor(newDefaults, tablesGpu));
+}
+
+SettingsForm SettingsForm::ownDefaults() const
+{
+    return defaults(newDefaults, tablesGpu);
+}
+
+void SettingsForm::setTablesGpu(bool on)
+{
+    const SettingsForm before = ownDefaults();
+    const SettingsForm after = defaults(newDefaults, on);
+    if (copyWide == before.copyWide)
+        copyWide = after.copyWide;
+    if (qsaKey16 == before.qsaKey16)
+        qsaKey16 = after.qsaKey16;
+    tablesGpu = on;
 }
 
 bool SettingsForm::isDefault(SettingsField field) const
 {
-    const SettingsForm d = defaults();
+    const SettingsForm d = ownDefaults();
     switch (field) {
     case SettingsField::Port: return trimmed(port) == d.port;
     case SettingsField::Lan: return lan == d.lan;
@@ -218,7 +250,8 @@ bool SettingsForm::isDefault(SettingsField field) const
     case SettingsField::Slots: return trimmed(slots) == d.slots;
     case SettingsField::KvGib: return kvAuto;
     case SettingsField::Snapshots: return trimmed(snapshots).empty();
-    case SettingsField::TablesGpu: return tablesGpu == d.tablesGpu;
+    case SettingsField::TablesGpu: return !tablesGpu;
+    case SettingsField::W4: return w4 == d.w4;
     case SettingsField::W4File: return unquoted(w4File).empty();
     case SettingsField::PromptK8: return promptK8.empty();
     case SettingsField::Images: return images == d.images;
@@ -255,7 +288,7 @@ bool SettingsForm::isDefault(SettingsField field) const
 
 void SettingsForm::resetField(SettingsField field)
 {
-    const SettingsForm d = defaults();
+    const SettingsForm d = ownDefaults();
     switch (field) {
     case SettingsField::Port: port = d.port; break;
     case SettingsField::Lan: lan = d.lan; break;
@@ -269,7 +302,8 @@ void SettingsForm::resetField(SettingsField field)
         kvGib.clear();
         break;
     case SettingsField::Snapshots: snapshots.clear(); break;
-    case SettingsField::TablesGpu: tablesGpu = d.tablesGpu; break;
+    case SettingsField::TablesGpu: setTablesGpu(false); break;
+    case SettingsField::W4: w4 = d.w4; break;
     case SettingsField::W4File: w4File.clear(); break;
     case SettingsField::PromptK8: promptK8.clear(); break;
     case SettingsField::Images: images = d.images; break;
@@ -300,8 +334,7 @@ void SettingsForm::resetField(SettingsField field)
     }
 }
 
-std::string SettingsForm::problem(SettingsField field,
-                                  const std::function<bool(const std::string&)>& fileExists) const
+std::string SettingsForm::problem(SettingsField field, const SideFileCheck& w4) const
 {
     switch (field) {
     case SettingsField::Port:
@@ -363,10 +396,10 @@ std::string SettingsForm::problem(SettingsField field,
         if (path.empty())
             return {};
         if (!isFullPath(path) || hasControl(path))
-            return "Enter the file's full path, such as D:\\Models\\dense-nvfp4.safetensors.";
-        if (fileExists && !fileExists(path))
-            return "There is no file at this path.";
-        return {};
+            return kW4PathExample;
+        // A checkpoint's shard is a .safetensors too: the size tells it
+        // from the side file, and a folder is taken as the file in it.
+        return w4.check(path).problem;
     }
     case SettingsField::ImageMaxPixels:
         if (!trimmed(imageMaxPixels).empty()
@@ -420,6 +453,7 @@ std::string SettingsForm::problem(SettingsField field,
     case SettingsField::SnapStride:
     case SettingsField::QsaKey16:
     case SettingsField::TablesGpu:
+    case SettingsField::W4:
     case SettingsField::PromptSliceMs:
         return {};
     }
@@ -441,12 +475,27 @@ std::string SettingsForm::caution(SettingsField field) const
     return {};
 }
 
-bool SettingsForm::valid(const std::function<bool(const std::string&)>& fileExists) const
+bool SettingsForm::valid(const SideFileCheck& w4) const
 {
     for (const SettingsField field : allFields())
-        if (!problem(field, fileExists).empty())
+        if (!problem(field, w4).empty())
             return false;
     return true;
+}
+
+std::string SettingsForm::w4Path() const
+{
+    return unquoted(w4File);
+}
+
+void SettingsForm::resolveW4File(const SideFileCheck& w4)
+{
+    const std::string path = w4Path();
+    if (path.empty() || !problem(SettingsField::W4File, w4).empty())
+        return;
+    const SideFileCheck::Result found = w4.check(path);
+    if (found.ok() && found.file != path)
+        w4File = found.file;
 }
 
 ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
@@ -471,6 +520,7 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
         s.slots = static_cast<int>(*wholeNumber(slots));
     if (ok(SettingsField::KvGib))
         s.kvGib = kvAuto ? 0.0 : *decimalNumber(kvGib);
+    s.w4 = w4;
     if (ok(SettingsField::W4File))
         s.w4File = unquoted(w4File);
     s.promptK8 = promptK8 == "on" || promptK8 == "off" ? promptK8 : std::string();
@@ -508,6 +558,7 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     s.qsaKey16 = qsaKey16;
     optional(SettingsField::Snapshots, snapshots, s.snapshots);
     s.tablesGpu = tablesGpu;
+    s.newDefaults = newDefaults;
     // The number settings.json had while the switch says the same of it;
     // the switch's own once it is turned on from off.
     s.promptSliceMs = !promptSlices ? 0 : promptSliceMs > 0 ? promptSliceMs : L::kPromptSliceMs;
@@ -542,6 +593,7 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::QsaKey16: return "--qsa-key16";
     case SettingsField::Snapshots: return "--snapshots";
     case SettingsField::TablesGpu: return "--tables-gpu";
+    case SettingsField::W4: return "--no-w4";
     case SettingsField::PromptSliceMs: return "--prompt-slice-ms";
     default: return "";
     }
@@ -553,7 +605,7 @@ const std::vector<SettingsField>& SettingsForm::allFields()
         SettingsField::Port,           SettingsField::Lan,          SettingsField::ApiKey,
         SettingsField::AllowedHosts,   SettingsField::TrustedOrigins, SettingsField::Ctx,
         SettingsField::Slots,          SettingsField::KvGib,        SettingsField::Snapshots,
-        SettingsField::TablesGpu,      SettingsField::W4File,
+        SettingsField::TablesGpu,      SettingsField::W4,           SettingsField::W4File,
         SettingsField::PromptK8,       SettingsField::PromptChunk,  SettingsField::Kv8,
         SettingsField::PromptR16,      SettingsField::PromptHc2,    SettingsField::PromptGdnc,
         SettingsField::PromptK4x2,     SettingsField::PromptA16,    SettingsField::PromptK8Min,
@@ -583,9 +635,10 @@ PerformanceSwitches switchesOf(const SettingsForm& f)
              f.snapStride, f.qsaKey16 };
 }
 
-PerformanceSwitches switchesFor(PerformancePreset preset)
+// The preset for the server and the tables `form` is for.
+PerformanceSwitches switchesFor(PerformancePreset preset, const SettingsForm& form)
 {
-    const PerformanceSwitches d = switchesOf(SettingsForm::defaults());
+    const PerformanceSwitches d = switchesOf(form.ownDefaults());
     PerformanceSwitches s = d;
     switch (preset) {
     case PerformancePreset::Reading:
@@ -616,7 +669,7 @@ PerformancePreset SettingsForm::performancePreset() const
 {
     const PerformanceSwitches now = switchesOf(*this);
     for (const PerformancePreset preset : performancePresets())
-        if (preset != PerformancePreset::Custom && switchesFor(preset) == now)
+        if (preset != PerformancePreset::Custom && switchesFor(preset, *this) == now)
             return preset;
     return PerformancePreset::Custom;
 }
@@ -625,7 +678,7 @@ void SettingsForm::applyPerformancePreset(PerformancePreset preset)
 {
     if (preset == PerformancePreset::Custom)
         return;
-    const PerformanceSwitches s = switchesFor(preset);
+    const PerformanceSwitches s = switchesFor(preset, *this);
     // On is the server's own default for the 8-bit prompt path: its key
     // left out of settings.json, as the page's switch does it.
     promptK8 = s.promptK8 ? std::string() : std::string("off");
@@ -669,7 +722,7 @@ void SettingsForm::apply64GbSettings()
     // The server's docs/memory.md's start for 64 GB: the settings the form
     // takes from it, the rest left as they are.
     const SettingsForm recipe = fromSettings(ServerMemory::sixtyFourGbSettings());
-    tablesGpu = recipe.tablesGpu;
+    setTablesGpu(recipe.tablesGpu);
     ctx = recipe.ctx;
     slots = recipe.slots;
     kv8 = recipe.kv8;

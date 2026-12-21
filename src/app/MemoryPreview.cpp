@@ -365,7 +365,7 @@ const ServerOptions& everyOption()
              { "--alias", "--allowed-host", "--answer-room", "--api-key", "--build-info", "--copy-wide", "--ctx",
                "--host", "--host-cache-gib", "--image-cache-mib", "--image-max-pixels", "--kv-gib", "--kv8",
                "--late-system-as-user", "--model-dir", "--models", "--no-image-fetch", "--no-prompt-k4x2",
-               "--no-vision", "--port", "--prompt-a16", "--prompt-chunk", "--prompt-gdnc", "--prompt-hc2",
+               "--no-vision", "--no-w4", "--port", "--prompt-a16", "--prompt-chunk", "--prompt-gdnc", "--prompt-hc2",
                "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16", "--qsa-key16", "--slots", "--snap-stride",
                "--snapshots", "--tables-gpu", "--thinking-loop", "--trusted-origin", "--w4-file" })
             all.flags.push_back(flag);

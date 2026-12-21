@@ -123,6 +123,32 @@ std::string modelCopyRemoved(int64_t byteCount);
 // "The files in D:\Models\nvidia stay where they are."
 std::string modelFilesStay(const std::string& folder);
 
+// The line beside the setup's choice of the dense W4 side file: whether it
+// is used, whether it is there, and its size, then -- while it is used --
+// what going without it costs (sideFileCost()); off, the warning under the
+// box's line goes on with that (sideFileOffWarning()). `serverObeys`: the installed server can
+// be told to leave a file that is there unused (--no-w4); one that cannot
+// uses it all the same, and the line says so.
+std::string sideFile(bool wanted, bool present, int64_t byteCount, bool serverObeys);
+// What the server loses without the side file, as measured (2026-12-09,
+// the server's src/kern/prod README, "W4 defaults": one request 154.5 ->
+// 186.0 tok/s, four at once 350 -> 394 with it): "Without it, writing is
+// about 13-20 % slower and long prompts read more slowly (the prompt
+// options need it)."
+std::string sideFileCost();
+// The warning after the setup's line on the side file once it is off.
+std::string sideFileOffWarning();
+// Where the App sums up the server's state (Home's Server card, the
+// settings' Performance card) while the side file is off: a short title
+// and the line under it.
+std::string sideFileOffTitle();
+std::string sideFileOffDetail();
+// The same note while the W4 file the settings name is there but is not
+// the side file (a checkpoint's shard, say): the server checks it and goes
+// without the side file, as slow as with it off.
+std::string w4FileWrongTitle();
+std::string w4FileWrongDetail();
+
 // The same for installing the server's program: "Downloading the server",
 // "Checking the download", "Unpacking", "Installing", "Installed"; the
 // bytes of the download, the files of the install.

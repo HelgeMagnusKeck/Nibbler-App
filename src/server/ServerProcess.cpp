@@ -1270,7 +1270,7 @@ private:
             return;
 #endif
 
-        if (!c.settings.w4File.empty() && !Paths::isFile(c.settings.w4File))
+        if (c.settings.w4 && !c.settings.w4File.empty() && !Paths::isFile(c.settings.w4File))
             logWarning(lcServer) << "the W4 file settings.json names is missing:" << loggablePath(c.settings.w4File)
                                  << "- the models folder's is used";
         if (!c.settings.modelDir.empty()) {

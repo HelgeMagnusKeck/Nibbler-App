@@ -54,7 +54,14 @@ InstalledServer inspect(const ServerLayout& layout);
 // server's default, and 0 or -1 is a value (thinkingLoop 0 is "never"); a
 // number out of the server's range (ServerLimits), or a value of the
 // wrong kind, is warned about and leaves the default.
-ServerSettings readSettings(const ServerLayout& layout, std::string* warning = nullptr);
+//
+// `newDefaults`: the installed server is one whose kv8, promptR16,
+// promptHc2, promptGdnc, promptA16, copyWide, snapStride and qsaKey16 are
+// on by default (ServerSettings::newDefaults, which the answer carries):
+// a key left out is on then -- copyWide and qsaKey16 off with tablesGpu --
+// and false (copyWide, snapStride: 0) is off. Otherwise left out is off.
+ServerSettings readSettings(const ServerLayout& layout, std::string* warning = nullptr,
+                            bool newDefaults = false);
 
 // Writes settings.json: port, ctx, slots, listen and apiKey in the server
 // installer's order, then every other key the file already has, in its
@@ -65,7 +72,13 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning = n
 //
 // The options are written where the file has them, those new to it at the
 // end; an option back at its default leaves the file, so the server's own
-// default holds again.
+// default holds again. The eight switches whose defaults depend on the
+// server (see readSettings) go by settings.newDefaults and tablesGpu: off
+// away from an on default is written as false (copyWide, snapStride: 0).
+// Settings for an older server keep a key of theirs that the file has and
+// that says what the settings say ("kv8": false, "copyWide": 0), so that
+// an older App or installer writing a newer server's file loses no off of
+// it; w4 is kept so for either.
 //
 // UTF-8 without a byte order mark, Windows line ends (Linux ones on
 // Linux, as install.sh writes them), written to a

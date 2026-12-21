@@ -350,3 +350,34 @@ NIBBLER_TEST_CASE(theCacheCountsOnOneLine)
     odd.hits = 3;
     NIBBLER_VERIFY(DisplayText::cacheCounts(odd).starts_with("3 of 2 requests resumed (100 %)"));
 }
+
+// The line under the setup's choice of the side file: used and there, used
+// and to be downloaded, left out and not there, left out and there -- the
+// last with the caveat of a server that cannot be told.
+NIBBLER_TEST_CASE(theSideFileInWords)
+{
+    const int64_t size = 764667344;
+    // What going without it costs, as measured (2026-12-09), after the
+    // states where it is used.
+    const std::string cost = DisplayText::sideFileCost();
+    NIBBLER_COMPARE(cost, std::string("Without it, writing is about 13-20 % slower and long prompts read more "
+                                      "slowly (the prompt options need it)."));
+    NIBBLER_COMPARE(DisplayText::sideFile(true, true, size, true), "In place (729 MB). " + cost);
+    NIBBLER_COMPARE(DisplayText::sideFile(true, false, size, true),
+                    "729 MB from Hugging Face, with the model's files. " + cost);
+    // The caveat is only for a file that is there and left out.
+    NIBBLER_COMPARE(DisplayText::sideFile(true, true, size, false), "In place (729 MB). " + cost);
+    // Off, the warning after it says what it costs.
+    NIBBLER_COMPARE(DisplayText::sideFile(false, false, size, true), std::string("Not downloaded (729 MB)."));
+    NIBBLER_COMPARE(DisplayText::sideFile(false, false, size, false), std::string("Not downloaded (729 MB)."));
+    NIBBLER_COMPARE(DisplayText::sideFile(false, true, size, true),
+                    std::string("Not used: the file (729 MB) stays in the models folder."));
+    NIBBLER_COMPARE(DisplayText::sideFile(false, true, size, false),
+                    std::string("The file (729 MB) stays, and the server installed uses it all the same; a newer "
+                                "one can be told not to."));
+    // Off: the warning, the summary's title and line, each with what it
+    // costs.
+    NIBBLER_VERIFY(DisplayText::sideFileOffWarning().find("13-20 %") != std::string::npos);
+    NIBBLER_COMPARE(DisplayText::sideFileOffTitle(), std::string("Side file off: slower writing and reading"));
+    NIBBLER_VERIFY(DisplayText::sideFileOffDetail().find("13-20 % slower (measured 2026-12-09)") != std::string::npos);
+}

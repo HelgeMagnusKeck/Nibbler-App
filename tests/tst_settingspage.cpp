@@ -13,7 +13,9 @@
 #include "core/settings/SettingsManager.h"
 #include "core/utils/Paths.h"
 #include "core/utils/Resources.h"
+#include "core/utils/Sha256.h"
 #include "core/utils/WideString.h"
+#include "app/DisplayText.h"
 #include "server/ServerInstallation.h"
 #include "theme/PlatformStyle.h"
 #include "ui/Application.h"
@@ -482,11 +484,14 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
 {
     Fixture f;
     SettingsPage& page = *f.page;
-    // One section, Model (the network's settings are on Home).
-    NIBBLER_COMPARE(page.sectionCount(), 1);
+    // Two sections, Model (the network's settings are on Home) and the W4
+    // side file with the options that need it.
+    NIBBLER_COMPARE(page.sectionCount(), 2);
     NIBBLER_COMPARE(page.sectionTitle(0), std::string("Model"));
-    // With its icon in the navigation, embedded.
+    NIBBLER_COMPARE(page.sectionTitle(1), std::string("W4 side file"));
+    // With their icons in the navigation, embedded.
     NIBBLER_VERIFY(!Resources::data(page.sectionIcon(0)).empty());
+    NIBBLER_VERIFY(!Resources::data(page.sectionIcon(1)).empty());
     // No Tuning section, and no icon for one.
     NIBBLER_VERIFY(Resources::data(":/nibbler/icons/tuning.svg").empty());
 
@@ -521,21 +526,25 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
             NIBBLER_COMPARE(page.row(fields[i])->corners(), corners);
         }
     };
+    // The options that act without the side file; those that need it are
+    // in its section.
     const std::vector<SettingsField> performance = {
-        SettingsField::PromptK8,    SettingsField::PromptChunk, SettingsField::Kv8,
-        SettingsField::PromptR16,   SettingsField::PromptHc2,   SettingsField::PromptGdnc,
-        SettingsField::PromptK4x2,  SettingsField::PromptA16,   SettingsField::PromptK8Min,
-        SettingsField::CopyWide,    SettingsField::SnapStride,  SettingsField::HostCacheGib,
-        SettingsField::QsaKey16, SettingsField::PromptSliceMs,
+        SettingsField::PromptChunk, SettingsField::Kv8,          SettingsField::CopyWide,
+        SettingsField::SnapStride,  SettingsField::HostCacheGib, SettingsField::QsaKey16,
+        SettingsField::PromptSliceMs,
+    };
+    const std::vector<SettingsField> prompts = {
+        SettingsField::PromptK8,   SettingsField::PromptR16, SettingsField::PromptHc2, SettingsField::PromptGdnc,
+        SettingsField::PromptK4x2, SettingsField::PromptA16, SettingsField::PromptK8Min,
     };
     // Configuration: its rows, then the settings for 64 GB machines, a
     // part with a button rather than a setting of its own, last.
     {
         const Widget* column = page.card("Configuration");
         NIBBLER_VERIFY(column != nullptr);
-        const std::vector<SettingsField> fields = { SettingsField::Ctx,       SettingsField::Slots,
-                                                    SettingsField::KvGib,     SettingsField::Snapshots,
-                                                    SettingsField::TablesGpu, SettingsField::W4File };
+        const std::vector<SettingsField> fields = { SettingsField::Ctx, SettingsField::Slots,
+                                                    SettingsField::KvGib, SettingsField::Snapshots,
+                                                    SettingsField::TablesGpu };
         if (column) {
             const std::vector<Widget*>& parts = column->children();
             NIBBLER_COMPARE(parts.size(), fields.size() + 2);
@@ -594,20 +603,59 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
     NIBBLER_VERIFY(page.presetBox() != nullptr);
     NIBBLER_VERIFY(page.presetBox()->parentWidget() == speedHead);
     // Opened, the card as the others.
+    // Opened: the notes on the side file first -- off, and a wrong W4
+    // file; left out while neither is so -- then the rows.
     speedHead->setOpen(true);
-    checkCard("Performance", performance);
+    {
+        const std::vector<Widget*>& parts = page.card("Performance")->children();
+        NIBBLER_COMPARE(parts.size(), performance.size() + 3);
+        for (size_t i = 0; i < performance.size() && i + 3 < parts.size(); ++i) {
+            NIBBLER_DATA_ROW("Performance " + std::to_string(i));
+            NIBBLER_VERIFY(parts[i + 3] == page.row(performance[i]));
+        }
+        NIBBLER_VERIFY(!page.sideFileOffShown());
+        NIBBLER_VERIFY(!page.w4FileWrongShown());
+        NIBBLER_COMPARE(page.performanceStatus(), std::string());
+    }
+    // The side file's section: its card -- the switch, the file's state
+    // with the way to the setup, the W4 file -- and the options that need
+    // it.
+    {
+        const Widget* column = page.card("Side file");
+        NIBBLER_VERIFY(column != nullptr);
+        if (column) {
+            const std::vector<Widget*>& parts = column->children();
+            NIBBLER_COMPARE(parts.size(), static_cast<size_t>(4));
+            if (parts.size() == 4) {
+                NIBBLER_VERIFY(parts[1] == page.row(SettingsField::W4));
+                NIBBLER_VERIFY(parts[3] == page.row(SettingsField::W4File));
+            }
+        }
+    }
+    checkCard("Prompt options that need it", prompts);
+    NIBBLER_VERIFY(page.card("Side file")->parentWidget() == page.card("Prompt options that need it")->parentWidget());
+    NIBBLER_VERIFY(page.card("Side file")->parentWidget() != page.card("Performance")->parentWidget());
 
     page.setSection(0);
     NIBBLER_COMPARE(page.section(), 0);
     NIBBLER_VERIFY(f.optionsKnown());
     MainThread::drain();
-    for (const SettingsField field : { SettingsField::PromptChunk, SettingsField::Kv8,
+    for (const SettingsField field : performance) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(shown(page.row(field)));
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(field), std::string());
+    }
+    for (const SettingsField field : prompts) {
+        NIBBLER_DATA_ROW("not in Model " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!shown(page.row(field)));
+    }
+    page.setSection(1);
+    for (const SettingsField field : { SettingsField::W4, SettingsField::W4File, SettingsField::PromptK8,
                                        SettingsField::PromptR16, SettingsField::PromptGdnc,
                                        SettingsField::PromptK4x2, SettingsField::PromptA16,
-                                       SettingsField::PromptK8Min, SettingsField::CopyWide,
-                                       SettingsField::SnapStride, SettingsField::HostCacheGib,
-                                       SettingsField::QsaKey16, SettingsField::PromptSliceMs }) {
-        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+                                       SettingsField::PromptK8Min }) {
+        NIBBLER_DATA_ROW("W4 " + std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(shown(page.row(field)));
         NIBBLER_VERIFY(page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field), std::string());
@@ -618,6 +666,7 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
     NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
     NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), std::string());
     // Closed again: hidden with the card.
+    page.setSection(0);
     speedHead->setOpen(false);
     NIBBLER_VERIFY(!shown(page.row(SettingsField::PromptChunk)));
     NIBBLER_VERIFY(!shown(page.row(SettingsField::QsaKey16)));
@@ -2119,4 +2168,424 @@ NIBBLER_TEST_CASE(theMemoryCardNeedsAServerWithTheDryRun)
     setSlots(page, 2);
     NIBBLER_VERIFY(page.save());
     NIBBLER_COMPARE(f.saved().slots, 2);
+}
+
+// ---------------------------------------------------------------------
+// The W4 side file's section
+// ---------------------------------------------------------------------
+
+namespace {
+
+const std::string kSideFileBody(64, 'w');
+
+// models.json with the side file among its files, as the server's lists
+// it; the controller looks again.
+void listSideFile(Fixture& f)
+{
+    const std::string& body = kSideFileBody;
+    writeFile(f.root + "/models.json",
+              R"({"format": 1, "files": [{"dir": "w4", "name": "dense-nvfp4.safetensors", "size": )"
+                  + std::to_string(body.size()) + R"(, "sha256": ")" + Sha256::hex(body.data(), body.size())
+                  + R"(", "source": {"repo": "example/w4", "commit": "0123456789abcdef", "path": "w4.safetensors"}}]})");
+    f.controller->reinspect();
+    MainThread::drain();
+}
+
+void putSideFile(Fixture& f, const std::string& body)
+{
+    writeFile(f.root + "/models/w4/dense-nvfp4.safetensors", body);
+    f.controller->reinspect();
+    MainThread::drain();
+}
+
+const std::vector<SettingsField>& needingSideFile()
+{
+    static const std::vector<SettingsField> fields = {
+        SettingsField::PromptK8,   SettingsField::PromptR16, SettingsField::PromptHc2, SettingsField::PromptGdnc,
+        SettingsField::PromptK4x2, SettingsField::PromptA16, SettingsField::PromptK8Min,
+    };
+    return fields;
+}
+
+bool contains(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
+
+} // namespace
+
+// The options that act on the 8-bit prompt path, which needs the side
+// file: off -- their switches as saved, greyed -- and saying why while the
+// file is not there (or not the size it should be) and while the switch
+// turns it off; on with the file there and the switch on. Their values
+// stay through it all, saved as they were.
+NIBBLER_TEST_CASE(theOptionsThatNeedTheSideFileAreOffWithoutIt)
+{
+    Fixture f(kSaved);
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    page.setSection(1);
+    // No side file in models.json: nothing to say, everything on.
+    for (const SettingsField field : needingSideFile()) {
+        NIBBLER_DATA_ROW("unlisted " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+    }
+
+    // Listed, not there.
+    listSideFile(f);
+    NIBBLER_VERIFY(f.controller->installation().hasSideFile());
+    const auto checkOff = [&](const std::string& why, const char* label) {
+        for (const SettingsField field : needingSideFile()) {
+            NIBBLER_DATA_ROW(std::string(label) + " " + std::to_string(static_cast<int>(field)));
+            NIBBLER_VERIFY(!page.row(field)->isEnabled());
+            NIBBLER_VERIFY(contains(page.rowMessage(field), why));
+            // Its value as saved, shown greyed.
+            NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
+        }
+        // Those that act without it, untouched.
+        NIBBLER_VERIFY(page.row(SettingsField::Kv8)->isEnabled());
+        NIBBLER_VERIFY(page.row(SettingsField::QsaKey16)->isEnabled());
+    };
+    checkOff("No effect until the 4-bit side file is downloaded", "missing");
+    NIBBLER_VERIFY(contains(page.sideFileState(), "Side file not downloaded"));
+    NIBBLER_VERIFY(contains(page.sideFileState(), "13-20 %"));
+    NIBBLER_VERIFY(page.sideFileSetupShown());
+    // The switch itself stays on: it is what is wanted.
+    NIBBLER_VERIFY(page.row(SettingsField::W4)->isEnabled());
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::W4)->isOn());
+
+    // There, but not the size it should be: not there as far as the
+    // server's check goes.
+    putSideFile(f, std::string(10, 'x'));
+    checkOff("No effect until the 4-bit side file is downloaded", "wrong size");
+
+    // There: on.
+    putSideFile(f, kSideFileBody);
+    for (const SettingsField field : needingSideFile()) {
+        NIBBLER_DATA_ROW("present " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(field), std::string());
+        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
+    }
+    NIBBLER_VERIFY(contains(page.sideFileState(), "In place"));
+    NIBBLER_VERIFY(!page.sideFileSetupShown());
+    NIBBLER_VERIFY(!page.sideFileOffShown());
+
+    // Turned off: off again, saying so, and the Performance card says it
+    // too, in its header.
+    page.toggleSwitch(SettingsField::W4)->setOn(false);
+    checkOff("No effect while the 4-bit side file is off", "off");
+    NIBBLER_VERIFY(contains(page.sideFileState(), "Side file off"));
+    NIBBLER_VERIFY(contains(page.sideFileState(), "13-20 %"));
+    NIBBLER_VERIFY(page.sideFileOffShown());
+    NIBBLER_COMPARE(page.performanceStatus(), DisplayText::sideFileOffTitle());
+    // Saved: w4 off, the options' values as they were.
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!f.saved().w4);
+    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"w4\": false"));
+    for (const char* key : { "\"promptR16\": true", "\"promptHc2\": true", "\"promptGdnc\": true",
+                             "\"promptA16\": true", "\"promptK8Min\": 0", "\"promptK8\": \"on\"" }) {
+        NIBBLER_DATA_ROW(key);
+        NIBBLER_VERIFY(contains(readFile(f.settingsFile()), key));
+    }
+    checkOff("No effect while the 4-bit side file is off", "off, saved");
+
+    // On again: every option back as it was.
+    page.toggleSwitch(SettingsField::W4)->setOn(true);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(f.saved().w4);
+    NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "\"w4\""));
+    const ServerSettings saved = f.saved();
+    NIBBLER_VERIFY(saved.promptR16 && saved.promptHc2 && saved.promptGdnc && saved.promptK4x2 && saved.promptA16);
+    NIBBLER_VERIFY(saved.promptK8Min == std::optional<int>(0));
+    for (const SettingsField field : needingSideFile()) {
+        NIBBLER_DATA_ROW("on again " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
+    }
+    NIBBLER_VERIFY(!page.sideFileOffShown());
+    NIBBLER_COMPARE(page.performanceStatus(), std::string());
+}
+
+// A W4 file of the user's own that is there counts as the side file: the
+// options act with it, the models folder's missing.
+NIBBLER_TEST_CASE(aW4FileOfOnesOwnIsTheSideFile)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    listSideFile(f);
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptR16)->isEnabled());
+    const std::string own = f.dir.path() + "/elsewhere/dense-nvfp4.safetensors";
+    writeFile(own, kSideFileBody);
+    typeInto(page, SettingsField::W4File, Paths::toNative(own));
+    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptR16), std::string());
+    NIBBLER_VERIFY(contains(page.sideFileState(), "In place"));
+    // A path to nothing does not.
+    typeInto(page, SettingsField::W4File, Paths::toNative(f.dir.path() + "/nothing.safetensors"));
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptR16)->isEnabled());
+}
+
+namespace {
+
+// A path with forward slashes, as JSON takes it without escapes.
+std::string forward(std::string path)
+{
+    for (char& c : path)
+        if (c == '\\')
+            c = '/';
+    return path;
+}
+
+void collectButtons(Widget* widget, std::vector<PushButton*>& found)
+{
+    for (Widget* child : widget->children()) {
+        if (auto* button = dynamic_cast<PushButton*>(child))
+            found.push_back(button);
+        collectButtons(child, found);
+    }
+}
+
+std::vector<PushButton*> buttonsIn(Widget* root)
+{
+    std::vector<PushButton*> found;
+    if (root)
+        collectButtons(root, found);
+    return found;
+}
+
+} // namespace
+
+// Browse picks a folder: the side file in it -- by its name, else the one
+// .safetensors of its size -- becomes the W4 file, its full path; a folder
+// of a checkpoint's shards gives none, and the row says why, the field as
+// it was. Browse opens in the W4 file's folder, else the models folder's
+// w4, else the models folder.
+NIBBLER_TEST_CASE(browsingPicksAFolderAndTakesTheSideFileInIt)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    listSideFile(f);
+    page.setSection(page.sideFileSection());
+    NIBBLER_COMPARE(page.sectionTitle(page.sideFileSection()), std::string("W4 side file"));
+    // Nothing chosen, no models\w4 yet: the models folder.
+    NIBBLER_COMPARE(Paths::toNative(page.w4StartFolder()), Paths::toNative(f.root + "/models"));
+
+    // Its own name.
+    const std::string named = f.dir.path() + "/named";
+    writeFile(named + "/dense-nvfp4.safetensors", kSideFileBody);
+    writeFile(named + "/readme.txt", "x");
+    page.useW4Folder(named);
+    NIBBLER_COMPARE(Paths::toNative(page.form().w4File), Paths::toNative(named + "/dense-nvfp4.safetensors"));
+    NIBBLER_COMPARE(page.textField(SettingsField::W4File)->text(), page.form().w4File);
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), std::string());
+    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(contains(page.sideFileState(), "In place at the W4 file's path"));
+    // Browse opens where it is now.
+    NIBBLER_COMPARE(Paths::toNative(page.w4StartFolder()), Paths::toNative(named));
+
+    // Another name, the side file's size.
+    const std::string sized = f.dir.path() + "/sized";
+    writeFile(sized + "/w4-copy.safetensors", kSideFileBody);
+    writeFile(sized + "/other.safetensors", std::string(65, 'o'));
+    page.useW4Folder(sized);
+    const std::string sizedFile = Paths::toNative(sized + "/w4-copy.safetensors");
+    NIBBLER_COMPARE(Paths::toNative(page.form().w4File), sizedFile);
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), std::string());
+
+    // The checkpoint's folder: no side file, the field as it was.
+    const std::string checkpoint = f.dir.path() + "/nvidia-Qwen4-35B-NVFP4";
+    for (int i = 1; i <= 4; ++i)
+        writeFile(checkpoint + "/model-0000" + std::to_string(i) + "-of-00004.safetensors", std::string(100 + i, 's'));
+    page.useW4Folder(checkpoint);
+    NIBBLER_COMPARE(Paths::toNative(page.form().w4File), sizedFile);
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File),
+                    "No W4 side file in this folder: it is dense-nvfp4.safetensors (" + DisplayText::bytes(64)
+                        + "). The checkpoint's model-*.safetensors files are not a side file.");
+    // The options still act: the W4 file is what it was.
+    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    // Gone with the next edit.
+    typeInto(page, SettingsField::W4File, sizedFile);
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), std::string());
+
+    // Two of the size: the one named as the side file is.
+    const std::string two = f.dir.path() + "/two";
+    writeFile(two + "/a.safetensors", kSideFileBody);
+    writeFile(two + "/dense-nvfp4.safetensors", kSideFileBody);
+    page.useW4Folder(two);
+    NIBBLER_COMPARE(Paths::toNative(page.form().w4File), Paths::toNative(two + "/dense-nvfp4.safetensors"));
+    // Neither named so: which one is not guessed.
+    const std::string neither = f.dir.path() + "/neither";
+    writeFile(neither + "/a.safetensors", kSideFileBody);
+    writeFile(neither + "/b.safetensors", kSideFileBody);
+    page.useW4Folder(neither);
+    NIBBLER_COMPARE(Paths::toNative(page.form().w4File), Paths::toNative(two + "/dense-nvfp4.safetensors"));
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File),
+                    std::string("More than one file in this folder has the W4 side file's size (a.safetensors, "
+                                "b.safetensors): enter the full path of the one to use."));
+
+    // Saved as the file's path.
+    NIBBLER_VERIFY(page.saveButton()->isEnabled());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(Paths::toNative(f.saved().w4File), Paths::toNative(two + "/dense-nvfp4.safetensors"));
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), std::string());
+
+    // A folder typed: taken, and saved as the side file in it.
+    typeInto(page, SettingsField::W4File, Paths::toNative(named));
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), std::string());
+    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(Paths::toNative(f.saved().w4File), Paths::toNative(named + "/dense-nvfp4.safetensors"));
+    NIBBLER_COMPARE(Paths::toNative(page.textField(SettingsField::W4File)->text()),
+                    Paths::toNative(named + "/dense-nvfp4.safetensors"));
+
+    // Empty again, the models folder's w4 there: Browse opens in it.
+    typeInto(page, SettingsField::W4File, "");
+    putSideFile(f, kSideFileBody);
+    NIBBLER_COMPARE(Paths::toNative(page.w4StartFolder()), Paths::toNative(f.root + "/models/w4"));
+}
+
+// settings.json naming a checkpoint's shard as the W4 file, as a file
+// dialog let it be picked: the row says it is not the side file, the
+// options that need it are off and name it, the Performance card warns as
+// it does with the side file off, Save waits -- and Home's controller
+// knows. A folder with the side file puts it right.
+NIBBLER_TEST_CASE(aCheckpointShardAsTheW4FileIsAWrongW4File)
+{
+    Fixture f(kSaved);
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    const std::string shard = forward(f.dir.path()) + "/nvidia-Qwen4-35B-NVFP4/model-00001-of-00004.safetensors";
+    writeFile(shard, std::string(100, 's'));
+    std::string settings = kSaved;
+    settings.replace(settings.find('{'), 1, "{\n  \"w4File\": \"" + shard + "\",");
+    writeFile(f.settingsFile(), settings);
+    listSideFile(f);
+    page.setSection(page.sideFileSection());
+    NIBBLER_COMPARE(Paths::toNative(page.form().w4File), Paths::toNative(shard));
+
+    const std::string problem = "This is not the W4 side file: it has 100 bytes; dense-nvfp4.safetensors has "
+                                + std::to_string(kSideFileBody.size()) + ". Checkpoint files don't work here.";
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), problem);
+    NIBBLER_VERIFY(page.textField(SettingsField::W4File)->isInvalid());
+    for (const SettingsField field : needingSideFile()) {
+        NIBBLER_DATA_ROW("wrong " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!page.row(field)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(field), std::string("No effect while the W4 file is not the 4-bit side file "
+                                                            "(model-00001-of-00004.safetensors): the 8-bit prompt "
+                                                            "path needs the side file."));
+        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
+    }
+    NIBBLER_VERIFY(contains(page.sideFileState(),
+                            "Wrong W4 file: model-00001-of-00004.safetensors is not the side file"));
+    NIBBLER_VERIFY(contains(page.sideFileState(), "13-20 %"));
+    NIBBLER_VERIFY(!page.sideFileSetupShown());
+    NIBBLER_VERIFY(page.w4FileWrongShown());
+    NIBBLER_VERIFY(!page.sideFileOffShown());
+    NIBBLER_COMPARE(page.performanceStatus(), DisplayText::w4FileWrongTitle());
+    NIBBLER_VERIFY(DisplayText::w4FileWrongDetail().find("13-20 %") != std::string::npos);
+    // "Show the W4 file" asks for the section.
+    int asked = 0;
+    ScopedConnection connection = page.w4FileRequested.connect([&asked] { ++asked; });
+    for (PushButton* button : buttonsIn(page.card("Performance")))
+        if (button->text() == "Show the W4 file")
+            button->clicked.emit();
+    NIBBLER_COMPARE(asked, 1);
+    // The controller knows too: Home's note.
+    NIBBLER_VERIFY(f.controller->installation().w4FileWrong());
+    NIBBLER_COMPARE(f.controller->installation().w4FileProblem, problem);
+
+    // The models folder's side file there changes nothing: the server is
+    // told to read the W4 file.
+    putSideFile(f, kSideFileBody);
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(page.w4FileWrongShown());
+
+    // Save waits, as for any field with a problem.
+    page.toggleSwitch(SettingsField::Kv8)->setOn(false);
+    NIBBLER_VERIFY(!page.saveButton()->isEnabled());
+    NIBBLER_VERIFY(!page.save());
+    NIBBLER_VERIFY(f.saved().kv8);
+
+    // Turned off, the side file's off note instead.
+    page.toggleSwitch(SettingsField::W4)->setOn(false);
+    NIBBLER_VERIFY(!page.w4FileWrongShown());
+    NIBBLER_VERIFY(page.sideFileOffShown());
+    page.toggleSwitch(SettingsField::W4)->setOn(true);
+
+    // The models folder's w4 picked: put right.
+    page.useW4Folder(f.root + "/models/w4");
+    NIBBLER_COMPARE(Paths::toNative(page.form().w4File), Paths::toNative(f.root + "/models/w4/dense-nvfp4.safetensors"));
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), std::string());
+    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(!page.w4FileWrongShown());
+    NIBBLER_COMPARE(page.performanceStatus(), std::string());
+    NIBBLER_VERIFY(page.saveButton()->isEnabled());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!f.saved().kv8);
+    NIBBLER_VERIFY(!f.controller->installation().w4FileWrong());
+}
+
+// A server with the newer defaults: the eight switches on where
+// settings.json leaves them out, off saved as false and on as the key's
+// leaving; the tables in the share take the wide rounds and the index copy
+// off with them.
+NIBBLER_TEST_CASE(aServerWithTheNewerDefaultsShowsThemOn)
+{
+    Fixture f({}, "newdefaults");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+    NIBBLER_VERIFY(f.controller->serverHasNewDefaults());
+    for (const SettingsField field : { SettingsField::Kv8, SettingsField::PromptR16, SettingsField::PromptHc2,
+                                       SettingsField::PromptGdnc, SettingsField::PromptA16, SettingsField::CopyWide,
+                                       SettingsField::SnapStride, SettingsField::QsaKey16 }) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
+        NIBBLER_VERIFY(page.form().isDefault(field));
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+    }
+    NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
+    NIBBLER_VERIFY(!page.resetAllButton()->isEnabled());
+
+    // Off: saved as false.
+    page.toggleSwitch(SettingsField::Kv8)->setOn(false);
+    NIBBLER_VERIFY(!page.form().isDefault(SettingsField::Kv8));
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"kv8\": false"));
+    NIBBLER_VERIFY(!f.controller->installation().settings.kv8);
+    // On: the key leaves.
+    page.toggleSwitch(SettingsField::Kv8)->setOn(true);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "kv8"));
+    NIBBLER_VERIFY(f.controller->installation().settings.kv8);
+
+    // The tables in the share: the wide rounds and the index copy go off
+    // with them, their default there; nothing written for them.
+    page.toggleSwitch(SettingsField::TablesGpu)->setOn(true);
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::CopyWide)->isOn());
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::QsaKey16)->isOn());
+    NIBBLER_VERIFY(page.form().isDefault(SettingsField::CopyWide));
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"tablesGpu\": true"));
+    NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "copyWide"));
+    NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "qsaKey16"));
+    NIBBLER_VERIFY(!f.controller->installation().settings.copyWide);
+    // Turned on there: written.
+    page.toggleSwitch(SettingsField::CopyWide)->setOn(true);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"copyWide\": 128"));
+    // Out of the share: on is the default again, and the key goes.
+    page.toggleSwitch(SettingsField::TablesGpu)->setOn(false);
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::CopyWide)->isOn());
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::QsaKey16)->isOn());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "copyWide"));
+    NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "tablesGpu"));
 }

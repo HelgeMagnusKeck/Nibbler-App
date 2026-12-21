@@ -489,22 +489,32 @@ std::string fileEntry(const std::string& dir, const std::string& name, const std
 }
 
 const std::string kNvidiaShard(3000, 'n');
-const std::string kRadixShard(2000, 'r');
+// The other checkpoint older server packages offered (11 shards), no
+// longer supported.
+const std::string kOlderShard(2000, 'r');
 const std::string kDrafter(500, 'd');
 
-// models.json for an installation at `root`: with the choice of NVIDIA's
-// and RadixArk's checkpoints, or as packages before it had none.
-void writeManifest(const std::string& root, bool withChoice)
+// The models.json of a server package: as packages have it now (NVIDIA's
+// checkpoint in "files" and as the one choice), as packages from 0.3.1
+// had it (a second choice, the older checkpoint, in "files" as well), or
+// as packages before them (no choice, the older checkpoint in "files").
+enum class Package { Current, WithOlder, BeforeChoice };
+
+void writeManifest(const std::string& root, Package package)
 {
+    const std::string nvidia = fileEntry("qwen4-nvfp4", "model-00001-of-00004.safetensors", kNvidiaShard);
+    const std::string older = fileEntry("qwen4-nvfp4", "model-00001-of-00011.safetensors", kOlderShard);
     std::string json = R"({"format": 1, "files": [)" + fileEntry("dflash2", "model.safetensors", kDrafter)
-                     + ", " + fileEntry("qwen4-nvfp4", "model-00001-of-00011.safetensors", kRadixShard)
-                     + "]";
-    if (withChoice)
+                     + ", " + (package == Package::Current ? nvidia : older) + "]";
+    if (package != Package::BeforeChoice)
         json += R"(, "checkpoints": {"dir": "qwen4-nvfp4", "default": "nvidia", "choices": [)"
                 R"({"id": "nvidia", "name": "NVIDIA", "detail": "NVIDIA's own quantization.", "files": [)"
-              + fileEntry("qwen4-nvfp4", "model-00001-of-00004.safetensors", kNvidiaShard) + "]}, "
-              + R"({"id": "radixark", "name": "RadixArk", "detail": "The one used until now.", "files": [)"
-              + fileEntry("qwen4-nvfp4", "model-00001-of-00011.safetensors", kRadixShard) + "]}]}";
+              + nvidia + "]}";
+    if (package == Package::WithOlder)
+        json += R"(, {"id": "older", "name": "Older", "detail": "The one used until now.", "files": [)" + older
+              + "]}";
+    if (package != Package::BeforeChoice)
+        json += "]}";
     writeText(root + "/models.json", json + "}");
 }
 
@@ -542,11 +552,12 @@ bool anyLabelStartsWith(Widget* root, const std::string& start, bool mustBeShown
 
 } // namespace
 
-// Without a choice in models.json the Model step is as it was; with one,
-// its options come first -- the default marked and taken, the size of
-// each -- and picking the one not installed while the other is says what
-// happens.
-NIBBLER_TEST_CASE(theSetupOffersTheCheckpointsTheManifestHas)
+// The Model step offers no choice of checkpoint: only NVIDIA's is
+// installed, also where an older package's models.json offers another.
+// An installation with only that other one has no model in place; the
+// download is NVIDIA's, and once it is in place the other's files are gone
+// from Nibbler's folder.
+NIBBLER_TEST_CASE(theSetupOffersOnlyTheDefaultCheckpoint)
 {
     TempDir dir("nibbler-setup");
     SettingsManager settings(dir.path() + "/settings.db");
@@ -554,7 +565,7 @@ NIBBLER_TEST_CASE(theSetupOffersTheCheckpointsTheManifestHas)
     settings.server()->setInstallFolder(root);
     writeText(root + "/bin/nibbler.exe", "not a program");
     writeText(root + "/package.json", R"({"version": "0.3.1", "commit": "abc1234"})");
-    writeManifest(root, false);
+    writeManifest(root, Package::BeforeChoice);
 
     ServerController controller(settings.server());
     SetupPage page(&controller, settings.server(), nullptr);
@@ -567,78 +578,286 @@ NIBBLER_TEST_CASE(theSetupOffersTheCheckpointsTheManifestHas)
     NIBBLER_VERIFY(shown(radio(&page, "Download the model"), &page));
     NIBBLER_VERIFY(shown(button(&page, "Download"), &page));
 
-    // The server's next package: the choice, NVIDIA taken, as nothing is
-    // in place.
-    writeManifest(root, true);
+    // A package that offers the older checkpoint too: NVIDIA's only, and
+    // no choice shown.
+    for (const Package package : { Package::WithOlder, Package::Current }) {
+        NIBBLER_DATA_ROW(package == Package::WithOlder ? "with the older one" : "current");
+        writeManifest(root, package);
+        controller.reinspect();
+        page.activateLayout();
+        const auto& manifest = controller.installation().manifest;
+        NIBBLER_VERIFY(manifest && manifest->checkpoints);
+        NIBBLER_COMPARE(manifest->checkpoints->choices.size(), size_t(1));
+        NIBBLER_COMPARE(controller.installation().checkpoint, std::string("nvidia"));
+        NIBBLER_VERIFY(radio(&page, "Older") == nullptr);
+        NIBBLER_VERIFY(!shown(radio(&page, "NVIDIA"), &page));
+        NIBBLER_VERIFY(!anyLabelStartsWith(&page, "Recommended", true));
+        NIBBLER_VERIFY(!anyLabelStartsWith(&page, "NVIDIA's own quantization.", true));
+        // The download is NVIDIA's.
+        NIBBLER_VERIFY(anyLabelStartsWith(&page, DisplayText::bytes(3500) + " from Hugging Face", true));
+        NIBBLER_VERIFY(shown(button(&page, "Download"), &page));
+    }
+
+    // The older checkpoint in Nibbler's folder, as an older package's
+    // setup left it: no model in place, the download offered.
+    writeManifest(root, Package::WithOlder);
+    const std::string olderShard = root + "/models/qwen4-nvfp4/model-00001-of-00011.safetensors";
+    writeText(olderShard, kOlderShard);
+    writeText(root + "/models/dflash2/model.safetensors", kDrafter);
     controller.reinspect();
     page.activateLayout();
-    RadioButton* nvidia = radio(&page, "NVIDIA");
-    RadioButton* radix = radio(&page, "RadixArk");
-    NIBBLER_VERIFY(nvidia && radix);
-    NIBBLER_VERIFY(shown(nvidia, &page) && shown(radix, &page));
-    NIBBLER_VERIFY(nvidia->isChecked());
-    NIBBLER_VERIFY(!radix->isChecked());
-    // Above the source of the files.
-    std::vector<Widget*> all;
-    collect(static_cast<Widget*>(&page), all);
-    const auto at = [&all](const Widget* w) { return std::find(all.begin(), all.end(), w) - all.begin(); };
-    NIBBLER_VERIFY(at(radix) < at(radio(&page, "Download the model")));
-    std::vector<Label*> recommended;
-    for (Label* label : [&] { std::vector<Label*> l; collect(&page, l); return l; }())
-        if (label->text() == "Recommended" && shown(label, &page))
-            recommended.push_back(label);
-    NIBBLER_COMPARE(recommended.size(), size_t(1));
-    NIBBLER_VERIFY(at(recommended.front()) > at(nvidia) && at(recommended.front()) < at(radix));
-    NIBBLER_VERIFY(labelSaying(&page, "NVIDIA's own quantization.") != nullptr);
-    NIBBLER_VERIFY(shown(labelSaying(&page, DisplayText::bytes(3000)), &page));
-    NIBBLER_VERIFY(shown(labelSaying(&page, DisplayText::bytes(2000)), &page));
-    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "NVIDIA's files", true));
-    // The setup's window (NibblerApp, 820 high under a 32 px title bar)
-    // still has room for an info bar of two lines.
+    NIBBLER_VERIFY(!controller.installation().modelsComplete());
+    NIBBLER_VERIFY(!shown(labelSaying(&page, "The model is in place"), &page));
+    NIBBLER_VERIFY(shown(radio(&page, "Download the model"), &page));
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, DisplayText::bytes(3000) + " still to get from Hugging Face", true));
+    NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
     NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
-    // The download is NVIDIA's.
-    NIBBLER_VERIFY(anyLabelStartsWith(&page, DisplayText::bytes(3500) + " from Hugging Face", true));
 
-    // RadixArk in place, from a folder: it is the one taken, and marked.
-    const std::string source = dir.path() + "/Earlier";
-    writeText(source + "/model-00001-of-00011.safetensors", kRadixShard);
-    writeText(source + "/model.safetensors", kDrafter);
+    // NVIDIA's files from a folder: in place, and the older shard gone.
+    const std::string source = dir.path() + "/Mine";
+    writeText(source + "/model-00001-of-00004.safetensors", kNvidiaShard);
     bool finished = false;
     ScopedConnection connection =
         controller.modelInstallFinished.connect([&](const ModelInstallResult&) { finished = true; });
-    NIBBLER_VERIFY(controller.installModels(source, "radixark"));
+    NIBBLER_VERIFY(!controller.installModels(source, "older"));
+    NIBBLER_VERIFY(controller.installModels(source));
     NIBBLER_VERIFY(waitFor([&finished] { return finished; }));
     page.activateLayout();
     NIBBLER_VERIFY(controller.installation().modelsComplete());
-    NIBBLER_VERIFY(radix->isChecked());
-    NIBBLER_VERIFY(shown(labelSaying(&page, "Installed \xc2\xb7 " + DisplayText::bytes(2000)), &page));
+    NIBBLER_COMPARE(controller.installation().checkpoint, std::string("nvidia"));
+    NIBBLER_VERIFY(Paths::isFile(root + "/models/qwen4-nvfp4/model-00001-of-00004.safetensors"));
+    NIBBLER_VERIFY(!Paths::isFile(olderShard));
     NIBBLER_VERIFY(shown(labelSaying(&page, "The model is in place"), &page));
-    NIBBLER_VERIFY(!shown(radio(&page, "Download the model"), &page));
-    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "NVIDIA's files", true));
+    NIBBLER_VERIFY(!shown(radio(&page, "NVIDIA"), &page));
+    NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
+}
 
-    // NVIDIA picked: a switch, said plainly, with its download.
-    nvidia->setChecked(true);
+namespace {
+
+const std::string kSideFile(700, 'w');
+
+CheckBox* checkBox(Widget* root, const std::string& text)
+{
+    std::vector<CheckBox*> boxes;
+    collect(root, boxes);
+    for (CheckBox* box : boxes)
+        if (box->text() == text)
+            return box;
+    return nullptr;
+}
+
+bool installAndWait(ServerController& controller, const std::string& source)
+{
+    bool finished = false;
+    bool ok = false;
+    ScopedConnection connection = controller.modelInstallFinished.connect([&](const ModelInstallResult& r) {
+        ok = r.ok;
+        finished = true;
+    });
+    if (!controller.installModels(source))
+        return false;
+    return waitFor([&finished] { return finished; }) && ok;
+}
+
+} // namespace
+
+// The Model step's choice of the dense W4 side file, where models.json
+// has one: ticked by default, its size in the download; unticked, saved at
+// once (settings.json "w4": false), the model is in place without it and
+// a file there stays; ticked again, the step offers its download -- a
+// Download, not a Resume -- and Next waits for it.
+NIBBLER_TEST_CASE(theSetupLetsTheSideFileBeLeftOut)
+{
+    TempDir dir("nibbler-setup");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    writeText(root + "/bin/nibbler.exe", "not a program");
+    writeText(root + "/package.json", R"({"version": "0.4.9", "commit": "abc1234"})");
+    writeManifest(root, Package::Current);
+    {
+        std::string manifest;
+        Paths::readFile(root + "/models.json", &manifest);
+        manifest.replace(manifest.find("], \"checkpoints\""), 1,
+                         ", " + fileEntry("w4", "dense-nvfp4.safetensors", kSideFile) + "]");
+        writeText(root + "/models.json", manifest);
+    }
+
+    ServerController controller(settings.server());
+    SetupPage page(&controller, settings.server(), nullptr);
+    page.setGeometry(Rect(0, 0, 900, 680));
+    page.showStep(SetupPage::ModelStep);
     page.activateLayout();
-    NIBBLER_VERIFY(nvidia->isChecked());
-    NIBBLER_VERIFY(anyLabelStartsWith(&page, "NVIDIA's files (" + DisplayText::bytes(3000)
-                                                 + ") are downloaded, and RadixArk's files are "
-                                                   "removed",
-                                      true));
-    NIBBLER_VERIFY(!shown(labelSaying(&page, "The model is in place"), &page));
-    NIBBLER_VERIFY(shown(radio(&page, "Download the model"), &page));
-    NIBBLER_VERIFY(shown(button(&page, "Download"), &page));
-    NIBBLER_VERIFY(button(&page, "Download")->isEnabled());
+    CheckBox* side = checkBox(&page, "4-bit side file for faster writing");
+    NIBBLER_VERIFY(side && shown(side, &page));
+    NIBBLER_VERIFY(side->isChecked());
+    // Beside it, always, what going without it costs.
+    NIBBLER_VERIFY(shown(labelSaying(&page, DisplayText::sideFile(true, false, 700, true)), &page));
+    NIBBLER_VERIFY(DisplayText::sideFile(true, false, 700, true)
+                   == DisplayText::bytes(700) + " from Hugging Face, with the model's files. "
+                          + DisplayText::sideFileCost());
+    NIBBLER_VERIFY(labelSaying(&page, DisplayText::sideFile(true, false, 700, true))->textRole() == TextRole::Secondary);
+    // NVIDIA's shard, the drafter and the side file.
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, DisplayText::bytes(3500 + 700) + " from Hugging Face", true));
+    // The setup's window still has room for an info bar of two lines.
     NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
-    // Next waits for the switch: going on would end the setup with
-    // RadixArk still the one installed.
-    NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
 
-    // And back: nothing to do.
-    radix->setChecked(true);
+    // Unticked: saved at once, and the download is the rest.
+    side->setChecked(false);
     page.activateLayout();
-    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "NVIDIA's files", true));
+    NIBBLER_VERIFY(!controller.installation().sideFileWanted());
+    NIBBLER_VERIFY(!ServerInstallation::readSettings(controller.layout()).w4);
+    // Beside it, what that costs, as a warning.
+    const std::string offLine = DisplayText::sideFile(false, false, 700, true) + " " + DisplayText::sideFileOffWarning();
+    NIBBLER_VERIFY(offLine.find("13-20 % slower") != std::string::npos);
+    NIBBLER_VERIFY(shown(labelSaying(&page, offLine), &page));
+    NIBBLER_VERIFY(labelSaying(&page, offLine)->textRole() == TextRole::Caution);
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, DisplayText::bytes(3500) + " from Hugging Face", true));
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
+
+    // The model from a folder without the side file: in place, Next on.
+    const std::string source = dir.path() + "/Earlier";
+    writeText(source + "/model-00001-of-00004.safetensors", kNvidiaShard);
+    writeText(source + "/model.safetensors", kDrafter);
+    NIBBLER_VERIFY(installAndWait(controller, source));
+    page.activateLayout();
+    NIBBLER_VERIFY(controller.installation().modelsComplete());
     NIBBLER_VERIFY(shown(labelSaying(&page, "The model is in place"), &page));
     NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
+    NIBBLER_VERIFY(!side->isChecked());
+    NIBBLER_VERIFY(side->isEnabled());
+
+    // Ticked again: needed, so the step offers its download, and waits.
+    side->setChecked(true);
+    page.activateLayout();
+    NIBBLER_VERIFY(controller.installation().sideFileWanted());
+    NIBBLER_VERIFY(!controller.installation().modelsComplete());
+    NIBBLER_VERIFY(!shown(labelSaying(&page, "The model is in place"), &page));
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, DisplayText::bytes(700) + " still to get from Hugging Face", true));
+    PushButton* download = button(&page, "Download");
+    NIBBLER_VERIFY(download && shown(download, &page) && download->isEnabled());
+    NIBBLER_VERIFY(button(&page, "Resume") == nullptr || !shown(button(&page, "Resume"), &page));
+    NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
+
+    // Its file found: in place with it.
+    writeText(source + "/dense-nvfp4.safetensors", kSideFile);
+    NIBBLER_VERIFY(installAndWait(controller, source));
+    page.activateLayout();
+    NIBBLER_VERIFY(controller.installation().modelsComplete());
+    NIBBLER_VERIFY(shown(labelSaying(&page, DisplayText::sideFile(true, true, 700, true)), &page));
+    NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
+
+    // Unticked with the file there: it stays, unused, and the model is in
+    // place as it is.
+    side->setChecked(false);
+    page.activateLayout();
+    NIBBLER_VERIFY(controller.installation().modelsComplete());
+    NIBBLER_VERIFY(Paths::isFile(root + "/models/w4/dense-nvfp4.safetensors"));
+    NIBBLER_VERIFY(anyLabelStartsWith(&page, "Not used: the file (" + DisplayText::bytes(700)
+                                                 + ") stays in the models folder. " + DisplayText::sideFileOffWarning(),
+                                      true));
+    NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
+
+    // Home, the model in place without the side file: its Server card says
+    // what that costs, with the way to the setup.
+    {
+        HomePage home(&controller, settings.server(), nullptr, nullptr);
+        home.setGeometry(Rect(0, 0, 900, 1200));
+        home.activateLayout();
+        auto* header = static_cast<ExpanderHeader*>(serverHeader(&home));
+        Label* name = labelSaying(&home, DisplayText::sideFileOffTitle());
+        NIBBLER_VERIFY(header && name);
+        if (header && name) {
+            auto* part = static_cast<CardPart*>(name->parentWidget()->parentWidget());
+            NIBBLER_VERIFY(!header->leavesOut(part));
+            NIBBLER_VERIFY(shown(labelSaying(&home, DisplayText::sideFileOffDetail()), &home));
+            NIBBLER_VERIFY(DisplayText::sideFileOffDetail().find("13-20 %") != std::string::npos);
+            int asked = 0;
+            ScopedConnection connection = home.sideFileRequested.connect([&asked] { ++asked; });
+            PushButton* open = button(&home, "Open the setup");
+            NIBBLER_VERIFY(open && shown(open, &home));
+            if (open)
+                open->clicked.emit();
+            NIBBLER_COMPARE(asked, 1);
+            // On again: needed, so missing -- Home's Repair says that --
+            // and the note goes.
+            NIBBLER_VERIFY(controller.setSideFileWanted(true));
+            home.activateLayout();
+            NIBBLER_VERIFY(header->leavesOut(part));
+            NIBBLER_VERIFY(controller.setSideFileWanted(false));
+            home.activateLayout();
+            NIBBLER_VERIFY(!header->leavesOut(part));
+        }
+    }
+    // Home, a checkpoint's shard as settings.json's W4 file (as a file
+    // dialog once let it be picked): as slow as the side file off, said in
+    // its own words, with the way to the W4 settings rather than the setup.
+    {
+        NIBBLER_VERIFY(controller.setSideFileWanted(true));
+        ServerSettings wrong = ServerInstallation::readSettings(controller.layout());
+        wrong.w4File = source + "/model-00001-of-00004.safetensors";
+        NIBBLER_VERIFY(controller.saveSettings(wrong));
+        NIBBLER_VERIFY(controller.installation().modelsComplete());
+        NIBBLER_VERIFY(controller.installation().w4FileWrong());
+        NIBBLER_VERIFY(controller.installation().w4FileProblem.find("This is not the W4 side file: it has 3,000 bytes")
+                       == 0);
+        HomePage home(&controller, settings.server(), nullptr, nullptr);
+        home.setGeometry(Rect(0, 0, 900, 1200));
+        home.activateLayout();
+        auto* header = static_cast<ExpanderHeader*>(serverHeader(&home));
+        Label* name = labelSaying(&home, DisplayText::w4FileWrongTitle());
+        Label* off = labelSaying(&home, DisplayText::sideFileOffTitle());
+        NIBBLER_VERIFY(header && name && off);
+        if (header && name && off) {
+            auto* part = static_cast<CardPart*>(name->parentWidget()->parentWidget());
+            auto* offPart = static_cast<CardPart*>(off->parentWidget()->parentWidget());
+            NIBBLER_VERIFY(!header->leavesOut(part));
+            NIBBLER_VERIFY(header->leavesOut(offPart));
+            NIBBLER_VERIFY(shown(labelSaying(&home, DisplayText::w4FileWrongDetail()), &home));
+            int asked = 0;
+            ScopedConnection connection = home.w4FileRequested.connect([&asked] { ++asked; });
+            PushButton* open = button(&home, "Open the W4 settings");
+            NIBBLER_VERIFY(open && shown(open, &home));
+            if (open)
+                open->clicked.emit();
+            NIBBLER_COMPARE(asked, 1);
+            // The side file itself: the note goes.
+            wrong.w4File = root + "/models/w4/dense-nvfp4.safetensors";
+            NIBBLER_VERIFY(controller.saveSettings(wrong));
+            NIBBLER_VERIFY(!controller.installation().w4FileWrong());
+            home.activateLayout();
+            NIBBLER_VERIFY(header->leavesOut(part));
+            // Its folder, as settings.json may hold one: no note either.
+            wrong.w4File = root + "/models/w4";
+            NIBBLER_VERIFY(controller.saveSettings(wrong));
+            NIBBLER_VERIFY(!controller.installation().w4FileWrong());
+            // A shard again, and the side file off: the off note alone.
+            wrong.w4File = source + "/model-00001-of-00004.safetensors";
+            NIBBLER_VERIFY(controller.saveSettings(wrong));
+            NIBBLER_VERIFY(controller.setSideFileWanted(false));
+            NIBBLER_VERIFY(!controller.installation().w4FileWrong());
+            home.activateLayout();
+            NIBBLER_VERIFY(header->leavesOut(part));
+            NIBBLER_VERIFY(!header->leavesOut(offPart));
+        }
+        wrong = ServerInstallation::readSettings(controller.layout());
+        wrong.w4File.clear();
+        NIBBLER_VERIFY(controller.saveSettings(wrong));
+        NIBBLER_VERIFY(!controller.installation().sideFileWanted());
+    }
+    // The setup straight at the side file, as Home's button asks.
+    page.showStep(SetupPage::PcStep);
+    page.showSideFile();
+    page.activateLayout();
+    NIBBLER_COMPARE(static_cast<int>(page.currentStep()), static_cast<int>(SetupPage::ModelStep));
+    NIBBLER_VERIFY(shown(side, &page));
+
+    // A manifest without a side file: no choice to make.
+    writeManifest(root, Package::Current);
+    controller.reinspect();
+    page.activateLayout();
+    NIBBLER_VERIFY(!shown(side, &page));
 }
 
 namespace {
@@ -689,12 +908,12 @@ const InfoBar* shownInfoBar(Widget* root)
 
 } // namespace
 
-// The other checkpoint from a folder of the user's own files, with the
-// model loaded -- RadixArk installed and running, NVIDIA's files downloaded
-// by hand: the step says the model is unloaded first, Next waits, and one
-// click on "Use these files" unloads the model, takes the files, removes
-// RadixArk's and leaves NVIDIA the one installed.
-NIBBLER_TEST_CASE(aSwitchOfCheckpointFromAFolderUnloadsTheModelFirst)
+// The server's package updated under a loaded model of the older
+// checkpoint, which the new package no longer supports: the model is not
+// in place, and NVIDIA's files from a folder of the user's own unload the
+// model first -- said beside the button, Next waiting -- then the job
+// takes them and removes the older checkpoint's files.
+NIBBLER_TEST_CASE(theOlderCheckpointLoadedIsReplacedAfterTheModelIsUnloaded)
 {
     TempDir dir("nibbler-setup");
     SettingsManager settings(dir.path() + "/settings.db");
@@ -705,15 +924,15 @@ NIBBLER_TEST_CASE(aSwitchOfCheckpointFromAFolderUnloadsTheModelFirst)
     std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(root + "/bin/nibbler.exe"),
                                copied);
     NIBBLER_VERIFY(!copied);
-    writeText(root + "/package.json", R"({"version": "0.4.3", "commit": "abc1234"})");
+    writeText(root + "/package.json", R"({"version": "0.3.0", "commit": "abc1234"})");
     writeText(root + "/settings.json", "{\"port\": " + std::to_string(freePort()) + "}");
-    writeManifest(root, true);
-    const std::string radixShard = root + "/models/qwen4-nvfp4/model-00001-of-00011.safetensors";
+    writeManifest(root, Package::BeforeChoice);
+    const std::string olderShard = root + "/models/qwen4-nvfp4/model-00001-of-00011.safetensors";
     const std::string nvidiaShard = root + "/models/qwen4-nvfp4/model-00001-of-00004.safetensors";
 
-    // RadixArk in place, from an earlier installation.
+    // The older checkpoint in place, from an earlier installation, and loaded.
     const std::string earlier = dir.path() + "/Earlier";
-    writeText(earlier + "/model-00001-of-00011.safetensors", kRadixShard);
+    writeText(earlier + "/model-00001-of-00011.safetensors", kOlderShard);
     writeText(earlier + "/model.safetensors", kDrafter);
     ServerController controller(settings.server());
     StopAtEnd stopAtEnd { controller };
@@ -723,42 +942,36 @@ NIBBLER_TEST_CASE(aSwitchOfCheckpointFromAFolderUnloadsTheModelFirst)
         result = r;
         ++jobs;
     });
-    NIBBLER_VERIFY(controller.installModels(earlier, "radixark"));
+    NIBBLER_VERIFY(controller.installModels(earlier));
     NIBBLER_VERIFY(waitFor([&jobs] { return jobs == 1; }));
     NIBBLER_VERIFY(controller.installation().ready());
-    NIBBLER_COMPARE(controller.installation().checkpoint, std::string("radixark"));
-
-    // The model loaded.
     controller.start();
     NIBBLER_VERIFY(waitFor([&] { return controller.status().state == ServerState::Running; }, 30));
+
+    // The package now: NVIDIA's checkpoint only.
+    writeText(root + "/package.json", R"({"version": "0.4.10", "commit": "abc1234"})");
+    writeManifest(root, Package::Current);
+    controller.reinspect();
+    NIBBLER_VERIFY(controller.status().state == ServerState::Running);
+    NIBBLER_VERIFY(!controller.installation().modelsComplete());
 
     SetupPage page(&controller, settings.server(), nullptr);
     page.setGeometry(Rect(0, 0, 900, 680));
     page.showStep(SetupPage::ModelStep);
     page.activateLayout();
-    RadioButton* nvidia = radio(&page, "NVIDIA");
-    RadioButton* radix = radio(&page, "RadixArk");
-    NIBBLER_VERIFY(nvidia && radix && radix->isChecked());
-    NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
-    NIBBLER_VERIFY(shownInfoBar(&page) == nullptr);
-    nvidia->setChecked(true);
-    page.activateLayout();
-    // Only the choice taken says what it is for: the download, at first.
-    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "From an earlier installation", true));
+    NIBBLER_VERIFY(!shown(radio(&page, "NVIDIA"), &page));
+    NIBBLER_VERIFY(!shown(labelSaying(&page, "The model is in place"), &page));
+    NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
     radio(&page, "Use model files I already have")->setChecked(true);
     page.activateLayout();
-    NIBBLER_VERIFY(anyLabelStartsWith(&page, "From an earlier installation", true));
 
-    // NVIDIA picked, and the folder with its files: the checkpoint's own,
-    // as Hugging Face has them -- no drafter, which is in place.
+    // The folder with NVIDIA's files, as Hugging Face has them -- no
+    // drafter, which is in place --, taken into Nibbler's folder.
     const std::string mine = dir.path() + "/Mine/nvidia";
     writeText(mine + "/model-00001-of-00004.safetensors", kNvidiaShard);
-    nvidia->setChecked(true);
     page.useModelFolder(mine);
     NIBBLER_VERIFY(waitFor([&] { return !controller.modelSourceScanning(); }));
     page.activateLayout();
-    // By default the folder is used where it is; this test takes the files
-    // into Nibbler's folder, the box ticked.
     std::vector<CheckBox*> boxes;
     collect(static_cast<Widget*>(&page), boxes);
     CheckBox* copyInto = nullptr;
@@ -766,33 +979,19 @@ NIBBLER_TEST_CASE(aSwitchOfCheckpointFromAFolderUnloadsTheModelFirst)
         if (box->text() == "Copy them into Nibbler's folder")
             copyInto = box;
     NIBBLER_VERIFY(copyInto && shown(copyInto, &page) && !copyInto->isChecked());
-    NIBBLER_VERIFY(button(&page, "Use this folder") && shown(button(&page, "Use this folder"), &page));
-    NIBBLER_VERIFY(anyLabelStartsWith(&page, "NVIDIA's files are used from the folder you choose", true));
-    NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
     copyInto->setChecked(true);
     page.activateLayout();
     NIBBLER_VERIFY(shown(labelSaying(&page, "Found the one file still needed (" + DisplayText::bytes(3000)
                                                 + "). It is checked as it is taken."),
                          &page));
-    // Which stands for what the choice is for, in less room.
-    NIBBLER_VERIFY(!anyLabelStartsWith(&page, "From an earlier installation", true));
-    NIBBLER_VERIFY(anyLabelStartsWith(&page, "NVIDIA's files (" + DisplayText::bytes(3000)
-                                                 + ") are taken from the folder you choose or downloaded, "
-                                                   "and RadixArk's files are removed",
-                                      true));
-    // The model is loaded: said beside the button, and no obstacle -- the
-    // button is there to be clicked. Next is not: RadixArk is still the one
-    // installed.
+    // The model is loaded: said beside the button, and no obstacle.
     NIBBLER_VERIFY(shown(labelSaying(&page, "The model is loaded: it is unloaded first."), &page));
     NIBBLER_VERIFY(shownInfoBar(&page) == nullptr);
     PushButton* use = button(&page, "Use these files");
     NIBBLER_VERIFY(use && shown(use, &page) && use->isEnabled());
     NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
-    // The step at its fullest still fits the setup's window (820 high
-    // under a 32 px title bar), which does not scroll.
-    // With room for an info bar of two lines, should the job fail.
-    std::cout << "   Model step, a switch from a folder with the model loaded: " << page.heightForWidth(900)
-              << " of " << 820 - 32 << " px\n";
+    std::cout << "   Model step, the older checkpoint replaced from a folder with the model loaded: "
+              << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
     NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
 
     // One click: the model is unloaded, then the job runs.
@@ -800,7 +999,6 @@ NIBBLER_TEST_CASE(aSwitchOfCheckpointFromAFolderUnloadsTheModelFirst)
     NIBBLER_VERIFY(controller.status().state == ServerState::Stopping);
     NIBBLER_VERIFY(!controller.installing());
     NIBBLER_VERIFY(shown(labelSaying(&page, "Unloading the model"), &page));
-    NIBBLER_VERIFY(!button(&page, "Next")->isEnabled());
     NIBBLER_VERIFY(waitFor([&jobs] { return jobs == 2; }));
     NIBBLER_VERIFY(result.ok);
     NIBBLER_COMPARE(result.copied + result.linked, 1);
@@ -808,25 +1006,16 @@ NIBBLER_TEST_CASE(aSwitchOfCheckpointFromAFolderUnloadsTheModelFirst)
     NIBBLER_COMPARE(result.downloaded, 0);
     NIBBLER_VERIFY(controller.status().state == ServerState::Stopped);
 
-    // NVIDIA is the one installed; RadixArk's shard is gone.
+    // NVIDIA's is the one in place; the older shard is gone.
     page.activateLayout();
     NIBBLER_VERIFY(controller.installation().modelsComplete());
     NIBBLER_COMPARE(controller.installation().checkpoint, std::string("nvidia"));
     NIBBLER_VERIFY(Paths::isFile(nvidiaShard));
-    NIBBLER_VERIFY(!Paths::isFile(radixShard));
-    NIBBLER_VERIFY(nvidia->isChecked());
-    NIBBLER_VERIFY(shown(labelSaying(&page, "Installed \xc2\xb7 " + DisplayText::bytes(3000)), &page));
+    NIBBLER_VERIFY(!Paths::isFile(olderShard));
     NIBBLER_VERIFY(shown(labelSaying(&page, "The model is in place"), &page));
     NIBBLER_VERIFY(shownInfoBar(&page) == nullptr);
     NIBBLER_VERIFY(!shown(labelSaying(&page, "The model is loaded: it is unloaded first."), &page));
     NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
-
-    // Opened again, the setup says the same.
-    page.restart();
-    page.showStep(SetupPage::ModelStep);
-    page.activateLayout();
-    NIBBLER_VERIFY(radio(&page, "NVIDIA")->isChecked());
-    NIBBLER_VERIFY(shown(labelSaying(&page, "Installed \xc2\xb7 " + DisplayText::bytes(3000)), &page));
 }
 
 // ---------------------------------------------------------------------
@@ -849,9 +1038,9 @@ NIBBLER_TEST_CASE(theSetupsLastStepSaysWhetherTheModelFits)
                                copied);
     NIBBLER_VERIFY(!copied);
     writeText(root + "/package.json", R"({"version": "0.4.3", "commit": "abc1234"})");
-    writeManifest(root, false);
+    writeManifest(root, Package::Current);
     const std::string source = dir.path() + "/Earlier";
-    writeText(source + "/model-00001-of-00011.safetensors", kRadixShard);
+    writeText(source + "/model-00001-of-00004.safetensors", kNvidiaShard);
     writeText(source + "/model.safetensors", kDrafter);
 
     ServerController controller(settings.server());
@@ -993,9 +1182,9 @@ bool installStandIn(ServerController& controller, const std::string& root, const
     if (copied)
         return false;
     writeText(root + "/package.json", R"({"version": "0.4.3", "commit": "abc1234"})");
-    writeManifest(root, false);
+    writeManifest(root, Package::Current);
     const std::string source = dir + "/Earlier";
-    writeText(source + "/model-00001-of-00011.safetensors", kRadixShard);
+    writeText(source + "/model-00001-of-00004.safetensors", kNvidiaShard);
     writeText(source + "/model.safetensors", kDrafter);
     controller.reinspect();
     bool finished = false;
@@ -1298,9 +1487,9 @@ NIBBLER_TEST_CASE(updateOnHomeUpdatesTheServerAndUnloadsTheModelFirst)
     NIBBLER_VERIFY(!copied);
     writeText(root + "/package.json", R"({"version": "0.4.3", "commit": "abc1234"})");
     writeText(root + "/settings.json", "{\"port\": " + std::to_string(freePort()) + "}");
-    writeManifest(root, true);
+    writeManifest(root, Package::Current);
     const std::string earlier = dir.path() + "/Earlier";
-    writeText(earlier + "/model-00001-of-00011.safetensors", kRadixShard);
+    writeText(earlier + "/model-00001-of-00004.safetensors", kNvidiaShard);
     writeText(earlier + "/model.safetensors", kDrafter);
 
     // The newest release on the loopback GitHub: 0.4.4, whose zip is not there.
@@ -1341,7 +1530,7 @@ NIBBLER_TEST_CASE(updateOnHomeUpdatesTheServerAndUnloadsTheModelFirst)
     ScopedConnection modelConnection = controller.modelInstallFinished.connect([&](const ModelInstallResult&) {
         ++models;
     });
-    NIBBLER_VERIFY(controller.installModels(earlier, "radixark"));
+    NIBBLER_VERIFY(controller.installModels(earlier));
     NIBBLER_VERIFY(waitFor([&models] { return models == 1; }));
     NIBBLER_VERIFY(controller.installation().ready());
     controller.setReleaseUrl(api.url("/latest"));
@@ -1432,9 +1621,9 @@ NIBBLER_TEST_CASE(theServerCardShowsTheCacheCountsOfANewerServer)
         NIBBLER_VERIFY(!copied);
         writeText(root + "/package.json", R"({"version": "0.4.7", "commit": "abc1234"})");
         writeText(root + "/settings.json", "{\"port\": " + std::to_string(freePort()) + "}");
-        writeManifest(root, true);
+        writeManifest(root, Package::Current);
         const std::string earlier = dir.path() + "/Earlier";
-        writeText(earlier + "/model-00001-of-00011.safetensors", kRadixShard);
+        writeText(earlier + "/model-00001-of-00004.safetensors", kNvidiaShard);
         writeText(earlier + "/model.safetensors", kDrafter);
         setHelp(help);
 
@@ -1443,7 +1632,7 @@ NIBBLER_TEST_CASE(theServerCardShowsTheCacheCountsOfANewerServer)
         int models = 0;
         ScopedConnection modelConnection = controller.modelInstallFinished.connect(
             [&](const ModelInstallResult&) { ++models; });
-        NIBBLER_VERIFY(controller.installModels(earlier, "radixark"));
+        NIBBLER_VERIFY(controller.installModels(earlier));
         NIBBLER_VERIFY(waitFor([&models] { return models == 1; }));
 
         HomePage home(&controller, settings.server(), nullptr, nullptr);

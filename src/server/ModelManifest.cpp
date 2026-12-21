@@ -330,6 +330,14 @@ ModelManifest ModelManifest::withCheckpoint(const std::string& id) const
     return one;
 }
 
+ModelManifest ModelManifest::defaultCheckpointOnly() const
+{
+    ModelManifest one = *this;
+    if (const ModelCheckpoint* choice = checkpoints ? checkpoints->find(checkpoints->defaultId) : nullptr)
+        one.checkpoints->choices = {*choice};
+    return one;
+}
+
 int64_t ModelManifest::totalBytes() const
 {
     return sumOf(files);
@@ -338,6 +346,49 @@ int64_t ModelManifest::totalBytes() const
 int64_t ModelManifest::totalBytes(const std::string& id) const
 {
     return sumOf(filesFor(id));
+}
+
+namespace {
+
+bool isSideFile(const ModelManifest& manifest, const ModelFile& file)
+{
+    if (!sameDir(file.dir, ModelManifest::kSideFileDir))
+        return false;
+    return !manifest.checkpoints || !sameDir(manifest.checkpoints->dir, ModelManifest::kSideFileDir);
+}
+
+} // namespace
+
+std::vector<ModelFile> ModelManifest::sideFiles() const
+{
+    std::vector<ModelFile> list;
+    for (const ModelFile& file : files)
+        if (isSideFile(*this, file))
+            list.push_back(file);
+    return list;
+}
+
+int64_t ModelManifest::sideFileBytes() const
+{
+    return sumOf(sideFiles());
+}
+
+ModelManifest ModelManifest::withoutSideFile() const
+{
+    ModelManifest rest = *this;
+    rest.files.clear();
+    for (const ModelFile& file : files)
+        if (!isSideFile(*this, file))
+            rest.files.push_back(file);
+    return rest;
+}
+
+ModelManifest ModelManifest::sideFileOnly() const
+{
+    ModelManifest only;
+    only.format = format;
+    only.files = sideFiles();
+    return only;
 }
 
 std::optional<ModelManifest> ModelManifest::parse(const std::string& json, std::string* error)

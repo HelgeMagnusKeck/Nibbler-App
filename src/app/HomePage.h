@@ -50,6 +50,10 @@ class UiInterfaceSettings;
 //   | Address   http://127.0.0.1:8085              [Open dashboard]    |
 //   | Conversation cache  312 of 400 requests resumed (78 %) · ...     |
 //   |           (while the server runs and reports it)                 |
+//   | Side file off: slower writing and reading      [Open the setup]  |
+//   |           (while settings.json turns the W4 side file off)       |
+//   | Wrong W4 file: slower writing and reading [Open the W4 settings] |
+//   |           (while its W4 file is there but not the side file)     |
 //   | Location  ...                                [Open folder]       |
 //   | Network                                                      [v] |
 //   |   Port, Local network, API key, Allowed host names, Trusted web  |
@@ -73,6 +77,12 @@ public:
     Signal<> setupRequested;
     // "Update to <version>": the server's new release, installed now.
     Signal<> serverUpdateRequested;
+    // "Open the setup" beside the note that the side file is off: the
+    // setup's Model step, where it is turned on and downloaded.
+    Signal<> sideFileRequested;
+    // "Open the W4 settings" beside the note that settings.json's W4 file
+    // is not the side file: the settings' W4 side file section.
+    Signal<> w4FileRequested;
 
 protected:
     void showEvent() override;
@@ -120,6 +130,14 @@ private:
     // them (servers after 0.4.6); the row is left out otherwise.
     Label* m_cache = nullptr;
     CardPart* m_cachePart = nullptr;
+    // While the side file is off (ServerController::sideFileOff()): what
+    // that costs, and the way to the setup that turns it on.
+    Label* m_sideFile = nullptr;
+    CardPart* m_sideFilePart = nullptr;
+    // While settings.json's W4 file is there but is not the side file
+    // (Installation::w4FileWrong()): as slow, and the way to its row.
+    Label* m_w4Wrong = nullptr;
+    CardPart* m_w4WrongPart = nullptr;
     Label* m_location;
     ToggleSwitch* m_loadOnStart;
     // Network: what is saved, what is typed; the rows' controls and the

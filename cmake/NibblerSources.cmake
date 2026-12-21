@@ -51,6 +51,8 @@ set(NIBBLER_SOURCES
     "${NIBBLER_SOURCE_ROOT}/src/app/SettingsPage.h"
     "${NIBBLER_SOURCE_ROOT}/src/app/SetupPage.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/app/SetupPage.h"
+    "${NIBBLER_SOURCE_ROOT}/src/app/SideFileCheck.cpp"
+    "${NIBBLER_SOURCE_ROOT}/src/app/SideFileCheck.h"
     "${NIBBLER_SOURCE_ROOT}/src/app/TrayFlyout.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/app/TrayFlyout.h"
     "${NIBBLER_SOURCE_ROOT}/src/app/WindowGeometry.cpp"

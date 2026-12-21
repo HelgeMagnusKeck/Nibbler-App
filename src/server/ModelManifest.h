@@ -88,10 +88,36 @@ struct ModelManifest {
     // This manifest with filesFor(id) as its files and no choice left: the
     // one list ModelInstaller installs, inspects and looks for.
     ModelManifest withCheckpoint(const std::string& id) const;
+    // This manifest with its default checkpoint as the only choice: what
+    // the application offers and installs. Nibbler supports one
+    // checkpoint; older server packages offer a second one as well, which
+    // is no longer supported. An installation that has only that one is
+    // one whose model is not in place: the setup installs the default
+    // one, and the job removes the other's files from the models folder
+    // (never from a folder of the user's own). As it is where the
+    // manifest offers no choice.
+    ModelManifest defaultCheckpointOnly() const;
 
     // The bytes of "files"; of filesFor(id).
     int64_t totalBytes() const;
     int64_t totalBytes(const std::string& id) const;
+
+    // The dense W4 side file: the entries of "files" in kSideFileDir. The
+    // server reads it where it is there and writes faster with it; without
+    // it, it runs all the same, slower. The user may leave it out
+    // (settings.json "w4": false), and then it is neither downloaded nor
+    // needed. Empty where the manifest has none (or its choice of
+    // checkpoint is about that folder, which makes it no side file).
+    static constexpr const char* kSideFileDir = "w4";
+    std::vector<ModelFile> sideFiles() const;
+    int64_t sideFileBytes() const;
+    // This manifest without the side file's entries, its choice of
+    // checkpoint kept: what an installation that leaves the file out
+    // installs, inspects and needs.
+    ModelManifest withoutSideFile() const;
+    // The side file's entries alone, no choice: for asking whether it is
+    // there.
+    ModelManifest sideFileOnly() const;
 
     // Reads models.json's text. Anything malformed -- a field missing or of
     // the wrong type, a hash that is not 64 hex digits, a name that is not

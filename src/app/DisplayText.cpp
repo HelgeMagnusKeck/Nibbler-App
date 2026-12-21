@@ -285,6 +285,60 @@ std::string modelFilesStay(const std::string& folder)
     return "The files in " + modelFolderName(folder) + " stay where they are.";
 }
 
+std::string sideFile(bool wanted, bool present, int64_t byteCount, bool serverObeys)
+{
+    // Short: it stands beside the box, in a step with little room.
+    std::string line;
+    if (wanted && present)
+        line = "In place (" + bytes(byteCount) + ").";
+    else if (wanted)
+        line = bytes(byteCount) + " from Hugging Face, with the model's files.";
+    else if (!present)
+        line = "Not downloaded (" + bytes(byteCount) + ").";
+    else if (serverObeys)
+        line = "Not used: the file (" + bytes(byteCount) + ") stays in the models folder.";
+    else
+        line = "The file (" + bytes(byteCount)
+             + ") stays, and the server installed uses it all the same; a newer one can be told not to.";
+    // Off, the warning after it says what it costs (sideFileOffWarning()).
+    return wanted ? line + " " + sideFileCost() : line;
+}
+
+std::string sideFileCost()
+{
+    return "Without it, writing is about 13-20 % slower and long prompts read more slowly (the prompt options "
+           "need it).";
+}
+
+std::string sideFileOffWarning()
+{
+    return "Off: the server writes about 13-20 % slower and reads long prompts more slowly.";
+}
+
+std::string sideFileOffTitle()
+{
+    return "Side file off: slower writing and reading";
+}
+
+std::string sideFileOffDetail()
+{
+    return "Without the 4-bit side file, writing is about 13-20 % slower (measured 2026-12-09) and long "
+           "prompts read more slowly: the 8-bit prompt path and its options need it. The setup turns it "
+           "on and downloads it.";
+}
+
+std::string w4FileWrongTitle()
+{
+    return "Wrong W4 file: slower writing and reading";
+}
+
+std::string w4FileWrongDetail()
+{
+    return "The W4 file in the settings is not the 4-bit side file, so the server goes without it: writing is "
+           "about 13-20 % slower and long prompts read more slowly. Choose the side file's folder in the W4 "
+           "settings, or leave the W4 file empty for the models folder's.";
+}
+
 std::string modelDetail(const ModelInstallProgress& progress)
 {
     using Phase = ModelInstallProgress::Phase;

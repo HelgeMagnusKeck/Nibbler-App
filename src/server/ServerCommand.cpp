@@ -112,9 +112,15 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
     add("--models", Paths::toNative(layout.modelsDir()), true);
     // A missing one is left out (the start says so in the log): the server
     // would otherwise run without its W4 matrices, slower, rather than with
-    // the models folder's.
-    if (!s.w4File.empty() && Paths::isFile(s.w4File))
+    // the models folder's. None at all with the side file off.
+    if (s.w4 && !s.w4File.empty() && Paths::isFile(s.w4File))
         add("--w4-file", Paths::toNative(s.w4File), true);
+    // The side file off: said where the server takes it (servers after
+    // 0.4.8). An older one is told nothing, and uses the models folder's
+    // file where it is there -- which the application then no longer
+    // downloads.
+    if (!s.w4)
+        flag("--no-w4");
     // The checkpoint in a folder of the user's own. A missing one is left
     // out too (the start says so in the log), and the server then reads
     // the models folder's, or says that there is none.
@@ -149,35 +155,50 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         add("--build-info", s.buildInfo);
     if (s.promptChunk > 0)
         add("--prompt-chunk", std::to_string(s.promptChunk));
-    if (s.kv8)
-        flag("--kv8");
-    if (s.promptR16) {
-        flag("--prompt-r16");
-        // The faster hyper-connection kernels read the 16-bit streams:
-        // without those the server has no use for the option.
-        if (s.promptHc2)
-            flag("--prompt-hc2");
+    // A server with the newer defaults is told what differs from them; an
+    // older one, whose switches are all off by default, what is on.
+    const bool newDefaults = options.newDefaults();
+    const ServerSettings d = ServerSettings::defaultsFor(newDefaults, s.tablesGpu);
+    if (newDefaults) {
+        if (!s.kv8)
+            flag("--no-kv8");
+        if (!s.promptR16)
+            flag("--no-prompt-r16");
+        if (!s.promptHc2)
+            flag("--no-prompt-hc2");
+        if (!s.promptGdnc)
+            flag("--no-prompt-gdnc");
+    } else {
+        if (s.kv8)
+            flag("--kv8");
+        if (s.promptR16) {
+            flag("--prompt-r16");
+            // The faster hyper-connection kernels read the 16-bit streams:
+            // without those the server has no use for the option.
+            if (s.promptHc2)
+                flag("--prompt-hc2");
+        }
+        if (s.promptGdnc)
+            flag("--prompt-gdnc");
     }
-    if (s.promptGdnc)
-        flag("--prompt-gdnc");
     // On is the default from 0.4.2; said anyway, so that 0.4.1 runs it too.
     // Off where the server cannot be told: one up to 0.4.1 is off already.
     if (s.promptK4x2)
         flag("--prompt-k4x2");
     else
         flag("--no-prompt-k4x2");
-    if (s.promptA16)
-        flag("--prompt-a16");
+    if (s.promptA16 != d.promptA16)
+        flag(s.promptA16 ? "--prompt-a16" : "--no-prompt-a16");
     if (s.promptK8Min)
         add("--prompt-k8-min", std::to_string(*s.promptK8Min));
-    if (s.copyWide)
-        add("--copy-wide", std::to_string(ServerLimits::kCopyWideRows));
-    if (s.snapStride)
-        add("--snap-stride", std::to_string(ServerLimits::kSnapStride));
+    if (s.copyWide != d.copyWide)
+        add("--copy-wide", s.copyWide ? std::to_string(ServerLimits::kCopyWideRows) : std::string("0"));
+    if (s.snapStride != d.snapStride)
+        add("--snap-stride", s.snapStride ? std::to_string(ServerLimits::kSnapStride) : std::string("0"));
     if (s.hostCacheGib > 0)
         add("--host-cache-gib", ServerCommand::numberText(s.hostCacheGib));
-    if (s.qsaKey16)
-        flag("--qsa-key16");
+    if (s.qsaKey16 != d.qsaKey16)
+        flag(s.qsaKey16 ? "--qsa-key16" : "--no-qsa-key16");
     if (s.snapshots)
         add("--snapshots", std::to_string(*s.snapshots));
     if (s.tablesGpu)
@@ -206,9 +227,27 @@ bool ServerOptions::supports(std::string_view flag) const
     return std::binary_search(list.begin(), list.end(), flag);
 }
 
+bool ServerOptions::newDefaults() const
+{
+    return known && supports("--no-kv8");
+}
+
 ServerOptions ServerOptions::parseHelp(std::string_view text)
 {
     ServerOptions options;
+    // Every "--no-..." in passing, where it starts a word.
+    for (size_t at = text.find("--no-"); at != std::string_view::npos; at = text.find("--no-", at + 1)) {
+        if (at > 0 && !isSpace(text[at - 1]) && text[at - 1] != '(' && text[at - 1] != ';'
+            && text[at - 1] != ',')
+            continue;
+        size_t end = at;
+        while (end < text.size() && !isSpace(text[end]) && text[end] != ')' && text[end] != ','
+               && text[end] != ';' && text[end] != '.')
+            ++end;
+        std::string flag = flagOf(text.substr(at, end - at));
+        if (!flag.empty())
+            options.flags.push_back(std::move(flag));
+    }
     size_t start = 0;
     while (start <= text.size()) {
         size_t end = text.find('\n', start);
@@ -300,11 +339,16 @@ std::vector<std::string> leftOut(const ServerSettings& settings, const ServerOpt
     // anything would pass it, against what this server takes.
     ServerOptions everything;
     everything.known = true;
+    // Of the server's generation: the newer defaults' off switches.
+    if (options.newDefaults())
+        for (const char* flag : { "--no-kv8", "--no-prompt-a16", "--no-prompt-gdnc", "--no-prompt-hc2",
+                                  "--no-prompt-r16", "--no-qsa-key16" })
+            everything.flags.push_back(flag);
     for (const char* flag :
          { "--alias", "--allowed-host", "--answer-room", "--api-key", "--build-info", "--copy-wide",
            "--ctx", "--host", "--host-cache-gib", "--image-cache-mib", "--image-max-pixels",
            "--kv-gib", "--kv8", "--late-system-as-user", "--model-dir", "--models", "--no-image-fetch",
-           "--no-prompt-k4x2", "--no-vision", "--port", "--prompt-a16", "--prompt-chunk",
+           "--no-prompt-k4x2", "--no-vision", "--no-w4", "--port", "--prompt-a16", "--prompt-chunk",
            "--prompt-gdnc", "--prompt-hc2", "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16",
            "--prompt-slice-ms", "--qsa-key16", "--slots", "--snap-stride", "--snapshots", "--tables-gpu", "--thinking-loop",
            "--trusted-origin", "--w4-file" })

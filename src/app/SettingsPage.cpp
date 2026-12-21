@@ -1,5 +1,6 @@
 #include "SettingsPage.h"
 #include "CardBuilder.h"
+#include "DisplayText.h"
 
 #include "MemoryBar.h"
 #include "PageKit.h"
@@ -24,7 +25,9 @@
 #include <array>
 #include <charconv>
 #include <cstdlib>
+#include <filesystem>
 #include <optional>
+#include <system_error>
 
 namespace nibbler {
 
@@ -158,6 +161,7 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::SnapStride: return &form.snapStride;
     case SettingsField::QsaKey16: return &form.qsaKey16;
     case SettingsField::TablesGpu: return &form.tablesGpu;
+    case SettingsField::W4: return &form.w4;
     case SettingsField::PromptSliceMs: return &form.promptSlices;
     default: return nullptr;
     }
@@ -246,24 +250,6 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "answers at the same speed. Default: off.");
 #endif
     {
-        // The W4 file: its path, and Windows' file picker for it.
-        Widget* pick = PageKit::row(nullptr, controls.spacingSmall);
-        auto* path = new TextField(pick);
-        path->setPlaceholder("The models folder's");
-        path->setFixedSize(kPathWidth, controls.controlHeight);
-        pick->layout()->addWidget(path, 0, AlignVCenter);
-        m_browse = new PushButton("Browse", PushButton::Kind::Standard, pick);
-        m_browse->setIcon(":/nibbler/icons/folder.svg");
-        pick->layout()->addWidget(m_browse, 0, AlignVCenter);
-        Row& row = addRow(model, SettingsField::W4File, "W4 file",
-                          "A dense_w4 side file to use instead of the one in the models folder.",
-                          pick);
-        connectText(row, path, SettingsField::W4File);
-        // A path can be longer than a name.
-        path->setMaxLength(1024);
-        m_browse->clicked.connect(this, [this] { browseW4File(); });
-    }
-    {
         // The server's start for 64 GB, filled in at a click and kept
         // with Save, as the presets set the Performance card's switches.
         m_apply64Gb = new PushButton("Apply", PushButton::Kind::Standard);
@@ -346,12 +332,121 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     });
     // Closed at first: the presets in its header are what most will want.
     Widget* speed = card(memory, "Performance", { m_preset }, false);
+    m_speedCard = speed;
+    {
+        // While the side file is off: what that costs, said in the
+        // header too, which shows while the card is closed.
+        auto* setup = new PushButton("Open the setup", PushButton::Kind::Standard);
+        Label* note = nullptr;
+        m_sideFilePart = addPart(speed, DisplayText::sideFileOffTitle().c_str(),
+                                 DisplayText::sideFileOffDetail().c_str(), setup, &note, nullptr);
+        note->setTextRole(TextRole::Caution);
+        setup->clicked.connect(this, [this] { sideFileRequested.emit(); });
+        // While the W4 file typed is there but is not the side file: as
+        // slow, and the way is to the W4 file's row, not to the setup.
+        auto* show = new PushButton("Show the W4 file", PushButton::Kind::Standard);
+        Label* wrong = nullptr;
+        m_w4WrongPart = addPart(speed, DisplayText::w4FileWrongTitle().c_str(),
+                                DisplayText::w4FileWrongDetail().c_str(), show, &wrong, nullptr);
+        wrong->setTextRole(TextRole::Caution);
+        show->clicked.connect(this, [this] { w4FileRequested.emit(); });
+    }
+    addSwitchRow(speed, SettingsField::PromptChunk, "Larger prompt chunks",
+                 "Reads long prompts in chunks of 16K tokens instead of 8K: prompts over 8K tokens "
+                 "may read 1-2 % faster. Takes about 1.2 GB more GPU memory while reading, which "
+                 "the conversation cache then lacks.");
+    addSwitchRow(speed, SettingsField::Kv8, "8-bit conversation cache",
+                 "Keeps the conversation cache as 8-bit codes instead of 16-bit: twice as much "
+                 "context fits in the same memory and long prompts read faster; writing is about as "
+                 "fast as with the 16-bit cache. It passed Nibbler's quality checks, but answers are "
+                 "no longer exactly the same as with the 16-bit cache. Default: on (servers up to 0.4.8: off).");
+    addSwitchRow(speed, SettingsField::CopyWide, "Wide copy rounds",
+                 "When the model copies long stretches of your file verbatim, check up to 128 "
+                 "tokens per step instead of 32. Rewrites and edits get 8-61 % faster; new code, "
+                 "tests and thinking are unaffected. Uses about 0.6 GB more GPU memory; greedy "
+                 "output is identical. Default: on, off with the lookup tables in the GPU share "
+                 "(servers up to 0.4.8: off).");
+    addSwitchRow(speed, SettingsField::SnapStride, "Fast follow-up questions on long documents",
+                 "Long prompts keep extra snapshots, so a new conversation about the same large "
+                 "document or codebase resumes near its end instead of reading it again. On a "
+                 "104K-token document a new question took 0.9 s instead of 15 s, and every further "
+                 "one 0.03 s. No measurable extra read time and no extra GPU memory. Default: on "
+                 "(servers up to 0.4.8: off).");
+    // An amount, as the conversation cache's: the RAM is taken as the
+    // server starts, so the number matters, not only on or off.
+    addTextRow(speed, SettingsField::HostCacheGib, "Keep evicted conversations in RAM",
+               "When the GPU's conversation cache is full, conversations it pushes out are kept in "
+               "this much Windows RAM (pinned, taken when the server starts) instead of being "
+               "forgotten. A later turn copies them back in about 0.1 s instead of reading the "
+               "whole prompt again (47K tokens: 72 ms instead of 6 s; 120K: 90 ms instead of "
+               "18 s), with the same answers. 1 GiB holds about 92K tokens with the 8-bit cache. "
+               "In GiB, up to 32; 8 is a good start. Empty or 0: off.",
+               kNumberWidth, "Off");
+    addSwitchRow(speed, SettingsField::QsaKey16, "Faster writing in long conversations",
+                 "Keeps a compact 16-bit copy of the attention index so the server finds the "
+                 "relevant parts of a long conversation with less memory traffic. Writing gets "
+                 "about 4 % faster at 128K tokens, 16 % at 512K and 30 % at 1M, with exactly the "
+                 "same output. The copy uses about 5 % of the conversation memory, so slightly "
+                 "fewer tokens fit. Default: on, off with the lookup tables in the GPU share "
+                 "(servers up to 0.4.8: off).");
+    // Not one of the presets': it trades one request's speed for the
+    // others', which depends on how many run at once.
+    addSwitchRow(speed, SettingsField::PromptSliceMs, "Agents: read long prompts in slices",
+                 "For several coding agents or sessions at once. While other requests are being "
+                 "written, a long prompt is read in slices of about 0.6 s between their steps "
+                 "instead of a small piece per step. With 8 agents the first token came about 4 "
+                 "times sooner (4.0 s instead of 18.5 s on average) and the whole run about 10 % "
+                 "faster; but a single answer being written pauses for up to about 0.7 s at a time "
+                 "while another long prompt is read. No extra memory, the same answers. "
+                 "Default: off.");
+
+    // The W4 side file, and the prompt options that act only with it (the
+    // 8-bit prompt path, which the server runs only with the side file's
+    // matrices, and the options on that path), in a section of their own:
+    // off while it is off or not there.
+    Widget* sideFile = group(m_content, "W4 side file", ":/nibbler/icons/download.svg");
+    m_sideFileSection = sectionCount() - 1;
+    Widget* file = card(sideFile, "Side file");
+    addSwitchRow(file, SettingsField::W4, "Use the 4-bit side file",
+                 "The model's dense layers in 4-bit, from a side file next to the model's: the server reads "
+                 "fewer bytes for each token. Without it, writing is about 13-20 % slower (measured 2026-12-09) "
+                 "and long prompts read more slowly (the prompt options need it). Off, the file is not "
+                 "downloaded or needed; a file already there stays. Default: on.");
+    {
+        // Whether the file is there, and the way to the setup that
+        // downloads it.
+        m_sideFileSetup = new PushButton("Open the setup", PushButton::Kind::Standard);
+        addPart(file, "Side file", "", m_sideFileSetup, &m_sideFileState, nullptr);
+        m_sideFileSetup->clicked.connect(this, [this] { sideFileRequested.emit(); });
+    }
+    {
+        // The W4 file: its path, and the folder picker that finds the side
+        // file in a folder (useW4Folder()).
+        Widget* pick = PageKit::row(nullptr, controls.spacingSmall);
+        auto* path = new TextField(pick);
+        path->setPlaceholder("The models folder's");
+        path->setFixedSize(kPathWidth, controls.controlHeight);
+        pick->layout()->addWidget(path, 0, AlignVCenter);
+        m_browse = new PushButton("Browse", PushButton::Kind::Standard, pick);
+        m_browse->setIcon(":/nibbler/icons/folder.svg");
+        pick->layout()->addWidget(m_browse, 0, AlignVCenter);
+        Row& row = addRow(file, SettingsField::W4File, "W4 file",
+                          "A dense_w4 side file to use instead of the one in the models folder: Browse "
+                          "picks the folder that holds it, and the side file in it is taken. A path typed "
+                          "may be the file's or its folder's.",
+                          pick);
+        connectText(row, path, SettingsField::W4File);
+        // A path can be longer than a name.
+        path->setMaxLength(1024);
+        m_browse->clicked.connect(this, [this] { browseW4File(); });
+    }
+    Widget* prompts = card(sideFile, "Prompt options that need it");
     {
         // The 8-bit prompt path: on unless the file says "off". On is the
         // server's own default, so switching it on leaves the key out of
         // settings.json; a file's "on" stays until the switch is touched.
         auto* toggle = new ToggleSwitch;
-        Row& row = addRow(speed, SettingsField::PromptK8, "8-bit prompt path",
+        Row& row = addRow(prompts, SettingsField::PromptK8, "8-bit prompt path",
                           "Reads prompts of 4,096 tokens or more about 5-8 % faster, with 8-bit "
                           "weights on the GPU's fast 8-bit arithmetic, and takes no extra memory; "
                           "shorter prompts always take the 4-bit path. It passed Nibbler's quality "
@@ -368,89 +463,46 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
             formChanged();
         });
     }
-    addSwitchRow(speed, SettingsField::PromptChunk, "Larger prompt chunks",
-                 "Reads long prompts in chunks of 16K tokens instead of 8K: prompts over 8K tokens "
-                 "may read 1-2 % faster. Takes about 1.2 GB more GPU memory while reading, which "
-                 "the conversation cache then lacks.");
-    addSwitchRow(speed, SettingsField::Kv8, "8-bit conversation cache",
-                 "Keeps the conversation cache as 8-bit codes instead of 16-bit: twice as much "
-                 "context fits in the same memory and long prompts read faster; writing is about as "
-                 "fast as with the 16-bit cache. It passed Nibbler's quality checks, but answers are "
-                 "no longer exactly the same as with the 16-bit cache.");
-    addSwitchRow(speed, SettingsField::PromptR16, "16-bit streams while reading",
+    addSwitchRow(prompts, SettingsField::PromptR16, "16-bit streams while reading",
                  "Reads prompts of 4,096 tokens or more about 5 % faster by keeping the model's "
                  "inner streams in 16-bit instead of 32-bit while it reads them. Takes no extra "
                  "memory. It passed Nibbler's quality checks, but an answer after a long prompt "
-                 "can differ a little from one with it off. Default: off.");
+                 "can differ a little from one with it off. Default: on (servers up to 0.4.8: off).");
     // Its row is off while the 16-bit streams are (refreshRows).
-    addSwitchRow(speed, SettingsField::PromptHc2, "Faster hyper-connections while reading",
+    addSwitchRow(prompts, SettingsField::PromptHc2, "Faster hyper-connections while reading",
                  "Needs 16-bit streams while reading. Reads prompts of 4,096 tokens or more with "
                  "faster GPU code for the hyper-connections, the steps that mix the model's inner "
                  "streams into each layer's input: 8K- to 16K-token prompts were read about 4 % "
                  "faster in Nibbler's tests. Takes no extra memory. It passed Nibbler's quality "
                  "checks, but an answer after a long prompt can differ a little from one with it "
-                 "off. Default: off.");
-    addSwitchRow(speed, SettingsField::PromptGdnc, "Chunked linear attention",
+                 "off. Default: on (servers up to 0.4.8: off).");
+    addSwitchRow(prompts, SettingsField::PromptGdnc, "Chunked linear attention",
                  "Reads prompts of 4,096 tokens or more about 4-5 % faster by running the model's "
                  "linear-attention layers 16 tokens at a time on the tensor cores instead of one "
                  "token after another; shorter prompts are read as before. Takes no extra memory. "
                  "It passed Nibbler's quality checks, but an answer after a long prompt can differ "
                  "a little from one with it off, and a long conversation continued from the prompt "
-                 "cache is no longer exactly the same as one read fresh. Default: off.");
-    addSwitchRow(speed, SettingsField::PromptK4x2, "Two-term 4-bit experts for long prompts",
+                 "cache is no longer exactly the same as one read fresh. Default: on (servers up to "
+                 "0.4.8: off).");
+    addSwitchRow(prompts, SettingsField::PromptK4x2, "Two-term 4-bit experts for long prompts",
                  "Reads prompts of 4,096 tokens or more with the routed experts' inputs as two "
                  "4-bit parts each instead of one 8-bit part: 32K-token prompts were read about "
                  "4-5 % faster in Nibbler's tests. Takes no extra memory. An answer after a long "
                  "prompt can differ a little from one with it off, closer to the full-precision "
                  "model than without it. Default: on.");
-    addSwitchRow(speed, SettingsField::PromptA16, "16-bit attention for long prompts",
+    addSwitchRow(prompts, SettingsField::PromptA16, "16-bit attention for long prompts",
                  "Needs the 8-bit conversation cache. Runs the attention of prompts of 4,096 "
                  "tokens or more in one 16-bit pass instead of two: 32K-token prompts were read "
                  "about 1-2 % faster in Nibbler's tests. Takes no extra memory. An answer after a "
-                 "long prompt can differ a little from one with it off. Default: off.");
-    addSwitchRow(speed, SettingsField::PromptK8Min, "8-bit reading for short prompts",
+                 "long prompt can differ a little from one with it off. Default: on (servers up to "
+                 "0.4.8: off).");
+    addSwitchRow(prompts, SettingsField::PromptK8Min, "8-bit reading for short prompts",
                  "Reads every prompt on the 8-bit path, not only those of 4,096 tokens or more: "
                  "prompts of 1,000-3,000 tokens are read 10-20 % faster, and in Nibbler's writing "
                  "tests answers were written about as fast as without it. The 16-bit streams, "
                  "faster hyper-connections, chunked linear attention, two-term 4-bit experts and "
                  "16-bit attention options then also apply to every prompt. Takes no extra "
                  "memory. For testing. Default: off.");
-    addSwitchRow(speed, SettingsField::CopyWide, "Wide copy rounds",
-                 "When the model copies long stretches of your file verbatim, check up to 128 "
-                 "tokens per step instead of 32. Rewrites and edits get 8-61 % faster; new code, "
-                 "tests and thinking are unaffected. Uses about 0.6 GB more GPU memory; greedy "
-                 "output is identical.");
-    addSwitchRow(speed, SettingsField::SnapStride, "Fast follow-up questions on long documents",
-                 "Long prompts keep extra snapshots, so a new conversation about the same large "
-                 "document or codebase resumes near its end instead of reading it again. On a "
-                 "104K-token document a new question took 0.9 s instead of 15 s, and every further "
-                 "one 0.03 s. No measurable extra read time and no extra GPU memory.");
-    // An amount, as the conversation cache's: the RAM is taken as the
-    // server starts, so the number matters, not only on or off.
-    addTextRow(speed, SettingsField::HostCacheGib, "Keep evicted conversations in RAM",
-               "When the GPU's conversation cache is full, conversations it pushes out are kept in "
-               "this much Windows RAM (pinned, taken when the server starts) instead of being "
-               "forgotten. A later turn copies them back in about 0.1 s instead of reading the "
-               "whole prompt again (47K tokens: 72 ms instead of 6 s; 120K: 90 ms instead of "
-               "18 s), with the same answers. 1 GiB holds about 92K tokens with the 8-bit cache. "
-               "In GiB, up to 32; 8 is a good start. Empty or 0: off.",
-               kNumberWidth, "Off");
-    addSwitchRow(speed, SettingsField::QsaKey16, "Faster writing in long conversations",
-                 "Keeps a compact 16-bit copy of the attention index so the server finds the "
-                 "relevant parts of a long conversation with less memory traffic. Writing gets "
-                 "about 4 % faster at 128K tokens, 16 % at 512K and 30 % at 1M, with exactly the "
-                 "same output. The copy uses about 5 % of the conversation memory, so slightly "
-                 "fewer tokens fit.");
-    // Not one of the presets': it trades one request's speed for the
-    // others', which depends on how many run at once.
-    addSwitchRow(speed, SettingsField::PromptSliceMs, "Agents: read long prompts in slices",
-                 "For several coding agents or sessions at once. While other requests are being "
-                 "written, a long prompt is read in slices of about 0.6 s between their steps "
-                 "instead of a small piece per step. With 8 agents the first token came about 4 "
-                 "times sooner (4.0 s instead of 18.5 s on average) and the whole run about 10 % "
-                 "faster; but a single answer being written pauses for up to about 0.7 s at a time "
-                 "while another long prompt is read. No extra memory, the same answers. "
-                 "Default: off.");
 
     rows->addWidget(PageKit::stretch(m_content), 1);
     // Every card's outer corners rounded, now that its parts are all in.
@@ -529,13 +581,21 @@ Widget* SettingsPage::card(Widget* section, const char* title, const std::vector
     builder->setCollapsible(title != nullptr);
     if (title && trailing.empty())
         builder->header(title);
-    else if (title) {
-        CardPart* head = builder->header(title, trailing, false).part;
+    ExpanderHeader* head = nullptr;
+    Label* status = nullptr;
+    if (title && !trailing.empty()) {
+        const CardBuilder::Header header = builder->header(title, trailing, true);
+        head = static_cast<ExpanderHeader*>(header.part);
+        status = header.status;
         // Its parts hidden as they are added, until the header is clicked.
         if (!open)
-            static_cast<ExpanderHeader*>(head)->setOpen(false);
+            head->setOpen(false);
     }
     Widget* column = builder->finish();
+    if (head) {
+        m_headerOf[column] = head;
+        m_statusOf[column] = status;
+    }
     section->layout()->addWidget(column);
     m_builderOf[column] = builder.get();
     m_builders.push_back(std::move(builder));
@@ -648,6 +708,8 @@ void SettingsPage::connectText(Row& row, TextField* text, SettingsField field)
             *target = value;
         if (field == SettingsField::KvGib)
             m_form.kvAuto = blank(value);
+        if (field == SettingsField::W4File)
+            m_w4PickMessage.clear();
         m_justSaved = false;
         m_saveError.clear();
         formChanged();
@@ -668,8 +730,14 @@ ToggleSwitch* SettingsPage::addSwitchRow(Widget* group, SettingsField field, con
     toggle->toggled.connect(this, [this, field](bool on) {
         if (m_loading)
             return;
-        if (bool* target = flagOf(m_form, field))
+        if (field == SettingsField::TablesGpu) {
+            // The wide rounds and the index copy follow the tables where
+            // the server's defaults do (SettingsForm::setTablesGpu).
+            m_form.setTablesGpu(on);
+            showForm();
+        } else if (bool* target = flagOf(m_form, field)) {
             *target = on;
+        }
         m_justSaved = false;
         m_saveError.clear();
         formChanged();
@@ -801,6 +869,7 @@ void SettingsPage::reload()
 {
     m_saved = SettingsForm::fromSettings(m_controller->installation().settings);
     m_form = m_saved;
+    m_w4PickMessage.clear();
     m_where->setText("Saved in " + Paths::toNative(m_controller->layout().settingsFile())
                      + ", which the server reads as it starts.");
     showForm();
@@ -827,9 +896,9 @@ void SettingsPage::showForm()
     m_loading = false;
 }
 
-bool SettingsPage::fileExists(const std::string& path) const
+SideFileCheck SettingsPage::w4Check() const
 {
-    return Paths::isFile(path);
+    return SideFileCheck::onDisk(m_controller->installation().sideFiles);
 }
 
 void SettingsPage::formChanged()
@@ -838,8 +907,7 @@ void SettingsPage::formChanged()
     const SettingsForm file = SettingsForm::fromSettings(saved);
     takeNetwork(m_form, file);
     takeNetwork(m_saved, file);
-    const auto exists = [this](const std::string& path) { return fileExists(path); };
-    const bool valid = m_form.valid(exists);
+    const bool valid = m_form.valid(w4Check());
     const bool changed = !(m_form.toSettings(saved) == saved);
     m_save->setEnabled(valid && changed);
     m_discard->setEnabled(!(m_form == m_saved));
@@ -868,7 +936,44 @@ void SettingsPage::formChanged()
 void SettingsPage::refreshRows()
 {
     const ServerOptions& options = m_controller->serverOptions();
-    const auto exists = [this](const std::string& path) { return fileExists(path); };
+    const SideFileCheck w4 = w4Check();
+    const std::string block = sideFileBlock();
+    {
+        // The section's line on the file, and the Performance card's note.
+        const ServerController::Installation& installed = m_controller->installation();
+        const bool present = sideFilePresent();
+        const bool wrong = m_form.w4 && !w4FileWrong().empty();
+        const std::string size = installed.hasSideFile() ? " (" + DisplayText::bytes(installed.sideFileBytes()) + ")"
+                                                         : std::string();
+        std::string state;
+        if (!m_form.w4)
+            state = "Side file off: " + DisplayText::sideFileOffDetail() + " The options below have no effect.";
+        else if (wrong)
+            state = "Wrong W4 file: " + Paths::fileName(m_form.w4Path()) + " is not the side file, so the server "
+                    "goes without it and the options below have no effect. " + DisplayText::sideFileCost()
+                    + " Choose the folder that holds " + w4.name + ", or leave the W4 file empty for the models "
+                    "folder's.";
+        else if (!present)
+            state = "Side file not downloaded" + size + ": the options below have no effect until it is there. "
+                    + DisplayText::sideFileCost() + " The setup downloads it.";
+        else
+            state = std::string(blank(m_form.w4File) ? "In place in the models folder" : "In place at the W4 file's path")
+                    + (blank(m_form.w4File) ? size : std::string()) + ".";
+        m_sideFileState->setText(state);
+        m_sideFileState->setVisible(true);
+        m_sideFileState->setTextRole(m_form.w4 && present ? TextRole::Secondary : TextRole::Caution);
+        // To the setup where it has something to do: the file to fetch. A
+        // wrong W4 file is the row's to put right.
+        m_sideFileSetup->setVisible(!present && !wrong && installed.hasSideFile());
+        const bool off = !m_form.w4;
+        m_headerOf.at(m_speedCard)->setPartShown(m_sideFilePart, off);
+        m_headerOf.at(m_speedCard)->setPartShown(m_w4WrongPart, wrong);
+        Label* status = m_statusOf.at(m_speedCard);
+        status->setText(off     ? DisplayText::sideFileOffTitle()
+                        : wrong ? DisplayText::w4FileWrongTitle()
+                                : std::string());
+        status->setTextRole(TextRole::Caution);
+    }
     for (auto& [field, row] : m_rows) {
         const std::string option = SettingsForm::optionOf(field);
         const bool supported = option.empty() || options.supports(option);
@@ -879,7 +984,15 @@ void SettingsPage::refreshRows()
         // The faster hyper-connections read the 16-bit streams: off with
         // them, as the pictures' rows are with the pictures.
         const bool streamsOff = field == SettingsField::PromptHc2 && !m_form.promptR16;
-        row.card->setEnabled(supported && !picturesOff && !streamsOff);
+        // The prompt options act on the 8-bit prompt path, which needs the
+        // side file's 4-bit matrices: off, their values kept, while it is
+        // off or not there.
+        const bool promptOption = field == SettingsField::PromptK8 || field == SettingsField::PromptR16
+                               || field == SettingsField::PromptHc2 || field == SettingsField::PromptGdnc
+                               || field == SettingsField::PromptK4x2 || field == SettingsField::PromptA16
+                               || field == SettingsField::PromptK8Min;
+        const bool noEffect = promptOption && !block.empty();
+        row.card->setEnabled(supported && !picturesOff && !streamsOff && !noEffect);
 
         std::string message;
         TextRole role = TextRole::Critical;
@@ -888,14 +1001,21 @@ void SettingsPage::refreshRows()
                 ? "The server installed does not take this setting; a newer one does."
                 : "Available once the server has said which settings it takes.";
             role = TextRole::Secondary;
-        } else if (const std::string problem = m_form.problem(field, exists); !problem.empty()) {
+        } else if (noEffect) {
+            message = block;
+            role = TextRole::Caution;
+        } else if (field == SettingsField::W4File && !m_w4PickMessage.empty()) {
+            // The folder just picked held no side file: said first, the
+            // field as it was.
+            message = m_w4PickMessage;
+        } else if (const std::string problem = m_form.problem(field, w4); !problem.empty()) {
             message = problem;
         } else if (const std::string caution = m_form.caution(field); !caution.empty()) {
             message = caution;
             role = TextRole::Caution;
         }
         if (row.text)
-            row.text->setInvalid(supported && !m_form.problem(field, exists).empty());
+            row.text->setInvalid(supported && !m_form.problem(field, w4).empty());
         row.message->setTextRole(role);
         row.message->setText(message);
         row.message->setVisible(!message.empty());
@@ -960,14 +1080,82 @@ void SettingsPage::refreshInfo()
     updateGeometry();
 }
 
+bool SettingsPage::sideFilePresent() const
+{
+    const std::string typed = m_form.w4Path();
+    if (!typed.empty() && m_form.problem(SettingsField::W4File).empty()) {
+        const SideFileCheck::Result found = w4Check().check(typed);
+        if (found.ok())
+            return true;
+        // There, but not the side file: the server is told to read it, and
+        // goes without. Nothing there: it is not passed, and the models
+        // folder's is read (ServerCommand).
+        if (found.wrong())
+            return false;
+    }
+    const ServerController::Installation& installed = m_controller->installation();
+    if (!installed.hasSideFile())
+        return true;
+    const ModelInstaller::Status& there = installed.sideFile;
+    return there.files > 0 && there.present == there.files;
+}
+
+std::string SettingsPage::w4FileWrong() const
+{
+    const std::string typed = m_form.w4Path();
+    if (typed.empty() || !m_form.problem(SettingsField::W4File).empty())
+        return {};
+    const SideFileCheck::Result found = w4Check().check(typed);
+    return found.wrong() ? found.problem : std::string();
+}
+
+std::string SettingsPage::sideFileBlock() const
+{
+    if (!m_form.w4)
+        return "No effect while the 4-bit side file is off: the 8-bit prompt path needs it.";
+    if (!w4FileWrong().empty())
+        return "No effect while the W4 file is not the 4-bit side file (" + Paths::fileName(m_form.w4Path())
+             + "): the 8-bit prompt path needs the side file.";
+    if (!sideFilePresent())
+        return "No effect until the 4-bit side file is downloaded: the 8-bit prompt path needs it.";
+    return {};
+}
+
+std::string SettingsPage::sideFileState() const
+{
+    return m_sideFileState ? m_sideFileState->text() : std::string();
+}
+
+bool SettingsPage::sideFileSetupShown() const
+{
+    return m_sideFileSetup && m_sideFileSetup->isVisible();
+}
+
+bool SettingsPage::sideFileOffShown() const
+{
+    return m_sideFilePart && !m_headerOf.at(m_speedCard)->leavesOut(m_sideFilePart);
+}
+
+bool SettingsPage::w4FileWrongShown() const
+{
+    return m_w4WrongPart && !m_headerOf.at(m_speedCard)->leavesOut(m_w4WrongPart);
+}
+
+std::string SettingsPage::performanceStatus() const
+{
+    return m_speedCard ? m_statusOf.at(m_speedCard)->text() : std::string();
+}
+
 bool SettingsPage::save()
 {
     takeNetwork(m_form, SettingsForm::fromSettings(m_controller->installation().settings));
-    const auto exists = [this](const std::string& path) { return fileExists(path); };
-    if (!m_form.valid(exists)) {
+    const SideFileCheck w4 = w4Check();
+    if (!m_form.valid(w4)) {
         formChanged();
         return false;
     }
+    // A folder typed for the W4 file is saved as the side file in it.
+    m_form.resolveW4File(w4);
     const ServerSettings settings = m_form.toSettings(m_controller->installation().settings);
     // Taken as saved before the controller says the installation changed.
     const SettingsForm before = m_saved;
@@ -992,6 +1180,7 @@ bool SettingsPage::save()
 
 void SettingsPage::resetToDefaults()
 {
+    m_w4PickMessage.clear();
     for (const SettingsField field : SettingsForm::allFields())
         if (m_rows.count(field))
             m_form.resetField(field);
@@ -1003,6 +1192,7 @@ void SettingsPage::resetToDefaults()
 
 void SettingsPage::discardChanges()
 {
+    m_w4PickMessage.clear();
     m_form = m_saved;
     m_justSaved = false;
     m_saveError.clear();
@@ -1012,17 +1202,49 @@ void SettingsPage::discardChanges()
 
 void SettingsPage::browseW4File()
 {
-    const std::string current = m_form.w4File.empty() ? m_controller->layout().modelsDir()
-                                                      : m_form.w4File;
-    const std::optional<std::string> picked = FolderDialog::pickFile(
-        m_owner, "Choose the W4 file", current, "Safetensors files", "*.safetensors");
+    // A folder, not a file: a file dialog over the checkpoint's folder
+    // offers its shards, which are .safetensors too.
+    const std::optional<std::string> picked =
+        FolderDialog::pick(m_owner, "Choose the folder that holds the W4 side file", w4StartFolder());
     if (!picked)
         return;
-    m_form.w4File = Paths::toNative(*picked);
+    useW4Folder(*picked);
+}
+
+void SettingsPage::useW4Folder(const std::string& folder)
+{
+    const SideFileCheck::Result found = w4Check().inFolder(folder);
     m_justSaved = false;
     m_saveError.clear();
+    if (!found.ok()) {
+        m_w4PickMessage = found.problem;
+        refreshRows();
+        return;
+    }
+    m_w4PickMessage.clear();
+    m_form.w4File = found.file;
     showForm();
     formChanged();
+}
+
+std::string SettingsPage::w4StartFolder() const
+{
+    const auto isFolder = [](const std::string& path) {
+        std::error_code ec;
+        const std::filesystem::path native = Paths::toFsPath(path);
+        return !native.empty() && std::filesystem::is_directory(native, ec);
+    };
+    const std::string typed = m_form.w4Path();
+    if (!typed.empty()) {
+        if (isFolder(typed))
+            return typed;
+        const std::string parent = Paths::parentDir(typed);
+        if (!parent.empty() && isFolder(parent))
+            return parent;
+    }
+    const std::string models = m_controller->layout().modelsDir();
+    const std::string own = models + "/" + ModelManifest::kSideFileDir;
+    return isFolder(own) ? own : models;
 }
 
 TextField* SettingsPage::textField(SettingsField field) const

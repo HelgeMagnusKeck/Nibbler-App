@@ -139,8 +139,7 @@ steps, such as 128000, shows as itself with the thumb on the nearest step,
 and stays as it is until the slider is moved), requests at once, the
 conversation cache, automatic or in GiB, the resume points (snapshots;
 empty is the server's own choice), the lookup tables in the GPU share
-(experimental, for 64 GB machines), the
-W4 file with Windows' file picker, and *Settings for 64 GB machines*
+(experimental, for 64 GB machines), and *Settings for 64 GB machines*
 with an Apply button that fills in the server's docs/memory.md recipe --
 the tables in the GPU share, 81,920 tokens of context, one request at
 once, the 8-bit cache of 1 GiB, prompt chunks of 4,096 tokens, 8 resume
@@ -636,19 +635,22 @@ the hashes already checked), `models.json` (the files the version needs),
 `package.json` (its version), `settings.json` (below) and
 `logs\nibbler-<port>.log`.
 
-`models.json` may offer a choice of checkpoint (`"checkpoints"`, from the
-server's 0.3.1 package: NVIDIA's, the default, and RadixArk's, the same
-tensors in other files, both in `models\qwen4-nvfp4\`). The files of a
-choice are every entry of `"files"` outside the choice's folder, then the
-choice's own (`ModelManifest::filesFor()`); the one taken when nobody is
-asked is the first whose files are all there with their size, else the
-default (`ModelInstaller::preferredCheckpoint()`) -- the rules
-`install.ps1` follows too. Either checkpoint complete is an installed
-model. The setup's Model step offers the choice above the files' source;
-installing the other checkpoint removes the first one's shards once all
-of its own are in place, and a job that fails part way removes nothing.
-A manifest without `"checkpoints"` works as before, and older versions
-of the app ignore the key and install `"files"`.
+`models.json` names the checkpoint in `"checkpoints"` (from the server's
+0.3.1 package; its files in `models\qwen4-nvfp4\`): NVIDIA's, the one
+Nibbler supports. The files of a choice are every entry of `"files"`
+outside the choice's folder, then the choice's own
+(`ModelManifest::filesFor()`). Older packages, from 0.3.1 on, offer a
+second checkpoint as well (the same tensors in other files), which is no longer
+supported: the app keeps only the manifest's default
+(`ModelManifest::defaultCheckpointOnly()`, in `ServerController`), so an
+installation that has only the other one has no model in place, and the
+setup installs NVIDIA's; its job removes the other's shards from
+`models\` once all of its own are in place (a job that fails part way
+removes nothing; a folder of the user's own that holds them is refused,
+never cleared). The setup shows no choice of checkpoint where there is
+one only. A manifest without `"checkpoints"` works as before, and older
+versions of the app ignore the key and install `"files"`, which names
+NVIDIA's files too.
 
 `settings.json` is the server's own: its installer writes the first five
 keys, and the app reads it as the server's start script does. A key left
@@ -664,7 +666,8 @@ the file's order.
 | `listen` | `--host` | `127.0.0.1`; `0.0.0.0` for the local network |
 | `apiKey` | `--api-key` | empty: none |
 | `kvGib` | `--kv-gib` | the conversation cache, 0.5 to 64 GiB; 0: the server sizes it |
-| `w4File` | `--w4-file` | the full path of a W4 side file to use instead of the models folder's; left out, with a warning in the log, while the file is missing |
+| `w4` | `--no-w4` when `false` (servers after 0.4.8) | the dense W4 side file used at all; `true`, `null` or left out: on. Off, the setup neither downloads nor needs `models\w4\dense-nvfp4.safetensors` (a file there stays), `--w4-file` is not passed, and the server runs the dense matrices in 8-bit: writing about 13-20 % slower (measured 2026-12-09) and long prompts read more slowly, since the 8-bit prompt path and its options need the file. The app writes `false`, and on removes the key unless the file says `true` (the server's installers write it either way), which stays. A server up to 0.4.8 cannot be told: it is passed nothing, the start log says so, and it uses a file that is there |
+| `w4File` | `--w4-file` | the full path of a W4 side file to use instead of the models folder's; left out, with a warning in the log, while the file is missing (and not at all with `w4` off). The settings page saves a file: a folder typed or picked there is saved as the side file in it |
 | `alias` | `--alias` | the model's name in the API |
 | `images` | `--no-vision` when `false` | pictures and video; `true` |
 | `imageFetch` | `--no-image-fetch` when `false` | pictures fetched from the http and https links of image parts, and fetched again where a web-fetch tool could return one only as text; `true`. Servers after 0.2.1 |
@@ -692,6 +695,58 @@ the file's order.
 | `tablesGpu` | `--tables-gpu` when `true` | experimental, for 64 GB machines: the model's lookup tables (20.3 GiB) in the GPU's share rather than pinned Windows RAM, of which the GPU can map only a part; the share then needs about 20 GiB more (48 GB on a 64 GB PC). The same tokens at the same speed. On the DGX Spark, one memory for both, it changes nothing. `false` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.5 |
 | `promptSliceMs` | `--prompt-slice-ms N` when above 0 | 0 to 60000 ms: while other requests write, a long prompt is read in slices of about N ms between their rounds rather than in one go, so many agents at once each get their first token sooner (8 agents: about 4.0 s rather than 18.5 s, the whole run about 10 % faster), while a single answer being written pauses up to about 0.7 s at each slice; no extra memory. The settings page's switch writes `600` or leaves the key out; another number above 0 shows on and is kept while the switch stays on; `0` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.6 |
 | `qsaKey16` | `--qsa-key16` when `true` | writing picks the attended parts of a long conversation from a 16-bit copy of the attention index: about 4 % faster at 128K tokens, 16 % at 512K, 30 % at 1M, the same tokens; the copy takes about 5 % of the conversation cache (660 bytes a token), so slightly fewer tokens fit; `false` or left out: off, and anything else reads as that (with a warning). Servers from 2026-12-17 on |
+
+The servers after 0.4.8 (the server's master of 2026-12-20) changed the
+defaults of eight of these: `kv8`, `promptR16`, `promptHc2`, `promptGdnc`,
+`promptA16`, `copyWide` (128), `snapStride` (8192) and `qsaKey16` are on
+where the key is left out, off at `false` (`copyWide`, `snapStride`: `0`),
+and with `tablesGpu` the wide rounds and the index copy stay off unless the
+file turns them on. The app tells the generations apart by the server's
+`--help` (it names `--no-kv8`; `ServerOptions::newDefaults()`), and by
+`package.json`'s version (after 0.4.8) until it has answered, and reads
+the file for the one installed (`ServerSettings::newDefaults`). For a
+newer server it writes off as `false`/`0` and takes the key out for on,
+and starts it with `--no-kv8`, `--no-prompt-r16`, `--no-prompt-hc2`,
+`--no-prompt-gdnc`, `--no-prompt-a16`, `--no-qsa-key16`, `--copy-wide 0`
+or `--snap-stride 0` only for a switch turned off (with the tables in the
+share, `--copy-wide 128` and `--qsa-key16` for those turned on); the table
+above is the older servers' rule, which stays as it was for them. Settings
+read for an older server keep a key that says what they say
+(`"kv8": false`), so an older app's write loses no off of a newer server.
+
+The settings page's section "W4 side file" holds the `w4` switch, the
+file's state (the W4 file typed where it names the side file, else the
+models folder's file as the setup's check found it: there with the size
+models.json gives) with a way to the setup to download it, the W4 file, and
+the options that act only with it: `promptK8`, `promptK8Min` (0),
+`promptR16`, `promptHc2`, `promptGdnc`, `promptK4x2` and `promptA16`
+(which also needs `kv8`). While `w4` is off or the file is not there they
+are greyed and say why, their values kept in the file.
+
+The W4 file's Browse picks a folder, not a file ("Choose the folder that
+holds the W4 side file"; it opens in the W4 file's folder, else the models
+folder's `w4`, else the models folder): a file dialog over the
+checkpoint's folder offers its shards, which are `.safetensors` too, and
+one was once taken as the side file. In the folder the App takes the file
+named as models.json names the side file (`dense-nvfp4.safetensors`) where
+it has the size models.json gives, else the one `*.safetensors` of exactly
+that size (`src/app/SideFileCheck.*`); the field gets its full path. A
+folder with none (a checkpoint's), or with two of the size and neither
+named so, leaves the field as it was and says why on the row. The field
+itself, typed, picked or read from `settings.json`, has to be the side
+file: a file of the side file's size (any size without models.json, which
+gives it), or a folder that holds it, which Save turns into the file's
+path. A file of another size -- a checkpoint's shard -- is a problem on the
+row ("This is not the W4 side file: it has 20,480,480,000 bytes;
+dense-nvfp4.safetensors has 764,667,344. Checkpoint files don't work
+here."), and Save waits, as for any field with a problem. The server,
+given such a file, checks it by its SHA-256 and goes without the side
+file; so the App counts it as no side file: the prompt options are greyed
+and name the wrong file, and the Performance card and Home's Server card
+say "Wrong W4 file: slower writing and reading" (Home from the saved
+settings, `Installation::w4FileWrong()`), with a way to the section. A
+path to nothing is still only a problem on the row: the server is not
+given it and reads the models folder's file.
 
 An option is passed only where the installed server takes it: a server
 ends at an option it does not know. The app asks it once per version and

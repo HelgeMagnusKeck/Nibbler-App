@@ -464,6 +464,29 @@ void SetupPage::buildModelStep(Widget* page)
     m_switchNote = PageKit::label(m_modelChoice, "", TextStyle::Caption, TextRole::Primary, true);
     m_modelChoice->contentLayout()->addWidget(m_switchNote);
     page->layout()->addWidget(m_modelChoice);
+
+    // The dense W4 side file, under the files since its download goes
+    // with theirs. Saved at the click: off, the model is in place without
+    // it; on, the download above fetches it.
+    // Beside the box, always, what going without it costs: while it is
+    // ticked as a line of its own, unticked as a warning (no room in the
+    // step for a line more).
+    m_sideFileRow = PageKit::row(page, 12);
+    m_sideFileBox = new CheckBox("4-bit side file for faster writing", m_sideFileRow);
+    m_sideFileRow->layout()->addWidget(m_sideFileBox, 0, AlignVCenter);
+    m_sideFileDetail = PageKit::label(m_sideFileRow, "", TextStyle::Caption, TextRole::Secondary, true);
+    m_sideFileRow->layout()->addWidget(m_sideFileDetail, 1, AlignVCenter);
+    page->layout()->addWidget(m_sideFileRow);
+    m_sideFileBox->toggled.connect(this, [this](bool on) {
+        if (m_syncingSideFile)
+            return;
+        m_sideFileError.clear();
+        if (!m_controller->setSideFileWanted(on, &m_sideFileError) && m_sideFileError.empty())
+            m_sideFileError = "settings.json could not be written.";
+        m_destination.known = false;
+        refresh();
+    });
+
     m_source->addButton(m_download);
     m_source->addButton(m_useFolder);
     m_source->setSelectedIndex(0);
@@ -604,6 +627,25 @@ void SetupPage::restart()
     if (m_settings)
         m_loadOnStart->setChecked(m_settings->startOnLaunch());
     showStep(PcStep);
+    if (!m_controller->pcCheckRunning())
+        m_controller->checkPc();
+}
+
+void SetupPage::showSideFile()
+{
+    m_modelError.clear();
+    m_sideFileError.clear();
+    m_checkpointId.clear();
+    m_changing = false;
+    m_downloadPicked.reset();
+    m_modelJobAfterUnload = false;
+    m_serverJobAfterUnload = false;
+    m_updateFromHome = false;
+    m_reloadAfterUpdate = false;
+    if (m_settings)
+        m_loadOnStart->setChecked(m_settings->startOnLaunch());
+    // Reinspects as it comes up.
+    showStep(ModelStep);
     if (!m_controller->pcCheckRunning())
         m_controller->checkPc();
 }
@@ -860,7 +902,9 @@ void SetupPage::refreshModel()
         m_scan && !scanning && !m_sourceFolder.empty() ? &*m_scan : nullptr;
 
     refreshCheckpoints();
-    m_checkpointCard->setVisible(choices && !running);
+    // A choice of one is none: the card shows only where there are more.
+    m_checkpointCard->setVisible(choices && choices->choices.size() > 1 && !running);
+    refreshSideFile(running);
 
     // Where the checkpoint's files are now, and where the job on offer
     // would have them: "" is Nibbler's own folder. A folder to be used
@@ -1029,8 +1073,11 @@ void SetupPage::refreshModel()
             enabled = moves && at.foreign.empty();
         } else {
             // The files a switch keeps (the drafter's, say) are no
-            // download stopped part way.
-            const bool resumes = chosen.bytesPartial > 0 || (have > 0 && !otherInPlace);
+            // download stopped part way; nor is the model in place but for
+            // the side file, just turned on.
+            const bool sideFileOnly = installed.sideFileWanted() && installed.hasSideFile()
+                                   && !installed.sideFile.complete() && missing <= installed.sideFileBytes();
+            const bool resumes = chosen.bytesPartial > 0 || (have > 0 && !otherInPlace && !sideFileOnly);
             text = resumes ? "Resume" : "Download";
             enabled = at.foreign.empty();
         }
@@ -1276,6 +1323,36 @@ void SetupPage::refreshCheckpoints()
     m_syncingCheckpoint = true;
     m_checkpoint->setSelectedIndex(selectedIndex);
     m_syncingCheckpoint = false;
+}
+
+void SetupPage::refreshSideFile(bool running)
+{
+    const ServerController::Installation& installed = m_controller->installation();
+    m_sideFileRow->setVisible(installed.hasSideFile());
+    if (!installed.hasSideFile())
+        return;
+    const bool wanted = installed.sideFileWanted();
+    if (m_sideFileBox->isChecked() != wanted) {
+        m_syncingSideFile = true;
+        m_sideFileBox->setChecked(wanted);
+        m_syncingSideFile = false;
+    }
+    // Not while its files are being put in place: the job has its list.
+    m_sideFileBox->setEnabled(!running);
+    const ModelInstaller::Status& there = installed.sideFile;
+    const bool present = there.files > 0 && there.present == there.files;
+    if (!m_sideFileError.empty()) {
+        m_sideFileDetail->setText(m_sideFileError);
+        m_sideFileDetail->setTextRole(TextRole::Critical);
+    } else {
+        // Off and in effect (an older server with the file there uses it
+        // all the same): the warning after it.
+        const bool off = m_controller->sideFileOff();
+        const std::string line = DisplayText::sideFile(wanted, present, installed.sideFileBytes(),
+                                                       m_controller->sideFileSwitchSupported());
+        m_sideFileDetail->setText(off ? line + " " + DisplayText::sideFileOffWarning() : line);
+        m_sideFileDetail->setTextRole(off ? TextRole::Caution : TextRole::Secondary);
+    }
 }
 
 void SetupPage::refreshFooter()

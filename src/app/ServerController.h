@@ -80,6 +80,26 @@ public:
         // The server's own settings: the port it serves, its API key.
         ServerSettings settings;
 
+        // The dense W4 side file, as models.json lists it (ModelManifest::
+        // sideFiles(); empty for a manifest without one), and what is
+        // there of it, whether it is wanted or not. With settings.w4 off,
+        // `manifest` is the one without it (ModelManifest::
+        // withoutSideFile()): `models`, `checkpointModels` and every job
+        // and check go by that, so the file is neither downloaded nor
+        // needed.
+        std::vector<ModelFile> sideFiles;
+        ModelInstaller::Status sideFile;
+        bool hasSideFile() const { return !sideFiles.empty(); }
+        bool sideFileWanted() const { return settings.w4; }
+        int64_t sideFileBytes() const;
+        // settings.json's w4File names a file that is there but is not the
+        // side file (another size, as a checkpoint's shard has), or a
+        // folder without it: why, in a sentence (SideFileCheck); empty
+        // otherwise, and with the side file off. The server, told to read
+        // it, checks it and goes without the side file: slower.
+        std::string w4FileProblem;
+        bool w4FileWrong() const { return !w4FileProblem.empty(); }
+
         bool serverPresent() const { return server.present; }
         bool modelsComplete() const { return manifest && models.complete(); }
         bool ready() const { return serverPresent() && modelsComplete(); }
@@ -197,6 +217,23 @@ public:
     // --model-dir, or while a job or the server runs.
     bool installModels(const std::string& sourceFolder, const std::string& checkpoint = {},
                        const std::optional<std::string>& modelFolder = std::nullopt);
+    // Whether the dense W4 side file is used: writes settings.json's w4
+    // (as false, or the key left out for on) and goes by it at once -- off,
+    // the file is no longer needed for the model to be in place (one that
+    // is there stays where it is); on, it is needed again, and the setup's
+    // download fetches it. False, `error` saying why, while a model job
+    // runs or where the file could not be written.
+    bool setSideFileWanted(bool on, std::string* error = nullptr);
+    // Whether the installed server can be told to leave the side file
+    // unused (--no-w4, servers after 0.4.8); one that cannot uses the file
+    // wherever it is there. True until the server has said what it takes.
+    bool sideFileSwitchSupported() const;
+    // Whether the server goes without the side file by the settings saved:
+    // its manifest has one, settings.json turns it off, and the server can
+    // be told so or has no file to use anyway. What the App warns of as
+    // slower writing and reading.
+    bool sideFileOff() const;
+
     // The installation's own folder for the checkpoint's files
     // (<root>/models/<checkpointDir>).
     std::string ownModelFolder() const;
@@ -260,6 +297,13 @@ public:
     // answered; the server's start asks it itself where it must.
     const ServerOptions& serverOptions() const { return m_serverOptions; }
     Signal<> serverOptionsChanged;
+    // Whether the installed server is one whose kv8, prompt options, wide
+    // copy rounds, snapshot stride and 16-bit index copy are on by default
+    // (after 0.4.8): its --help says so (ServerOptions::newDefaults), or,
+    // until it has answered, its version. The settings are read for it
+    // (ServerSettings::newDefaults), and read again when the answer says
+    // otherwise.
+    bool serverHasNewDefaults() const;
     // Writes `settings` to settings.json, and goes by them from now on. A
     // server that is up keeps the settings it was started with -- its
     // port, its key -- until it is started again (restartNeeded()). False,

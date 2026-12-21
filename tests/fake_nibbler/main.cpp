@@ -52,8 +52,17 @@
 //                                   --prompt-hc2, --plan, --snapshots and
 //                                   --tables-gpu
 //   FAKE_NIBBLER_HELP=0.4.6         is a server from 0.4.3 to 0.4.6: all
-//                                   but --prompt-slice-ms, and no
-//                                   engine.cache in /metrics
+//                                   but --prompt-slice-ms and --no-w4,
+//                                   and no engine.cache in /metrics
+//   FAKE_NIBBLER_HELP=0.4.8         is a server 0.4.7 or 0.4.8: all but
+//                                   --no-w4
+//   FAKE_NIBBLER_HELP=newdefaults   is a server with the newer defaults
+//                                   (the server's master of 2026-12-20):
+//                                   all of them, and --no-kv8,
+//                                   --no-prompt-r16, --no-prompt-hc2,
+//                                   --no-prompt-gdnc, --no-prompt-a16 and
+//                                   --no-qsa-key16, named in passing in
+//                                   the lines of the options they turn off
 //   FAKE_NIBBLER_PLAN=<json>        what --plan prints (with 0 for an
 //                                   answer with "ok":true, 1 otherwise);
 //                                   without it, a plan that fits
@@ -69,9 +78,10 @@
 // --plan, as the real one's, prints its answer on one line and ends
 // before it reads or listens: a plan of 1.0 GiB of cache per slot, in the
 // real one's parts, which follow the memory options (see the plan below).
-// Unset, it is the newest server, with --prompt-slice-ms (not yet
-// released) as well, and the conversation cache's counters in /metrics
-// (engine.cache).
+// Unset, it is the newest server, with --prompt-slice-ms and --no-w4
+// (not yet released) as well, and the conversation cache's counters in
+// /metrics (engine.cache) -- but the older defaults, which the tests take
+// for granted; FAKE_NIBBLER_HELP=newdefaults is the server's master.
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -186,8 +196,8 @@ int environmentNumber(const char* name, int fallback)
 // --prompt-r16, --prompt-gdnc, --prompt-k4x2, --prompt-a16, --prompt-k8-min, --copy-wide,
 // --snap-stride, --host-cache-gib and --qsa-key16), 0.2.1 (without --no-image-fetch either), or one from before 0.2
 // (without any picture option); 0.4.1 has all but --no-prompt-k4x2, --prompt-hc2 and --plan, 0.4.2 all but
-// --prompt-hc2 and --plan, 0.4.6 all but --prompt-slice-ms.
-enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042, kAfter046 };
+// --prompt-hc2 and --plan, 0.4.6 all but --prompt-slice-ms and --no-w4, 0.4.8 all but --no-w4.
+enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042, kAfter046, kAfter048, kNewDefaults };
 
 Since newest()
 {
@@ -204,7 +214,11 @@ Since newest()
         return kAfter041;
     if (help && std::string(help) == "0.4.6")
         return kAfter042;
-    return kAfter046;
+    if (help && std::string(help) == "0.4.8")
+        return kAfter046;
+    if (help && std::string(help) == "newdefaults")
+        return kNewDefaults;
+    return kAfter048;
 }
 
 // The real server's options, as its --help lists them: those that take a
@@ -235,7 +249,10 @@ constexpr Known kKnown[] = {
     { L"--qsa-key16", false, kAfter030 },    { L"--no-prompt-k4x2", false, kAfter041 },
     { L"--prompt-hc2", false, kAfter042 },   { L"--plan", false, kAfter042 },
     { L"--snapshots", true, kAfter042 },     { L"--tables-gpu", false, kAfter042 },
-    { L"--prompt-slice-ms", true, kAfter046 },
+    { L"--prompt-slice-ms", true, kAfter046 }, { L"--no-w4", false, kAfter048 },
+    { L"--no-kv8", false, kNewDefaults },   { L"--no-prompt-r16", false, kNewDefaults },
+    { L"--no-prompt-hc2", false, kNewDefaults }, { L"--no-prompt-gdnc", false, kNewDefaults },
+    { L"--no-prompt-a16", false, kNewDefaults }, { L"--no-qsa-key16", false, kNewDefaults },
 };
 
 const Known* known(const std::wstring& name)
@@ -323,6 +340,15 @@ void usage()
     if (newest() >= kAfter046)
         std::printf("  --prompt-slice-ms N    while other requests write, a prompt read goes on for up to N ms between two of\n"
                     "                         their rounds (0..60000; default 0: one chunk part per round)\n");
+    if (newest() >= kAfter048)
+        std::printf("  --no-w4                dense_w4 off: the side file is not loaded, even where it is there\n");
+    // The real one names its off switches in the lines of the options they
+    // turn off, never at a line's start.
+    if (newest() >= kNewDefaults)
+        std::printf("                         the 8-bit cache, the prompt options, the wide rounds, the snapshot stride and\n"
+                    "                         the index copy are on by default (--no-kv8 keeps it 16-bit; --no-prompt-r16,\n"
+                    "                         --no-prompt-hc2 off; --no-prompt-gdnc runs the exact scan; --no-prompt-a16 off;\n"
+                    "                         --no-qsa-key16 off; --copy-wide 0, --snap-stride 0)\n");
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 

@@ -91,4 +91,30 @@ std::string ServerLayout::defaultRoot()
 }
 #endif
 
+ServerSettings ServerSettings::defaultsFor(bool newDefaults, bool tablesGpu)
+{
+    ServerSettings s;
+    s.newDefaults = newDefaults;
+    s.tablesGpu = tablesGpu;
+    if (newDefaults) {
+        s.kv8 = s.promptR16 = s.promptHc2 = s.promptGdnc = s.promptA16 = s.snapStride = true;
+        // The wide rounds' 0.6 GB and the index copy's 5 % are what a PC
+        // that needs the tables in the share lacks: the server leaves them
+        // off there unless asked.
+        s.copyWide = s.qsaKey16 = !tablesGpu;
+    }
+    return s;
+}
+
+void ServerSettings::setTablesGpu(bool on)
+{
+    const ServerSettings before = defaultsFor(newDefaults, tablesGpu);
+    const ServerSettings after = defaultsFor(newDefaults, on);
+    if (copyWide == before.copyWide)
+        copyWide = after.copyWide;
+    if (qsaKey16 == before.qsaKey16)
+        qsaKey16 = after.qsaKey16;
+    tablesGpu = on;
+}
+
 } // namespace nibbler

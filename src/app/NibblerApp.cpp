@@ -87,6 +87,22 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
             m_controller->start();
     });
     m_home->setupRequested.connect(this, [this] { showSetup(); });
+    // The side file off: the setup's Model step, where it is turned on and
+    // downloaded.
+    const auto showSideFile = [this] {
+        m_nav->hide();
+        m_setup->show();
+        m_window->setFixedWindowSize(kSetupWindowSize);
+        m_window->present();
+        m_setup->showSideFile();
+    };
+    m_home->sideFileRequested.connect(this, showSideFile);
+    m_settingsPage->sideFileRequested.connect(this, showSideFile);
+    // A wrong W4 file: the settings' W4 side file section, after Home in
+    // the navigation.
+    const auto showW4File = [this] { m_nav->setSelectedIndex(1 + m_settingsPage->sideFileSection()); };
+    m_home->w4FileRequested.connect(this, showW4File);
+    m_settingsPage->w4FileRequested.connect(this, showW4File);
     m_home->serverUpdateRequested.connect(this, [this] {
         // The setup's window and its Server step, the update running in it.
         m_nav->hide();

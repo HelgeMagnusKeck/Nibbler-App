@@ -50,6 +50,11 @@ class Window;
 //                  for the installed one to be picked again). A model
 //                  that is loaded is unloaded for the job: Windows does
 //                  not let a running server's files be replaced.
+//                  Under the files, the dense W4 side file, on unless the
+//                  user turns it off (settings.json w4, saved at the
+//                  click): off, it is neither downloaded nor needed, and
+//                  a file there stays; on again, the step offers its
+//                  download.
 //   4. Done     -- where Nibbler lives now, whether the model fits this
 //                  PC's memory as it is (the server's dry run, where it
 //                  has one; the PC check's word otherwise), and whether to
@@ -77,6 +82,9 @@ public:
     // running server's files be replaced) and loaded again afterwards;
     // `serverUpdated` says when it is through.
     void updateServer();
+    // Home's and the settings' way to the side file while it is off: the
+    // Model step, where it is turned on and downloaded.
+    void showSideFile();
     Step currentStep() const { return m_step; }
     // Shows `step` as Next and Back do, whatever the steps before it say:
     // for the tests.
@@ -124,6 +132,9 @@ private:
     // Builds the checkpoint choice's options anew where the manifest's
     // choices have changed, and brings their text and choice up to date.
     void refreshCheckpoints();
+    // The side file's choice: shown where the manifest has one, ticked as
+    // settings.json says, and what it means said under it.
+    void refreshSideFile(bool running);
     // The checkpoint the Model step works on: the one picked, else the
     // installation's; "" where the manifest offers no choice.
     std::string selectedCheckpoint() const;
@@ -268,6 +279,16 @@ private:
     // fullest has no room for in the setup's window.
     Label* m_modelActionNote;
     InfoBar* m_modelInfo;
+    // Model: the dense W4 side file, used or left out: a row of its own
+    // under the cards, as the Done step's choices are -- the step at its
+    // fullest has no room for another card.
+    Widget* m_sideFileRow;
+    CheckBox* m_sideFileBox;
+    Label* m_sideFileDetail;
+    // Set while the page itself ticks the box, which is no click.
+    bool m_syncingSideFile = false;
+    // Why the choice could not be saved; cleared by the next one.
+    std::string m_sideFileError;
     std::string m_sourceFolder;
     // What the folder chosen holds, once it has been looked through.
     std::optional<ModelInstaller::SourceScan> m_scan;

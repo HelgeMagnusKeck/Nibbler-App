@@ -135,11 +135,34 @@ const std::string kHelp046 = kHelp042
       "  --snapshots N|auto     resume points of the conversation cache: a saved conversation state (74.4 MiB of\n"
       "                         pinned RAM each, up to 4 per conversation) from which a later turn goes on\n";
 
-// The newest server, after 0.4.6 (not yet released): the same, and the
-// prompt slices.
-const std::string kHelpNewest = kHelp046
+// The servers 0.4.7 and 0.4.8: the same, and the prompt slices.
+const std::string kHelp048 = kHelp046
     + "  --prompt-slice-ms N    while other requests write, a prompt read goes on for up to N ms between two of\n"
       "                         their rounds (0..60000; default 0)\n";
+
+// The newest server, after 0.4.8 (not yet released): the same, and the
+// side file left unused on purpose.
+const std::string kHelpNewest = kHelp048
+    + "  --no-w4                dense_w4 off: the side file is not loaded, even where it is there\n";
+
+// A server with the newer defaults (after 0.4.8, the server's master of
+// 2026-12-20): the same options, the 8-bit cache, the prompt options, the
+// wide rounds, the snapshot stride and the index copy on by default, their
+// off switches named in passing, as its --help has them.
+const std::string kHelpNewDefaults = kHelpNewest
+    + "  --kv8                  the conversation cache as 8-bit codes: long prompts read faster and 1.86x the\n"
+      "                         context fits; writing speed about the same (default: on; --no-kv8 keeps it 16-bit)\n"
+      "  --prompt-r16           prompts read on the 8-bit path keep the inner streams in 16-bit: reads them\n"
+      "                         ~5 % faster (default: on; --no-prompt-r16 keeps them in 32-bit)\n"
+      "  --prompt-hc2           with --prompt-r16: the faster kernels (default: on; --no-prompt-hc2 off)\n"
+      "  --prompt-gdnc          the GDN scan in chunked form: reads them ~4-5 % faster (default: on;\n"
+      "                         --no-prompt-gdnc runs the exact token-by-token scan)\n"
+      "  --prompt-a16           with --kv8: 16-bit q and weights (default: on, acting only with --kv8, itself on\n"
+      "                         by default; --no-prompt-a16 off)\n"
+      "  --no-w4                dense_w4 off on purpose: the 8-bit prompt path's options (--prompt-r16 .. --prompt-a16)\n"
+      "                         have nothing to act on\n"
+      "  --qsa-key16            writing picks the attended groups from a 16-bit copy of the index keys (default on;\n"
+      "                         --no-qsa-key16 off)\n";
 
 // A server from before pictures: none of their options.
 const char* const kHelpOld =
@@ -197,6 +220,18 @@ ServerOptions installed042()
 ServerOptions installed046()
 {
     return ServerOptions::parseHelp(kHelp046);
+}
+
+// A server 0.4.7 or 0.4.8: all but --no-w4.
+ServerOptions installed048()
+{
+    return ServerOptions::parseHelp(kHelp048);
+}
+
+// A server after 0.4.8: the newer defaults.
+ServerOptions newDefaults()
+{
+    return ServerOptions::parseHelp(kHelpNewDefaults);
 }
 
 // The server installed now.
@@ -307,7 +342,8 @@ NIBBLER_TEST_CASE(theNewestServerTakesThePromptChunkAndKv8)
     NIBBLER_VERIFY(options.supports("--tables-gpu"));
     NIBBLER_VERIFY(options.supports("--snapshots"));
     NIBBLER_VERIFY(options.supports("--prompt-slice-ms"));
-    NIBBLER_COMPARE(options.flags.size(), size_t(39));
+    NIBBLER_VERIFY(options.supports("--no-w4"));
+    NIBBLER_COMPARE(options.flags.size(), size_t(40));
     // 0.4.2: all of them but the faster hyper-connection kernels; their
     // second line starts with "(the fold": no option.
     NIBBLER_VERIFY(!installed042().supports("--prompt-hc2"));
@@ -1032,6 +1068,165 @@ NIBBLER_TEST_CASE(aMissingW4FileIsNotPassed)
     NIBBLER_VERIFY(!has(args, "--w4-file"));
 }
 
+// The side file off: --no-w4 where the server takes it, and no --w4-file
+// (where one is named and there) either way. An older server is told
+// nothing -- it would end at the option -- and the start says so; on, the
+// default, passes nothing new.
+NIBBLER_TEST_CASE(theSideFileOffIsPassedWhereTheServerTakesIt)
+{
+    TempDir dir("nibbler-command");
+    const std::string w4 = dir.path() + "/dense-nvfp4.safetensors";
+    {
+        std::FILE* file = Paths::openFile(w4, "wb");
+        NIBBLER_VERIFY(file != nullptr);
+        std::fputs("weights", file);
+        std::fclose(file);
+    }
+    const ServerLayout layout("C:/N");
+    ServerSettings on;
+    on.w4File = w4;
+    NIBBLER_VERIFY(on.w4);
+    const std::vector<std::string> onArgs = ServerCommand::arguments(layout, on, everything());
+    NIBBLER_VERIFY(!has(onArgs, "--no-w4"));
+    NIBBLER_COMPARE(valueOf(onArgs, "--w4-file"), Paths::toNative(w4));
+    NIBBLER_VERIFY(ServerCommand::leftOut(on, installed048()).empty());
+
+    ServerSettings off = on;
+    off.w4 = false;
+    const std::vector<std::string> offArgs = ServerCommand::arguments(layout, off, everything());
+    NIBBLER_COMPARE(countOf(offArgs, "--no-w4"), 1);
+    NIBBLER_VERIFY(!has(offArgs, "--w4-file"));
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, off, everything()).find(" --no-w4") != std::string::npos);
+    NIBBLER_VERIFY(ServerCommand::leftOut(off, everything()).empty());
+
+    for (const ServerOptions& older : { installed048(), installed046(), installed030(), old() }) {
+        const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, off, older);
+        NIBBLER_VERIFY(!has(olderArgs, "--no-w4"));
+        NIBBLER_VERIFY(!has(olderArgs, "--w4-file"));
+        NIBBLER_VERIFY(has(olderArgs, "--models"));
+        NIBBLER_COMPARE(ServerCommand::leftOut(off, older), (std::vector<std::string> { "--no-w4" }));
+    }
+    // Nor before the server has said what it takes.
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, off, ServerOptions()), "--no-w4"));
+}
+
+// A server with the newer defaults says so by its off switches, named in
+// passing in its on switches' lines; the servers up to 0.4.8 name none of
+// them, and neither does a list not read yet. A list kept and read back
+// says the same.
+NIBBLER_TEST_CASE(theNewerDefaultsAreToldByTheHelp)
+{
+    const ServerOptions next = newDefaults();
+    NIBBLER_VERIFY(next.known);
+    NIBBLER_VERIFY(next.newDefaults());
+    for (const char* flag : { "--no-kv8", "--no-prompt-r16", "--no-prompt-hc2", "--no-prompt-gdnc",
+                              "--no-prompt-a16", "--no-qsa-key16", "--no-w4", "--kv8", "--qsa-key16" }) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(next.supports(flag));
+    }
+    // Those six and nothing else besides what the newest lists: no
+    // "--prompt-a16)" or such from the text around them.
+    NIBBLER_COMPARE(next.flags.size(), everything().flags.size() + 6);
+    NIBBLER_VERIFY(ServerOptions::fromText(next.toText()) == next);
+    NIBBLER_VERIFY(ServerOptions::fromText(next.toText()).newDefaults());
+
+    for (const ServerOptions& older : { everything(), installed048(), installed046(), installed030(), old() }) {
+        NIBBLER_VERIFY(!older.newDefaults());
+        NIBBLER_VERIFY(!older.supports("--no-kv8"));
+    }
+    NIBBLER_VERIFY(!ServerOptions().newDefaults());
+}
+
+// To a server with the newer defaults the eight switches are said only
+// where they differ from them: nothing at the defaults, every one off as
+// its off switch (--copy-wide 0, --snap-stride 0). With the tables in the
+// share the wide rounds and the index copy are off by default, and on is
+// said. A server up to 0.4.8 is told what is on, as before, and never an
+// off switch.
+NIBBLER_TEST_CASE(aServerWithTheNewerDefaultsIsToldWhatDiffers)
+{
+    const ServerLayout layout("C:/N");
+    const std::vector<const char*> switches = { "--kv8",        "--prompt-r16",    "--prompt-hc2",
+                                                "--prompt-gdnc", "--prompt-a16",    "--copy-wide",
+                                                "--snap-stride", "--qsa-key16",     "--no-kv8",
+                                                "--no-prompt-r16", "--no-prompt-hc2", "--no-prompt-gdnc",
+                                                "--no-prompt-a16", "--no-qsa-key16" };
+    const ServerSettings defaults = ServerSettings::defaultsFor(true);
+    NIBBLER_VERIFY(defaults.kv8 && defaults.promptR16 && defaults.promptHc2 && defaults.promptGdnc
+                   && defaults.promptA16 && defaults.copyWide && defaults.snapStride && defaults.qsaKey16);
+    {
+        const std::vector<std::string> args = ServerCommand::arguments(layout, defaults, newDefaults());
+        for (const char* flag : switches) {
+            NIBBLER_DATA_ROW(std::string("defaults ") + flag);
+            NIBBLER_VERIFY(!has(args, flag));
+        }
+        NIBBLER_VERIFY(ServerCommand::leftOut(defaults, newDefaults()).empty());
+    }
+
+    ServerSettings off = defaults;
+    off.kv8 = off.promptR16 = off.promptHc2 = off.promptGdnc = off.promptA16 = false;
+    off.copyWide = off.snapStride = off.qsaKey16 = false;
+    {
+        const std::vector<std::string> args = ServerCommand::arguments(layout, off, newDefaults());
+        for (const char* flag : { "--no-kv8", "--no-prompt-r16", "--no-prompt-hc2", "--no-prompt-gdnc",
+                                  "--no-prompt-a16", "--no-qsa-key16" }) {
+            NIBBLER_DATA_ROW(std::string("off ") + flag);
+            NIBBLER_COMPARE(countOf(args, flag), 1);
+        }
+        NIBBLER_COMPARE(valueOf(args, "--copy-wide"), std::string("0"));
+        NIBBLER_COMPARE(valueOf(args, "--snap-stride"), std::string("0"));
+        for (const char* flag : { "--kv8", "--prompt-r16", "--prompt-hc2", "--prompt-gdnc", "--prompt-a16",
+                                  "--qsa-key16" }) {
+            NIBBLER_DATA_ROW(std::string("off, not on ") + flag);
+            NIBBLER_VERIFY(!has(args, flag));
+        }
+        NIBBLER_VERIFY(ServerCommand::leftOut(off, newDefaults()).empty());
+    }
+
+    // The tables in the share: the wide rounds and the index copy off by
+    // default, so not said; turned on, said.
+    const ServerSettings tables = ServerSettings::defaultsFor(true, true);
+    NIBBLER_VERIFY(!tables.copyWide && !tables.qsaKey16 && tables.kv8);
+    {
+        const std::vector<std::string> args = ServerCommand::arguments(layout, tables, newDefaults());
+        NIBBLER_VERIFY(has(args, "--tables-gpu"));
+        NIBBLER_VERIFY(!has(args, "--copy-wide"));
+        NIBBLER_VERIFY(!has(args, "--qsa-key16"));
+        NIBBLER_VERIFY(!has(args, "--no-qsa-key16"));
+    }
+    ServerSettings tablesOn = tables;
+    tablesOn.copyWide = tablesOn.qsaKey16 = true;
+    {
+        const std::vector<std::string> args = ServerCommand::arguments(layout, tablesOn, newDefaults());
+        NIBBLER_COMPARE(valueOf(args, "--copy-wide"), std::string("128"));
+        NIBBLER_COMPARE(countOf(args, "--qsa-key16"), 1);
+    }
+
+    // The same switches on, to a server up to 0.4.8: each said, as before;
+    // off, nothing.
+    ServerSettings on = ServerSettings::defaultsFor(false);
+    on.kv8 = on.promptR16 = on.promptHc2 = on.promptGdnc = on.promptA16 = true;
+    on.copyWide = on.snapStride = on.qsaKey16 = true;
+    {
+        const std::vector<std::string> args = ServerCommand::arguments(layout, on, everything());
+        for (const char* flag : { "--kv8", "--prompt-r16", "--prompt-hc2", "--prompt-gdnc", "--prompt-a16",
+                                  "--qsa-key16" }) {
+            NIBBLER_DATA_ROW(std::string("older on ") + flag);
+            NIBBLER_COMPARE(countOf(args, flag), 1);
+        }
+        NIBBLER_COMPARE(valueOf(args, "--copy-wide"), std::string("128"));
+        NIBBLER_COMPARE(valueOf(args, "--snap-stride"), std::string("8192"));
+    }
+    {
+        const std::vector<std::string> args =
+            ServerCommand::arguments(layout, ServerSettings::defaultsFor(false), everything());
+        for (const char* flag : switches) {
+            NIBBLER_DATA_ROW(std::string("older defaults ") + flag);
+            NIBBLER_VERIFY(!has(args, flag));
+        }
+    }
+}
+
 // The model folder: --model-dir beside --models, as a native path, where
 // the settings name one, the folder is there and the server takes the
 // option; a server without it is told nothing, and that is said.
@@ -1116,7 +1311,18 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(now.supports("--snapshots"));
     NIBBLER_VERIFY(now.supports("--tables-gpu"));
     NIBBLER_VERIFY(now.supports("--prompt-slice-ms"));
+    NIBBLER_VERIFY(now.supports("--no-w4"));
     NIBBLER_VERIFY(now.supports("--alias"));
+
+    // 0.4.7 and 0.4.8: all but the side file's switch.
+    setVariable("FAKE_NIBBLER_HELP", "0.4.8");
+    const ServerOptions v048 = ServerOptions::probe(exe, &why);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(v048.known);
+    NIBBLER_VERIFY(v048.supports("--prompt-slice-ms"));
+    NIBBLER_VERIFY(v048.supports("--w4-file"));
+    NIBBLER_VERIFY(!v048.supports("--no-w4"));
+    NIBBLER_COMPARE(v048.flags.size() + 1, now.flags.size());
 
     // 0.4.3 to 0.4.6: all but the prompt slices.
     setVariable("FAKE_NIBBLER_HELP", "0.4.6");
@@ -1127,7 +1333,8 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(v046.supports("--snapshots"));
     NIBBLER_VERIFY(v046.supports("--tables-gpu"));
     NIBBLER_VERIFY(!v046.supports("--prompt-slice-ms"));
-    NIBBLER_COMPARE(v046.flags.size() + 1, now.flags.size());
+    NIBBLER_VERIFY(!v046.supports("--no-w4"));
+    NIBBLER_COMPARE(v046.flags.size() + 2, now.flags.size());
 
     // 0.4.2: all but the faster hyper-connection kernels, the dry run, the
     // resume points' number and the tables in the GPU share.
@@ -1141,7 +1348,7 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(!v042.supports("--plan"));
     NIBBLER_VERIFY(!v042.supports("--snapshots"));
     NIBBLER_VERIFY(!v042.supports("--tables-gpu"));
-    NIBBLER_COMPARE(v042.flags.size() + 5, now.flags.size());
+    NIBBLER_COMPARE(v042.flags.size() + 6, now.flags.size());
 
     setVariable("FAKE_NIBBLER_HELP", "0.4.1");
     const ServerOptions v041 = ServerOptions::probe(exe, &why);
@@ -1152,7 +1359,7 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(!v041.supports("--no-prompt-k4x2"));
     NIBBLER_VERIFY(!v041.supports("--prompt-hc2"));
     NIBBLER_VERIFY(!v041.supports("--plan"));
-    NIBBLER_COMPARE(v041.flags.size() + 6, now.flags.size());
+    NIBBLER_COMPARE(v041.flags.size() + 7, now.flags.size());
 
     setVariable("FAKE_NIBBLER_HELP", "0.3.0");
     const ServerOptions v030 = ServerOptions::probe(exe, &why);

@@ -1,4 +1,5 @@
 #include "ServerController.h"
+#include "SideFileCheck.h"
 
 #include "core/MainThread.h"
 #include "core/logging/LogCategories.h"
@@ -74,7 +75,9 @@ std::string folderNameFor(const std::string& repo)
 
 // What a server's options are kept for: its version, and its program's
 // size and time, so that a new build -- of the same version, even -- is
-// asked again. Empty where the program cannot be read.
+// asked again; and how the App reads --help ("|2": also the "--no-..."
+// named in passing), so that a list an older App read is read again.
+// Empty where the program cannot be read.
 std::string programKey(const ServerLayout& layout, const InstalledServer& server)
 {
     std::error_code error;
@@ -86,7 +89,7 @@ std::string programKey(const ServerLayout& layout, const InstalledServer& server
     if (error)
         return {};
     return server.version + "|" + std::to_string(size) + "|"
-           + std::to_string(time.time_since_epoch().count());
+           + std::to_string(time.time_since_epoch().count()) + "|2";
 }
 
 } // namespace
@@ -167,18 +170,27 @@ std::string ServerController::installFolderFor(const std::string& picked)
     return picked.back() == '/' ? picked + "Nibbler" : picked + "/Nibbler";
 }
 
-void ServerController::reinspect()
+namespace {
+
+// The model's part of `found`, whose server and settings are read: the
+// manifest -- without the side file where the settings leave it out --,
+// where the checkpoint's files are, and what is there of them.
+void inspectModelFiles(const ServerLayout& where, ServerController::Installation& found)
 {
-    const ServerLayout where = layout();
-    Installation found;
-    found.server = ServerInstallation::inspect(where);
-    // First: the settings say where the checkpoint's files are.
-    found.settings = ServerInstallation::readSettings(where);
     if (found.server.hasManifest) {
         std::string error;
         found.manifest = ModelManifest::load(where.manifestFile(), &error);
         found.manifestError = error;
         if (found.manifest) {
+            // One checkpoint is offered, the manifest's default, also where
+            // an older package offers another (ModelManifest).
+            found.manifest = found.manifest->defaultCheckpointOnly();
+            found.sideFiles = found.manifest->sideFiles();
+            if (!found.sideFiles.empty())
+                found.sideFile = ModelInstaller::inspect(where, found.manifest->sideFileOnly());
+            // Left out: neither downloaded nor needed from here on.
+            if (!found.settings.w4)
+                found.manifest = found.manifest->withoutSideFile();
             const ModelManifest& manifest = *found.manifest;
             found.checkpointDir = checkpointDirOf(manifest);
             // The model folder, where settings.json names one that is not
@@ -216,6 +228,50 @@ void ServerController::reinspect()
             }
         }
     }
+}
+
+// Whether settings.json's W4 file is the side file, where it names one
+// that is there: a checkpoint's shard picked in its place is a file too.
+void inspectW4File(ServerController::Installation& found)
+{
+    found.w4FileProblem.clear();
+    if (!found.settings.w4 || found.settings.w4File.empty())
+        return;
+    const SideFileCheck::Result w4 = SideFileCheck::onDisk(found.sideFiles).check(found.settings.w4File);
+    if (w4.wrong())
+        found.w4FileProblem = w4.problem;
+}
+
+// See serverHasNewDefaults(): by the server's own list where it has
+// answered, by its version until then.
+bool newDefaultsOf(const InstalledServer& server, const ServerOptions& options)
+{
+    if (options.known)
+        return options.newDefaults();
+    return server.present && !server.version.empty()
+           && ServerRelease::compareVersions(server.version, "0.4.8") > 0;
+}
+
+} // namespace
+
+int64_t ServerController::Installation::sideFileBytes() const
+{
+    int64_t total = 0;
+    for (const ModelFile& file : sideFiles)
+        total += file.size;
+    return total;
+}
+
+void ServerController::reinspect()
+{
+    const ServerLayout where = layout();
+    Installation found;
+    found.server = ServerInstallation::inspect(where);
+    // First: the settings say where the checkpoint's files are, and
+    // whether the side file is one of them.
+    found.settings = ServerInstallation::readSettings(where, nullptr, newDefaultsOf(found.server, m_serverOptions));
+    inspectModelFiles(where, found);
+    inspectW4File(found);
     m_installation = std::move(found);
     configureProcess();
     detectServerOptions();
@@ -238,6 +294,17 @@ void ServerController::detectServerOptions()
             return;
         m_serverOptions = options;
         m_process.setServerOptions(options);
+        // Of the other generation after all: what a key left out of
+        // settings.json means is another thing.
+        if (serverHasNewDefaults() != m_installation.settings.newDefaults) {
+            m_installation.settings =
+                ServerInstallation::readSettings(layout(), nullptr, serverHasNewDefaults());
+            if (!serverActive())
+                configureProcess();
+            serverOptionsChanged.emit();
+            installationChanged.emit();
+            return;
+        }
         serverOptionsChanged.emit();
     };
     if (key.empty()) {
@@ -281,11 +348,23 @@ void ServerController::detectServerOptions()
 bool ServerController::saveSettings(const ServerSettings& settings, std::string* error)
 {
     const ServerLayout where = layout();
+    const bool sideFileWas = m_installation.settings.w4;
     if (!ServerInstallation::writeSettings(where, settings, error))
         return false;
     // As the file has them now, which is what the server's own start
     // script would start it with.
-    m_installation.settings = ServerInstallation::readSettings(where);
+    m_installation.settings = ServerInstallation::readSettings(where, nullptr, serverHasNewDefaults());
+    // The side file in or out: the model's files are another list now.
+    if (m_installation.settings.w4 != sideFileWas) {
+        Installation found;
+        found.server = m_installation.server;
+        found.settings = m_installation.settings;
+        inspectModelFiles(where, found);
+        m_installation = std::move(found);
+        logInfo(lcServer) << (m_installation.settings.w4 ? "the W4 side file is used again"
+                                                         : "the W4 side file is left out");
+    }
+    inspectW4File(m_installation);
     // A server that is up goes on with what it was started with: its
     // port, its key, for the stop and the numbers.
     if (!serverActive())
@@ -296,7 +375,13 @@ bool ServerController::saveSettings(const ServerSettings& settings, std::string*
 
 bool ServerController::restartNeeded() const
 {
-    return serverActive() && m_process.settings() != m_installation.settings;
+    if (!serverActive())
+        return false;
+    // Which generation the settings were read for is no setting: the
+    // server learned to be newer is running what it ran.
+    ServerSettings running = m_process.settings();
+    running.newDefaults = m_installation.settings.newDefaults;
+    return running != m_installation.settings;
 }
 
 void ServerController::restart()
@@ -565,6 +650,39 @@ void ServerController::scanModelSource(const std::string& folder, const std::str
     });
 }
 
+bool ServerController::setSideFileWanted(bool on, std::string* error)
+{
+    if (modelInstallRunning()) {
+        if (error)
+            *error = "The model's files are being put in place.";
+        return false;
+    }
+    if (m_installation.settings.w4 == on)
+        return true;
+    ServerSettings settings = ServerInstallation::readSettings(layout(), nullptr, serverHasNewDefaults());
+    settings.w4 = on;
+    return saveSettings(settings, error);
+}
+
+bool ServerController::serverHasNewDefaults() const
+{
+    return newDefaultsOf(m_installation.server, m_serverOptions);
+}
+
+bool ServerController::sideFileSwitchSupported() const
+{
+    return !m_serverOptions.known || m_serverOptions.supports("--no-w4");
+}
+
+bool ServerController::sideFileOff() const
+{
+    const Installation& installed = m_installation;
+    if (!installed.hasSideFile() || installed.sideFileWanted())
+        return false;
+    const bool present = installed.sideFile.files > 0 && installed.sideFile.present == installed.sideFile.files;
+    return sideFileSwitchSupported() || !present;
+}
+
 std::string ServerController::ownModelFolder() const
 {
     return m_installation.checkpointDir.empty()
@@ -644,7 +762,7 @@ std::string ServerController::foreignWeights(const std::string& folder,
 bool ServerController::writeModelFolder(const std::string& folder, std::string* error)
 {
     const ServerLayout where = layout();
-    ServerSettings settings = ServerInstallation::readSettings(where);
+    ServerSettings settings = ServerInstallation::readSettings(where, nullptr, serverHasNewDefaults());
     // As the file's other paths are written: native.
     const std::string native = folder.empty() ? std::string() : Paths::toNative(folder);
     if (settings.modelDir == native)
@@ -717,6 +835,11 @@ bool ServerController::installModels(const std::string& sourceFolder, const std:
         options.modelFolder.folder = target;
         options.ownCopyNames = checkpointFileNames(manifest, dir);
     }
+    // The side file left out: one that is there stays, and the cache's
+    // word on it too.
+    if (!m_installation.settings.w4)
+        for (const ModelFile& file : m_installation.sideFiles)
+            options.leftOut.push_back(file.key());
     m_modelInstaller = std::make_unique<ModelInstaller>(std::move(options));
     m_modelInstaller->progress.connect(this, [this](const ModelInstallProgress& progress) {
         modelInstallProgress.emit(progress);

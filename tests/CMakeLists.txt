@@ -37,6 +37,7 @@ set(NIBBLER_TESTS
     tst_settingspage
     tst_shellopen
     tst_sha256
+    tst_sidefilecheck
     tst_singleinstance
     tst_speedmeter
     tst_textfield
@@ -81,6 +82,7 @@ set(NIBBLER_TESTS
     tst_settingsmanager
     tst_shellopen
     tst_sha256
+    tst_sidefilecheck
     tst_singleinstance
     tst_speedmeter
     tst_textfield

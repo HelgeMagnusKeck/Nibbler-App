@@ -47,6 +47,12 @@ Ninja takes every core. When the machine is busy with something else (a
 running Nibbler server, say), set `CMAKE_BUILD_PARALLEL_LEVEL=4` first:
 `tools\build.cmd` builds through `cmake --build`, which honours it.
 
+Don't pipe `build.cmd` into something that stops reading early, such as
+PowerShell's `Select-Object -First N`: the pipeline ends, but ninja and
+its compilers run on, and the next build fails at once with `ninja:
+error: failed recompaction: Permission denied`. Write the output to a
+file and search that, or wait for the orphaned `cmake --build` to end.
+
 Now and then one test executable fails to link with `nibblerCore.lib :
 fatal error LNK1235` (a corrupt COFF symbol table), a different one each
 time, with no other build running and the library unchanged (seen
@@ -132,10 +138,17 @@ A test executable that aborts leaves its `TempDir`s and
   conversation cache's counters (`engine.cache`) in `/metrics`;
   `FAKE_NIBBLER_HELP=0.4.2` is the released 0.4.2, without `--snapshots`,
   `--tables-gpu`, `--prompt-hc2` and `--plan` either, and `0.4.1` one
-  without `--no-prompt-k4x2` either; the
+  without `--no-prompt-k4x2` either; `FAKE_NIBBLER_HELP=0.4.8` is a
+  server 0.4.7 or 0.4.8, without `--no-w4`; and
+  `FAKE_NIBBLER_HELP=newdefaults` is the server's master with the newer
+  defaults (kv8, the prompt options, wide rounds, snapshot stride and the
+  index copy on), which also takes `--no-kv8`, `--no-prompt-r16`,
+  `--no-prompt-hc2`, `--no-prompt-gdnc`, `--no-prompt-a16` and
+  `--no-qsa-key16` and names them in passing, as the real one does (the
+  unset newest stage keeps the older defaults the tests assume); the
   list at the top of `tests\fake_nibbler\main.cpp` has them all. An
   option of a server not yet released goes in the fake's newest stage
-  (`kAfter046` today), so the tests can start the released one without it.
+  (`kAfter048` today), so the tests can start the released one without it.
   The fake prints `fake: arguments: ...` and the `NIBBLER_PROMPT_K8` it
   was given, for the tests to read. `tst_servercommand` and
   `tst_settingspage` probe it too (`FAKE_NIBBLER_EXE`).

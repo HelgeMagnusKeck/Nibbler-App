@@ -190,8 +190,9 @@ ServerSettings sixtyFourGbSettings(ServerSettings base)
     // 47.6 of 48 GB in use, 140-200 tok/s) and on the 128 GB one with the
     // share's free memory held to 47.41 GiB: a block of 44.35 GiB, 0.14 for
     // the CUDA graphs and 1 GiB of headroom leave 0.8 GiB with pictures,
-    // 1.9 without.
-    base.tablesGpu = true;
+    // 1.9 without. The tables in the share turn the wide rounds and the
+    // index copy off where they are at the newer servers' default.
+    base.setTablesGpu(true);
     base.ctx = 81920;
     base.slots = 1;
     base.kv8 = true;
@@ -218,8 +219,10 @@ bool earlierSixtyFourGb(const ServerSettings& s)
 
 SixtyFourGbChoice sixtyFourGb(const ServerSettings& saved, const ServerOptions& options)
 {
-    const ServerSettings defaults;
-    const ServerSettings recipe = sixtyFourGbSettings();
+    // The defaults of the server the settings were read for, the wide
+    // rounds' as the tables saved have them.
+    const ServerSettings defaults = ServerSettings::defaultsFor(saved.newDefaults, saved.tablesGpu);
+    const ServerSettings recipe = sixtyFourGbSettings(ServerSettings::defaultsFor(saved.newDefaults));
     SixtyFourGbChoice choice;
     choice.settings = saved;
 
@@ -233,7 +236,7 @@ SixtyFourGbChoice sixtyFourGb(const ServerSettings& saved, const ServerOptions& 
     };
     const bool earlier = earlierSixtyFourGb(saved);
     choice.own = !earlier
-        && (byHand(saved.tablesGpu, recipe.tablesGpu, defaults.tablesGpu)
+        && (byHand(saved.tablesGpu, recipe.tablesGpu, false)
             || byHand(saved.ctx, recipe.ctx, defaults.ctx) || byHand(saved.slots, recipe.slots, defaults.slots)
             || byHand(saved.kv8, recipe.kv8, defaults.kv8) || byHand(saved.kvGib, recipe.kvGib, defaults.kvGib)
             || byHand(saved.snapshots, recipe.snapshots, defaults.snapshots)
@@ -252,7 +255,10 @@ SixtyFourGbChoice sixtyFourGb(const ServerSettings& saved, const ServerOptions& 
         else
             choice.missing.push_back(flag);
     };
-    take("--tables-gpu", out.tablesGpu, recipe.tablesGpu);
+    if (options.supports("--tables-gpu"))
+        out.setTablesGpu(recipe.tablesGpu);
+    else
+        choice.missing.push_back("--tables-gpu");
     take("--ctx", out.ctx, recipe.ctx);
     take("--slots", out.slots, recipe.slots);
     take("--kv8", out.kv8, recipe.kv8);

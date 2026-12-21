@@ -86,6 +86,12 @@ struct ModelInstallOptions {
     // *.safetensors and the .part of either, and the folder if nothing
     // else is in it. Empty: the names of the manifest's own files there.
     std::vector<std::string> ownCopyNames;
+    // The keys ("dir/name") of files the manifest has that this job leaves
+    // out on purpose -- the side file the user turned off: a file of them
+    // that is there stays, and so does the cache's word on it, so that
+    // turning it on again needs no download and no hashing. Their folders
+    // are not the job's (it cleans only the folders of `manifest.files`).
+    std::vector<std::string> leftOut;
 };
 
 struct ModelInstallProgress {

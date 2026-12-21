@@ -1698,6 +1698,7 @@ ModelInstallResult ModelInstaller::run(
     std::vector<std::string> known;
     for (const ModelFile& file : files)
         known.push_back(file.key());
+    known.insert(known.end(), options.leftOut.begin(), options.leftOut.end());
     cache.prune(known);
     std::string error;
     if (!cache.save(options.layout.verifiedCacheFile(), &error))

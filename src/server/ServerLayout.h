@@ -92,6 +92,13 @@ struct ServerSettings {
     // models folder's. The server checks its sha256 against the files it
     // knows.
     std::string w4File;
+    // The dense W4 side file used at all (w4; models.json's entry in
+    // models\w4): on, it is downloaded and checked with the model's other
+    // files and the server writes faster with it; off, it is neither
+    // downloaded nor needed, and a server that takes --no-w4 is told to
+    // leave it unused (and given no --w4-file). On by default, as servers
+    // have always used it; settings.json then leaves the key out.
+    bool w4 = true;
     // The folder the checkpoint's files are read from where it is not the
     // models folder's own (models\qwen4-nvfp4, models.json's
     // checkpoints.dir): a folder of the user's own choosing, as a full
@@ -141,6 +148,17 @@ struct ServerSettings {
     // server takes (the settings for 64 GB may want one; settings.json
     // may have one), or 0 for the server's own (kPromptChunkDefault).
     int promptChunk = 0;
+    // Which servers' defaults the eight switches below (kv8, promptR16,
+    // promptHc2, promptGdnc, promptA16, copyWide, snapStride, qsaKey16)
+    // are read and written by. False: servers up to 0.4.8, where each is
+    // off unless settings.json turns it on, and only on is written. True:
+    // later servers (ServerOptions::newDefaults()), where each is on unless
+    // settings.json says false (copyWide and snapStride: 0) -- copyWide and
+    // qsaKey16 off with tablesGpu unless the file turns them on -- and the
+    // file says off as false or 0. Not a key of the file: what the
+    // application knows of the installed server. The values below are
+    // what the server runs either way.
+    bool newDefaults = false;
     // The conversation cache of the attention layers kept as 8-bit codes
     // rather than 16-bit (kv8, --kv8): twice the context in the same
     // memory, answers no longer bit-for-bit those of the 16-bit cache.
@@ -216,6 +234,14 @@ struct ServerSettings {
     // No memory. The settings offer off and ServerLimits::kPromptSliceMs,
     // and keep any other number settings.json has.
     int promptSliceMs = 0;
+
+    // Settings.json with none of the keys, for a server of that generation
+    // (newDefaults) and with or without the tables in the GPU share.
+    static ServerSettings defaultsFor(bool newDefaults, bool tablesGpu = false);
+    // Puts the tables in the GPU share or out of it; copyWide and qsaKey16,
+    // where they are at their default, follow the default (off with the
+    // tables in the share, for the newer servers).
+    void setTablesGpu(bool on);
 
     bool operator==(const ServerSettings&) const = default;
 };

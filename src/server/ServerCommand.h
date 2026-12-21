@@ -26,9 +26,17 @@ struct ServerOptions {
     // one of the base flags.
     bool supports(std::string_view flag) const;
 
+    // Whether this is a server whose kv8, prompt options, wide copy rounds,
+    // snapshot stride and 16-bit index copy are on by default (after
+    // 0.4.8): it takes --no-kv8. Such a server is told only what is off
+    // (ServerSettings::defaultsFor).
+    bool newDefaults() const;
+
     // The options in `text`, the output of --help: every line that starts,
-    // after its indent, with "--" names one (its first word). Known when
-    // there is at least one.
+    // after its indent, with "--" names one (its first word), and so does
+    // every "--no-..." anywhere -- the newer servers name their off
+    // switches in their on switches' lines ("default: on; --no-kv8 keeps
+    // it 16-bit"). Known when there is at least one.
     static ServerOptions parseHelp(std::string_view text);
 
     // Runs `exe --help` -- without a window, at most `timeoutMs` -- and
@@ -57,7 +65,12 @@ namespace ServerCommand {
 // --slots and --host always; then the API key, the cache's size, the
 // models folder, the W4 side file (where the file is there), the model
 // folder (--model-dir, where one is set and there) and the other options,
-// each where it is set (ServerSettings) and the server takes it.
+// each where it is set (ServerSettings) and the server takes it. To a
+// server with the newer defaults (ServerOptions::newDefaults) the eight
+// switches whose defaults changed are said only where they differ from
+// them: off as --no-kv8, --copy-wide 0, ..., and the wide rounds and the
+// index copy on as --copy-wide 128 and --qsa-key16 with the tables in the
+// share.
 // `forLog` puts "(hidden)" in the key's place.
 std::vector<std::string> arguments(const ServerLayout& layout, const ServerSettings& settings,
                                    const ServerOptions& options, bool forLog = false);

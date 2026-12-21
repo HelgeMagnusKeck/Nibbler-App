@@ -9,6 +9,7 @@
 #include "server/ServerCommand.h"
 #include "server/ServerMemory.h"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -901,4 +902,39 @@ NIBBLER_TEST_CASE(readsThisPc)
               << " GB\n";
     const PcCheckItem item = ServerMemory::check(facts);
     std::cout << "   " << item.name << ": " << item.value << (item.fix.empty() ? "" : " -- " + item.fix) << '\n';
+}
+
+// For a server with the newer defaults: settings at those defaults are
+// not the user's own, and the recipe puts the tables in the share, which
+// takes the wide rounds and the index copy off with them (their default
+// there, and their 0.6 GB and 5 % a 64 GB PC lacks); the 8-bit cache stays
+// on. The wide rounds turned off by hand on such a server are the user's
+// own, as on an older one turned on.
+NIBBLER_TEST_CASE(theSettingsFor64GbOfAServerWithTheNewerDefaults)
+{
+    ServerOptions options = newestServer();
+    options.flags.push_back("--no-kv8");
+    std::sort(options.flags.begin(), options.flags.end());
+    NIBBLER_VERIFY(options.newDefaults());
+
+    const ServerSettings saved = ServerSettings::defaultsFor(true);
+    const ServerMemory::SixtyFourGbChoice choice = ServerMemory::sixtyFourGb(saved, options);
+    NIBBLER_VERIFY(!choice.own);
+    NIBBLER_VERIFY(choice.missing.empty());
+    const ServerSettings& out = choice.settings;
+    NIBBLER_VERIFY(out.newDefaults);
+    NIBBLER_VERIFY(out.tablesGpu && out.kv8);
+    NIBBLER_VERIFY(!out.copyWide && !out.qsaKey16);
+    NIBBLER_VERIFY(out.promptR16 && out.snapStride);
+    NIBBLER_COMPARE(out.ctx, 81920);
+
+    ServerSettings narrow = saved;
+    narrow.copyWide = false;
+    NIBBLER_VERIFY(ServerMemory::sixtyFourGb(narrow, options).own);
+
+    // An older server's settings as before: the tables in, nothing else
+    // taken along.
+    const ServerMemory::SixtyFourGbChoice older = ServerMemory::sixtyFourGb(ServerSettings(), newestServer());
+    NIBBLER_VERIFY(!older.own);
+    NIBBLER_VERIFY(older.settings.tablesGpu && older.settings.kv8 && !older.settings.copyWide);
 }

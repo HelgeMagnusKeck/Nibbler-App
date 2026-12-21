@@ -192,7 +192,8 @@ constexpr const char* kOptionKeys[] = { "alias",           "images",       "imag
                                         "promptHc2",       "promptGdnc",   "promptK4x2",
                                         "promptA16",       "promptK8Min",  "copyWide",
                                         "snapStride",      "hostCacheGib", "qsaKey16",
-                                        "snapshots",       "tablesGpu",    "promptSliceMs" };
+                                        "snapshots",       "tablesGpu",    "promptSliceMs",
+                                        "w4" };
 
 bool isOptionKey(const std::string& key)
 {
@@ -214,6 +215,8 @@ OrderedJson listValue(const std::vector<std::string>& items)
 // is at its default, which leaves the key out of the file.
 std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::string& key)
 {
+    // The eight switches whose defaults are the server generation's.
+    const ServerSettings d = ServerSettings::defaultsFor(s.newDefaults, s.tablesGpu);
     if (key == "alias" && !s.alias.empty())
         return OrderedJson(s.alias);
     if (key == "images" && !s.images)
@@ -240,35 +243,67 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
         return OrderedJson(s.promptK8);
     if (key == "promptChunk" && s.promptChunk > 0)
         return OrderedJson(s.promptChunk);
-    if (key == "kv8" && s.kv8)
-        return OrderedJson(true);
-    if (key == "promptR16" && s.promptR16)
-        return OrderedJson(true);
-    if (key == "promptHc2" && s.promptHc2)
-        return OrderedJson(true);
-    if (key == "promptGdnc" && s.promptGdnc)
-        return OrderedJson(true);
+    if (key == "kv8" && s.kv8 != d.kv8)
+        return OrderedJson(s.kv8);
+    if (key == "promptR16" && s.promptR16 != d.promptR16)
+        return OrderedJson(s.promptR16);
+    if (key == "promptHc2" && s.promptHc2 != d.promptHc2)
+        return OrderedJson(s.promptHc2);
+    if (key == "promptGdnc" && s.promptGdnc != d.promptGdnc)
+        return OrderedJson(s.promptGdnc);
     if (key == "promptK4x2" && !s.promptK4x2)
         return OrderedJson(false);
-    if (key == "promptA16" && s.promptA16)
-        return OrderedJson(true);
+    if (key == "promptA16" && s.promptA16 != d.promptA16)
+        return OrderedJson(s.promptA16);
     if (key == "promptK8Min" && s.promptK8Min == 0)
         return OrderedJson(0);
-    if (key == "copyWide" && s.copyWide)
-        return OrderedJson(ServerLimits::kCopyWideRows);
-    if (key == "snapStride" && s.snapStride)
-        return OrderedJson(ServerLimits::kSnapStride);
+    if (key == "copyWide" && s.copyWide != d.copyWide)
+        return OrderedJson(s.copyWide ? ServerLimits::kCopyWideRows : 0);
+    if (key == "snapStride" && s.snapStride != d.snapStride)
+        return OrderedJson(s.snapStride ? ServerLimits::kSnapStride : 0);
     if (key == "hostCacheGib" && s.hostCacheGib > 0)
         return gibValue(s.hostCacheGib);
-    if (key == "qsaKey16" && s.qsaKey16)
-        return OrderedJson(true);
+    if (key == "qsaKey16" && s.qsaKey16 != d.qsaKey16)
+        return OrderedJson(s.qsaKey16);
     if (key == "snapshots" && s.snapshots)
         return OrderedJson(*s.snapshots);
     if (key == "tablesGpu" && s.tablesGpu)
         return OrderedJson(true);
     if (key == "promptSliceMs" && s.promptSliceMs > 0)
         return OrderedJson(s.promptSliceMs);
+    // On is the default, which servers have always run: the key is written
+    // only as false.
+    if (key == "w4" && !s.w4)
+        return OrderedJson(false);
     return std::nullopt;
+}
+
+// Whether a key the file has says what the settings say, for the keys
+// whose meaning when left out depends on the server: such a key is kept
+// as it is rather than dropped as "the default". Only in settings for an
+// older server: there an off the newer servers need said ("kv8": false)
+// is the older default, and would be lost; for a newer server the
+// default leaves the file, as on does. w4 either way.
+bool saysTheSame(const ServerSettings& s, const std::string& key, const OrderedJson& value)
+{
+    // The server's installers write it either way.
+    if (key == "w4")
+        return value.is_boolean() && value.get<bool>() == s.w4;
+    if (s.newDefaults)
+        return false;
+    const auto flag = [&value](bool setting) { return value.is_boolean() && value.get<bool>() == setting; };
+    const auto count = [&value](bool setting) {
+        return value.is_number() && value.get<double>() >= 0 && (value.get<double>() > 0) == setting;
+    };
+    if (key == "kv8") return flag(s.kv8);
+    if (key == "promptR16") return flag(s.promptR16);
+    if (key == "promptHc2") return flag(s.promptHc2);
+    if (key == "promptGdnc") return flag(s.promptGdnc);
+    if (key == "promptA16") return flag(s.promptA16);
+    if (key == "qsaKey16") return flag(s.qsaKey16);
+    if (key == "copyWide") return count(s.copyWide);
+    if (key == "snapStride") return count(s.snapStride);
+    return false;
 }
 
 } // namespace
@@ -295,9 +330,9 @@ InstalledServer inspect(const ServerLayout& layout)
     return server;
 }
 
-ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
+ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bool newDefaults)
 {
-    ServerSettings settings;
+    ServerSettings settings = ServerSettings::defaultsFor(newDefaults);
     if (warning)
         warning->clear();
 
@@ -375,14 +410,17 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
     // true or false; left out or null is the default (off for all but
     // promptK4x2, on since servers 0.4.2). Anything else -- the words, a
     // number -- is read as the default, and said.
+    // True where the file set it.
     const auto readSwitch = [&](const char* key, bool* target) {
         const auto it = file.find(key);
         if (it == file.end() || it->is_null())
-            return;
-        if (it->is_boolean())
+            return false;
+        if (it->is_boolean()) {
             *target = it->get<bool>();
-        else
-            problems.push_back(format("%s is not true or false", key));
+            return true;
+        }
+        problems.push_back(format("%s is not true or false", key));
+        return false;
     };
     readSwitch("kv8", &settings.kv8);
     readSwitch("promptR16", &settings.promptR16);
@@ -400,14 +438,16 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
         else
             problems.push_back("promptK8Min is not 0");
     }
+    bool copyWideSet = false;
     if (!isUnset(file, "copyWide")) {
         // A number of rows: any above 0 is on (the settings write 128), 0
         // is off, as left out. Anything else -- true or false, other text,
         // below 0 -- is read as off, and said.
         const std::optional<double> rows = numberOf(file["copyWide"]);
-        if (rows && *rows > 0)
-            settings.copyWide = true;
-        else if (!rows || *rows < 0)
+        if (rows && *rows >= 0) {
+            settings.copyWide = *rows > 0;
+            copyWideSet = true;
+        } else
             problems.push_back("copyWide is not a number of rows or 0");
     }
     if (!isUnset(file, "snapStride")) {
@@ -415,9 +455,9 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
         // settings write 8192), 0 is off, as left out. Anything else --
         // true or false, other text, below 0 -- is read as off, and said.
         const std::optional<double> tokens = numberOf(file["snapStride"]);
-        if (tokens && *tokens > 0)
-            settings.snapStride = true;
-        else if (!tokens || *tokens < 0)
+        if (tokens && *tokens >= 0)
+            settings.snapStride = *tokens > 0;
+        else
             problems.push_back("snapStride is not a number of tokens or 0");
     }
     if (!isUnset(file, "hostCacheGib")) {
@@ -432,13 +472,23 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning)
         else
             problems.push_back("hostCacheGib is not a number of GiB or 0");
     }
-    readSwitch("qsaKey16", &settings.qsaKey16);
+    const bool qsaKey16Set = readSwitch("qsaKey16", &settings.qsaKey16);
     // A number of resume points, 0 none; left out, or "auto" as the
     // server's option has it, is the server's own choice.
     if (const auto it = file.find("snapshots");
         it == file.end() || !it->is_string() || toLower(trimmed(it->get<std::string>())) != "auto")
         readOption(file, "snapshots", 0, L::kSnapshotsMax, &settings.snapshots, &problems);
     readSwitch("tablesGpu", &settings.tablesGpu);
+    // With the tables in the share the newer servers leave the wide rounds
+    // and the index copy off unless the file turns them on.
+    if (settings.tablesGpu && newDefaults) {
+        if (!copyWideSet)
+            settings.copyWide = false;
+        if (!qsaKey16Set)
+            settings.qsaKey16 = false;
+    }
+    // The side file: left out, null or true is on; false is off.
+    readSwitch("w4", &settings.w4);
     if (!isUnset(file, "promptSliceMs")) {
         // Milliseconds, as the start script's [double] takes them: any from
         // 0 (off, as left out) to the server's 60000 is kept as it is, to
@@ -486,6 +536,8 @@ bool writeSettings(const ServerLayout& layout, const ServerSettings& settings, s
                 if (isOptionKey(item.key())) {
                     if (std::optional<OrderedJson> value = optionValue(settings, item.key()))
                         out[item.key()] = std::move(*value);
+                    else if (saysTheSame(settings, item.key(), item.value()))
+                        out[item.key()] = item.value();
                     continue;
                 }
                 // No model folder is no key: the start script and the

@@ -25,23 +25,23 @@ const char* const kSample = R"({
     {
       "dir": "qwen4-nvfp4",
       "name": "config.json",
-      "size": 26083,
-      "sha256": "a8ef46632c62dbc4a69372d806da844df0a7add1da899a8c9d4b973666f684e7",
+      "size": 26082,
+      "sha256": "1066b73057d266cc59c722ba2c0372f79c9928e9a0b95d15c91bdf78e9ad4e79",
       "source": {
-        "repo": "RadixArk/Qwen4-35B-A3B-NVFP4",
-        "commit": "7d83fac3c8f038eebf69d6373e332853fb5001a7",
+        "repo": "nvidia/Qwen4-35B-A3B-NVFP4",
+        "commit": "8e5a3e908c39c939720386f56dccabdcc4da79d1",
         "path": "config.json"
       }
     },
     {
       "dir": "qwen4-nvfp4",
-      "name": "model-00006-of-00011.safetensors",
-      "size": 5001858732,
-      "sha256": "ffb28872f4e6b7ded5d607543b3efe7a2e4227997cd6688b8d3a22da18c4899f",
+      "name": "model-00001-of-00004.safetensors",
+      "size": 20480479940,
+      "sha256": "18e032207305f8b8c5f544c29edc2d9d239d0aa043a46d50b7ce3529690307d7",
       "source": {
-        "repo": "RadixArk/Qwen4-35B-A3B-NVFP4",
-        "commit": "7d83fac3c8f038eebf69d6373e332853fb5001a7",
-        "path": "model-00006-of-00011.safetensors"
+        "repo": "nvidia/Qwen4-35B-A3B-NVFP4",
+        "commit": "8e5a3e908c39c939720386f56dccabdcc4da79d1",
+        "path": "model-00001-of-00004.safetensors"
       }
     },
     {
@@ -114,17 +114,17 @@ NIBBLER_TEST_CASE(parsesTheInstallersFormat)
     const ModelFile& config = manifest->files[0];
     NIBBLER_COMPARE(config.dir, std::string("qwen4-nvfp4"));
     NIBBLER_COMPARE(config.name, std::string("config.json"));
-    NIBBLER_COMPARE(config.size, int64_t(26083));
-    NIBBLER_COMPARE(config.sha256, std::string("a8ef46632c62dbc4a69372d806da844d"
-                                               "f0a7add1da899a8c9d4b973666f684e7"));
-    NIBBLER_COMPARE(config.repo, std::string("RadixArk/Qwen4-35B-A3B-NVFP4"));
-    NIBBLER_COMPARE(config.commit, std::string("7d83fac3c8f038eebf69d6373e332853fb5001a7"));
+    NIBBLER_COMPARE(config.size, int64_t(26082));
+    NIBBLER_COMPARE(config.sha256, std::string("1066b73057d266cc59c722ba2c0372f7"
+                                               "9c9928e9a0b95d15c91bdf78e9ad4e79"));
+    NIBBLER_COMPARE(config.repo, std::string("nvidia/Qwen4-35B-A3B-NVFP4"));
+    NIBBLER_COMPARE(config.commit, std::string("8e5a3e908c39c939720386f56dccabdcc4da79d1"));
     NIBBLER_COMPARE(config.path, std::string("config.json"));
     NIBBLER_VERIFY(!config.bundled);
     NIBBLER_COMPARE(config.key(), std::string("qwen4-nvfp4/config.json"));
 
     // Past 32 bits, as the weights are.
-    NIBBLER_COMPARE(manifest->files[1].size, int64_t(5001858732));
+    NIBBLER_COMPARE(manifest->files[1].size, int64_t(20480479940));
 
     const ModelFile& draft = manifest->files[2];
     NIBBLER_COMPARE(draft.key(), std::string("dflash2/config.json"));
@@ -139,7 +139,7 @@ NIBBLER_TEST_CASE(parsesTheInstallersFormat)
     NIBBLER_COMPARE(bundled.sha256, std::string("5c2bc46f42e4836af9ee2988d58f532e"
                                                 "0ede9373112c968990c3d8aa89870417"));
 
-    NIBBLER_COMPARE(manifest->totalBytes(), int64_t(26083) + 5001858732 + 2072 + 17);
+    NIBBLER_COMPARE(manifest->totalBytes(), int64_t(26082) + 20480479940 + 2072 + 17);
 }
 
 // The URL takes another host (the tests' own), with or without a trailing
@@ -366,6 +366,44 @@ NIBBLER_TEST_CASE(aManifestWithoutChoiceIsAsBefore)
     NIBBLER_COMPARE(one.files.size(), size_t(4));
 }
 
+// Older server packages offer a second checkpoint that is no longer
+// supported: the application keeps the default one only, its files and
+// "files" as they are. Without a choice nothing changes.
+NIBBLER_TEST_CASE(onlyTheDefaultCheckpointIsOffered)
+{
+    std::string error;
+    const auto manifest = ModelManifest::parse(withCheckpoints(), &error);
+    NIBBLER_VERIFY(manifest.has_value());
+    const ModelManifest one = manifest->defaultCheckpointOnly();
+    NIBBLER_VERIFY(one.checkpoints.has_value());
+    NIBBLER_COMPARE(one.checkpoints->choices.size(), size_t(1));
+    NIBBLER_COMPARE(one.checkpoints->choices.front().id, std::string("new"));
+    NIBBLER_COMPARE(one.checkpoints->defaultId, std::string("new"));
+    NIBBLER_COMPARE(one.checkpoints->dir, std::string("q"));
+    NIBBLER_VERIFY(one.checkpoints->find("old") == nullptr);
+    NIBBLER_COMPARE(keysOf(one.filesFor("new")), keysOf(manifest->filesFor("new")));
+    NIBBLER_COMPARE(keysOf(one.files), keysOf(manifest->files));
+    // Asked for, the other one is no choice: "files" as it stands.
+    NIBBLER_COMPARE(keysOf(one.filesFor("old")), keysOf(manifest->files));
+
+    // The default listed second: still the one kept.
+    const std::string second = std::string(R"({"dir": "q", "default": "b", "choices": [)")
+                             + R"({"id": "a", "name": "A", "files": [)"
+                             + checkpointFile("q", "a.safetensors", 1) + "]}, "
+                             + R"({"id": "b", "name": "B", "files": [)"
+                             + checkpointFile("q", "b.safetensors", 2) + "]}]}";
+    const auto other = ModelManifest::parse(withCheckpoints(second), &error);
+    NIBBLER_VERIFY(other.has_value());
+    const ModelManifest b = other->defaultCheckpointOnly();
+    NIBBLER_COMPARE(b.checkpoints->choices.size(), size_t(1));
+    NIBBLER_COMPARE(b.checkpoints->choices.front().id, std::string("b"));
+
+    const auto plain = ModelManifest::parse(kSample, &error);
+    NIBBLER_VERIFY(plain.has_value());
+    NIBBLER_VERIFY(!plain->defaultCheckpointOnly().checkpoints.has_value());
+    NIBBLER_COMPARE(keysOf(plain->defaultCheckpointOnly().files), keysOf(plain->files));
+}
+
 // A "checkpoints" that is not as it should be refuses the whole manifest,
 // as a bad entry of "files" does.
 NIBBLER_TEST_CASE(refusesAMalformedChoiceOfCheckpoint)
@@ -425,4 +463,72 @@ NIBBLER_TEST_CASE(refusesAMalformedChoiceOfCheckpoint)
     std::string twoCases = two;
     twoCases.replace(twoCases.rfind(R"("id": "x")"), 9, R"("id": "X")");
     refuses("the same id twice, case aside", withCheckpoints(twoCases));
+}
+
+// The dense W4 side file is "files"' entry in w4: listed on its own, and
+// left out of a manifest that installs without it -- the choice of
+// checkpoint kept, so filesFor() and the totals follow, less its bytes.
+NIBBLER_TEST_CASE(theSideFileCanBeLeftOut)
+{
+    std::string json = withCheckpoints();
+    const std::string side = checkpointFile("w4", "dense-nvfp4.safetensors", 30, "org/w4");
+    json.replace(json.find("], \"checkpoints\""), 1, ", " + side + "]");
+    std::string error;
+    const auto manifest = ModelManifest::parse(json, &error);
+    NIBBLER_COMPARE(error, std::string());
+    NIBBLER_VERIFY(manifest.has_value());
+
+    NIBBLER_COMPARE(keysOf(manifest->sideFiles()), (std::vector<std::string> { "w4/dense-nvfp4.safetensors" }));
+    NIBBLER_COMPARE(manifest->sideFileBytes(), int64_t(30));
+    NIBBLER_COMPARE(manifest->totalBytes("new"), int64_t(7 + 30 + 11 + 140));
+
+    const ModelManifest without = manifest->withoutSideFile();
+    NIBBLER_COMPARE(without.format, 1);
+    NIBBLER_VERIFY(without.sideFiles().empty());
+    NIBBLER_COMPARE(without.sideFileBytes(), int64_t(0));
+    NIBBLER_VERIFY(without.checkpoints.has_value());
+    NIBBLER_COMPARE(without.checkpoints->choices.size(), size_t(2));
+    NIBBLER_COMPARE(keysOf(without.filesFor("new")),
+                    (std::vector<std::string> { "d/model.safetensors", "q/config.json",
+                                                "q/model-00001-of-00001.safetensors" }));
+    NIBBLER_COMPARE(without.totalBytes("new"), int64_t(7 + 11 + 140));
+    NIBBLER_COMPARE(without.totalBytes("old"), int64_t(7 + 160));
+    NIBBLER_COMPARE(without.withCheckpoint("new").totalBytes(), int64_t(158));
+    // The manifest itself keeps it.
+    NIBBLER_COMPARE(manifest->files.size(), size_t(5));
+
+    const ModelManifest only = manifest->sideFileOnly();
+    NIBBLER_VERIFY(!only.checkpoints.has_value());
+    NIBBLER_COMPARE(keysOf(only.files), (std::vector<std::string> { "w4/dense-nvfp4.safetensors" }));
+    NIBBLER_COMPARE(only.totalBytes(), int64_t(30));
+
+    // The folder as Windows compares names.
+    std::string upper = json;
+    upper.replace(upper.find(R"("dir": "w4")"), 11, R"("dir": "W4")");
+    const auto shouted = ModelManifest::parse(upper, &error);
+    NIBBLER_VERIFY(shouted.has_value());
+    NIBBLER_COMPARE(shouted->sideFiles().size(), size_t(1));
+
+    // A manifest without one: nothing to leave out.
+    const auto plain = ModelManifest::parse(withCheckpoints(), &error);
+    NIBBLER_VERIFY(plain->sideFiles().empty());
+    NIBBLER_COMPARE(keysOf(plain->withoutSideFile().files), keysOf(plain->files));
+    NIBBLER_COMPARE(plain->sideFileOnly().files.size(), size_t(0));
+
+    // A choice of checkpoint about the folder w4 makes it the checkpoint's,
+    // not a side file.
+    const std::string w4Choice =
+        R"({"format": 1, "files": [)" + checkpointFile("w4", "a.safetensors", 5) + R"(], "checkpoints": )"
+        + oneChoice(R"("id": "x", "name": "X", "files": [)" + checkpointFile("w4", "a.safetensors", 5) + "]",
+                    R"("w4")")
+        + "}";
+    const auto choice = ModelManifest::parse(w4Choice, &error);
+    NIBBLER_VERIFY(choice.has_value());
+    NIBBLER_VERIFY(choice->sideFiles().empty());
+    NIBBLER_COMPARE(choice->withoutSideFile().files.size(), size_t(1));
+
+    // The sample's bundled w4/extra.json is a side file too: by folder.
+    const auto sample = ModelManifest::parse(kSample, &error);
+    NIBBLER_COMPARE(sample->sideFiles().size(), size_t(1));
+    NIBBLER_COMPARE(sample->withoutSideFile().files.size(), size_t(3));
 }

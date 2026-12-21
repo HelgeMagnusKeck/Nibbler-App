@@ -1,5 +1,6 @@
 #pragma once
 
+#include "SideFileCheck.h"
 #include "server/ServerLayout.h"
 
 #include <functional>
@@ -42,6 +43,7 @@ enum class SettingsField {
     KvGib,
     Snapshots,
     TablesGpu,
+    W4,
     W4File,
     PromptK8,
     PromptChunk,
@@ -99,6 +101,8 @@ struct SettingsForm {
     // The lookup tables in the GPU's share (tablesGpu): experimental, for
     // PCs with 64 GB.
     bool tablesGpu = false;
+    // The dense W4 side file used at all (w4); on by default.
+    bool w4 = true;
     std::string w4File;
     // "", "on" or "off".
     std::string promptK8;
@@ -154,26 +158,48 @@ struct SettingsForm {
     std::string alias;
     std::string buildInfo;
     bool lateSystemAsUser = false;
+    // ---- which server the settings are for ----
+    // One with the newer defaults (ServerSettings::newDefaults): kv8, the
+    // prompt options, wide copy rounds, snapshot stride and the 16-bit
+    // index copy on unless turned off. No row of its own; it decides what
+    // each switch's default is.
+    bool newDefaults = false;
 
     static SettingsForm fromSettings(const ServerSettings& settings);
-    // What a settings.json with none of the keys gives.
-    static SettingsForm defaults();
+    // What a settings.json with none of the keys gives: for an older
+    // server, or for one with the newer defaults and the lookup tables in
+    // the GPU share or not.
+    static SettingsForm defaults(bool newDefaults = false, bool tablesGpu = false);
+    // The defaults for this form's server and tables.
+    SettingsForm ownDefaults() const;
+    // The lookup tables in the share or not: with the newer defaults the
+    // wide copy rounds and the index copy go off with them, and on again
+    // without, where they are at the default.
+    void setTablesGpu(bool on);
 
     // Whether `field` is at its default; puts it back to it.
     bool isDefault(SettingsField field) const;
     void resetField(SettingsField field);
 
     // What is wrong with `field` as it stands, in a sentence; empty where
-    // nothing is. `fileExists` answers for the W4 file's path; without it
-    // the path is not looked for.
-    std::string problem(SettingsField field,
-                        const std::function<bool(const std::string&)>& fileExists = {}) const;
+    // nothing is. `w4` looks at the W4 file's path -- a file, which has to
+    // have the side file's size where models.json gives it, or a folder
+    // that holds the side file (SideFileCheck::check) -- where it looks at
+    // the disk; without that only the path's text is checked.
+    std::string problem(SettingsField field, const SideFileCheck& w4 = {}) const;
     // What is worth saying of `field` though it can be saved so: the local
     // network without a key; a smaller prompt chunk, or prompt slices of
     // another length, that settings.json has and the switch keeps.
     std::string caution(SettingsField field) const;
     // Every field without a problem.
-    bool valid(const std::function<bool(const std::string&)>& fileExists = {}) const;
+    bool valid(const SideFileCheck& w4 = {}) const;
+    // The W4 file's path as typed, without the quotes Explorer's "Copy as
+    // path" puts round it; empty for the models folder's.
+    std::string w4Path() const;
+    // A W4 file typed as its folder becomes the side file's path in it,
+    // which is what is saved (the server's --w4-file takes a file); any
+    // other path stays as it is.
+    void resolveW4File(const SideFileCheck& w4);
 
     // The settings the form says. Of a valid form; a field with a problem
     // keeps what `base` has.

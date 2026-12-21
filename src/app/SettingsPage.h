@@ -28,9 +28,12 @@ class ToggleSwitch;
 class Window;
 
 // The server's settings, as Windows 11's Settings app lays a page out, one
-// section at a time -- today one, Model configuration, with its cards
-// Configuration, Pictures, Thinking, Compatibility and Performance (the
-// network's settings are on Home, in its Server card) -- each the page of
+// section at a time -- today two: Model, with its cards Configuration,
+// Pictures, Thinking, Compatibility and Performance (the network's
+// settings are on Home, in its Server card), and W4 side file, with the
+// side file's switch, its state and its path, and the prompt options that
+// act only with it (greyed, their values kept, while it is off or not
+// there) -- each the page of
 // an item of the window's navigation pane (setSection()): the
 // section's name as the title, then its rows, each row a card with the
 // setting's name and a line on it at the left and its control at the
@@ -86,6 +89,8 @@ public:
     // The section shown, its rows scrolled to the top.
     int section() const { return m_section; }
     void setSection(int index);
+    // The W4 side file's section.
+    int sideFileSection() const { return m_sideFileSection; }
 
     // The settings as saved, what was typed and not saved thrown away.
     void reload();
@@ -99,6 +104,16 @@ public:
     void resetToDefaults();
     // Back to what is saved.
     void discardChanges();
+    // Takes `folder` as the folder the user picked for the W4 file (Browse,
+    // "Choose the folder that holds the W4 side file"): the side file in
+    // it (SideFileCheck::inFolder) becomes the W4 file, its full path, as
+    // the server's --w4-file takes it. Where the folder has none, the field
+    // stays as it was and the row says why until the next edit.
+    void useW4Folder(const std::string& folder);
+    // Where Browse opens its dialog: the W4 file's folder (the W4 file
+    // itself where it is a folder), else the models folder's w4, else the
+    // models folder; nothing is made.
+    std::string w4StartFolder() const;
 
     // ---- for the tests ----
     TextField* textField(SettingsField field) const;
@@ -145,6 +160,28 @@ public:
     // given the settings and the arguments after them the real one would
     // be (the stand-ins of plans made with the model loaded among them).
     void setPlanRunner(MemoryPreview::Runner runner);
+    // The W4 side file's section: the line on the file's state ("Side file
+    // off: ...", "Side file not downloaded: ...", "In place ..."), and
+    // whether its Open the setup button shows.
+    std::string sideFileState() const;
+    bool sideFileSetupShown() const;
+    // The Performance card's note while the side file is off: shown or
+    // not, and its header's line ("Side file off: slower writing and
+    // reading", "" otherwise).
+    bool sideFileOffShown() const;
+    // Its note while the W4 file typed is there but not the side file
+    // ("Wrong W4 file: slower writing and reading" in its header then).
+    bool w4FileWrongShown() const;
+    std::string performanceStatus() const;
+
+    // "Open the setup" beside the side file's state or in the Performance
+    // card's note: the setup's Model step, where the side file is turned
+    // on and downloaded.
+    Signal<> sideFileRequested;
+    // "Show the W4 file" in the Performance card's note on a wrong W4 file:
+    // the W4 side file's section (sideFileSection()), which the window's
+    // navigation selects.
+    Signal<> w4FileRequested;
 
 protected:
     void showEvent() override;
@@ -202,7 +239,24 @@ private:
     void refreshRows();
     void refreshInfo();
     void browseW4File();
-    bool fileExists(const std::string& path) const;
+    // The W4 file's check: the side file models.json lists, on the disk.
+    SideFileCheck w4Check() const;
+    // Whether the side file is there for the server to read: the W4 file
+    // typed, where it names the side file (or a folder that holds it),
+    // else the models folder's, as the setup's check found it
+    // (ModelInstaller::Status: there with the right size) -- also where
+    // the W4 file names nothing, which the server is then not given. True
+    // where the server's models.json lists none, which leaves nothing to
+    // say. False for a W4 file that is there but not the side file
+    // (w4FileWrong()).
+    bool sideFilePresent() const;
+    // The W4 file typed is there but is not the side file: what the check
+    // says of it (SideFileCheck::Result::wrong()); "" otherwise.
+    std::string w4FileWrong() const;
+    // What keeps the options that need the side file from acting: the
+    // form turns it off, the W4 file is a wrong one, or it is not there.
+    // "" where nothing does.
+    std::string sideFileBlock() const;
     // The Memory card, at the top of `section`.
     void addMemoryCard(Widget* section);
     // Asks the plans for the form as it is (where the page is on show).
@@ -230,6 +284,23 @@ private:
     std::vector<std::unique_ptr<CardBuilder>> m_builders;
     std::map<Widget*, CardBuilder*> m_builderOf;
     std::vector<std::pair<std::string, Widget*>> m_titled;
+    // The opening headers of the cards with trailing widgets, and the line
+    // in each.
+    std::map<Widget*, ExpanderHeader*> m_headerOf;
+    std::map<Widget*, Label*> m_statusOf;
+    // The Performance card, and its parts on the side file: off, and a
+    // wrong W4 file.
+    Widget* m_speedCard = nullptr;
+    CardPart* m_sideFilePart = nullptr;
+    CardPart* m_w4WrongPart = nullptr;
+    int m_sideFileSection = -1;
+    // Why the folder Browse picked last gave no side file, on the W4
+    // file's row until the next edit.
+    std::string m_w4PickMessage;
+    // The side file's section: the line on its state, and the button to
+    // the setup beside it.
+    Label* m_sideFileState = nullptr;
+    PushButton* m_sideFileSetup = nullptr;
     int m_section = -1;
     Widget* m_header = nullptr;
     Label* m_title = nullptr;

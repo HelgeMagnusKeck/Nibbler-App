@@ -4,52 +4,22 @@
 **The remote control for the Nibbler server: the fastest Qwen4 inference engine for writing code on the
 RTX / DGX Spark.**
 
-Nibbler App is a small, native app for Windows 11 on Arm and for Linux (DGX OS / Ubuntu 24.04 on
-arm64), the front end of the
-**[Nibbler server](https://github.com/HelgeMagnusKeck/Nibbler)**: a very fast AI model for coding
-that runs entirely on your own computer: an RTX Spark laptop under Windows or a DGX Spark under Linux. The app sets everything up for you, loads and unloads the
-model with one click, shows how fast it runs, and lets you change every setting without ever
-opening a config file.
+Nibbler App is a small, native app for Windows 11 on Arm and for Linux (DGX OS / Ubuntu 24.04 on arm64). It sets up
+the **[Nibbler server](https://github.com/HelgeMagnusKeck/Nibbler)** and its model for you, loads and unloads the
+model with one click, shows how fast it runs, and lets you change every setting without ever opening a config file.
+The app runs no AI itself. The server does the work, entirely on your own computer: an RTX Spark laptop under
+Windows or a DGX Spark under Linux.
+
+The server is made for coding agents. On the Surface Laptop Ultra it writes new code at about 250 tokens a second (a
+token is a piece of a word) and rewrites a file at up to 1,250 ([Against other engines](#against-other-engines)). The
+app itself is light: the Windows installer is under 5 MB, the Linux archive about 3 MB, and there is no browser inside.
+
+**To start,** check [What you need](#what-you-need), then follow [Getting started](#getting-started).
 
 <!-- The image comes from the Nibbler server repo's docs/readme (stats.py writes stats.svg): copy it again when it changes. -->
 <p align="center">
-  <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,249 tok/s rewriting a C++ file, 575 tok/s editing a file, 264 tok/s writing new code, 572 tok/s with 8 requests at once, 8,382 tok/s prefill at its fastest, 411 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, now Nibbler&#39;s default: GPQA Diamond 86.7 (BF16 86.5), mean NLL 3.7262 (RadixArk 3.7257)" width="100%">
+  <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,249 tok/s rewriting a C++ file, 575 tok/s editing a file, 264 tok/s writing new code, 572 tok/s with 8 requests at once, 8,382 tok/s prefill at its fastest, 411 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
 </p>
-
-- **One setup, then one click.** The setup checks your PC, installs the server and downloads the
-  model (about 45 GB). After that the model loads in about ten seconds, from the window or from
-  the tray.
-- **Small and light.** The Windows installer is under 5 MB, the Linux archive about 3 MB. The app
-  is a native program with no browser inside, and it lives in the tray next to the clock on Windows
-  and in the top bar on Linux. On Windows it updates itself with one click; on Linux it tells you
-  about a new version and opens its download page.
-- **Shows the model at work.** The live speed, a built-in benchmark with real coding tasks, and
-  the *Model view*: the model's experts lighting up as it writes.
-- **Every setting in a plain form.** Port, network access, how long a conversation can be (up to 1M tokens), the
-  server's speed options: each with a short explanation, and mistakes are pointed out as you type.
-- **A fast server behind it, without shrinking the model.** On the RTX / DGX Spark (measured on the
-  Surface Laptop Ultra) the server writes new code at about 250 tokens a second (a token is a piece of a word), rewrites a
-  file at up to 1,250, and reads a prompt at 7,000-8,000 (about 5,000 even at a million tokens). It keeps the model's
-  experts exactly as NVIDIA shipped them, and every other saving has to pass a strict quality
-  test first. Measured against Qwen's original BF16 model on a third-party engine, it is closer to it than
-  llama.cpp is with the same NVIDIA weights ([Fast without shrinking the model](#fast-without-shrinking-the-model)).
-- **For coding agents, with pictures and videos.** The server speaks the OpenAI and Anthropic
-  APIs, with tool calls and thinking, conversations of up to 1M tokens, and pictures and videos
-  (videos with FFmpeg installed).
-- **Your code stays on your computer.** No cloud and no account. The server answers only this
-  computer unless you turn on local network access.
-
-> **New: NVIDIA's own model files.** New installations now download
-> **[nvidia/Qwen4-35B-A3B-NVFP4](https://huggingface.co/nvidia/Qwen4-35B-A3B-NVFP4)**, the 4-bit version NVIDIA made
-> from Qwen's official model. It answers as well as the files Nibbler was built on, and NVIDIA's own tests put it level
-> with the full-size model. An installation keeps the files it has until you switch in the setup.
-
-The app doesn't run any AI itself: the server does the real work, and the app is its remote
-control. The server also works without the app ([Good to know](#good-to-know)).
-
-> **New: Linux and the DGX Spark.** The app now runs on Linux too, made for the DGX Spark with DGX OS
-> (Ubuntu 24.04 on arm64), and installs the server's Linux version for you. It has been built and tried
-> under Linux on the RTX Spark laptop (in WSL), but not yet on a real DGX Spark.
 
 ## Contents
 
@@ -66,6 +36,10 @@ control. The server also works without the app ([Good to know](#good-to-know)).
 - **Sets everything up for you.** On the first start, a short setup checks your PC, downloads
   the latest Nibbler server and fetches the model (about 45 GB). A download that stops picks up
   where it left off. If you already have the model files somewhere, it can use those instead.
+  The model is NVIDIA's own 4-bit version,
+  [nvidia/Qwen4-35B-A3B-NVFP4](https://huggingface.co/nvidia/Qwen4-35B-A3B-NVFP4). Where an
+  installation still has the other model files that earlier versions offered, the setup
+  downloads NVIDIA's in their place.
 - **Loads and unloads the model with one click.** Loading takes about ten seconds. While the
   model is loaded, the server holds about 29 GB of GPU memory (about 31 GB with pictures on);
   unload it and that memory is free again for games or other work.
@@ -80,9 +54,10 @@ control. The server also works without the app ([Good to know](#good-to-know)).
   makes the paths easier to follow (*Sorted*); *By number* shows them in their numbered order,
   *Reset order* starts the learning again. It needs Nibbler server 0.3.0 or newer.
 - **Puts every setting in a plain form.** Port, access from your local network, an API key, how
-  long a conversation can be (up to 1M tokens, 192K by default), how many requests run at once, pictures and videos, thinking: each with a
-  short explanation. Mistakes are pointed out as you type, and *Reset to defaults* puts every
-  setting back to its default.
+  long a conversation can be (up to 1M tokens, 192K by default), how many requests run at once,
+  pictures and videos, thinking and the server's speed options: each with a short explanation.
+  Mistakes are pointed out as you type, and *Reset to defaults* puts every setting back to its
+  default.
 - **Has a built-in benchmark.** Run real coding tasks (new code, rewriting and editing files,
   writing tests, in C++, C# and JavaScript), prose (a story, an essay, a letter, a rewrite, a
   translation), long prompts of up to 1M tokens (as long as the context you set), and up to 8
@@ -152,7 +127,7 @@ If the model still does not load, Home shows the server's own reason. The detail
 2. **Follow the setup.** If anything on your PC needs fixing first, it tells you what and how.
 3. **Load the model** with the *Load the model* button on Home, or with play in the tray panel.
 4. **Connect your coding tool.** Most coding agents and chat apps that work with the OpenAI or
-   Anthropic APIs can use Nibbler. Give them:
+   Anthropic APIs can use Nibbler, with tool calls, thinking, pictures and videos. Give them:
 
    | Setting | Value |
    | --- | --- |
@@ -201,17 +176,17 @@ test by script: a short story, an essay, an explanation and a letter, and a pass
 
 | Test (C++ / C# / JS) | Nibbler RTX Spark | Nibbler DGX Spark | Basalt 0.8.0 | llama.cpp b13358 |
 | --- | ---: | ---: | ---: | ---: |
-| Write new code | 224-257 | 0 | 149-166 | 57-58 |
-| Rewrite a whole file | 563-1,249 | 0 | 291-358 | 74-81 |
-| Edit a file as an agent does | 543-575 | 0 | 284-314 | 77-81 |
-| Write tests | 235-289 | 0 | 161-206 | 51-66 |
-| Think, then code | 174-182 | 0 | 99-119 | 46-51 |
-| Write prose: story, essay, letter, translation | 128-160 | 0 | 77-91 | 40-48 |
-| Prefill: read a 32K-token prompt | 8,298 | 0 | 7,198 | 2,547 |
-| Prefill: read a 1M-token prompt | 5,582 | 0 | 4,051 | out of GPU memory |
-| 8 requests at once, all together | 572 | 0 | 481 | 134 |
+| Write new code | 224-257 | 198-228 | 149-166 | 57-58 |
+| Rewrite a whole file | 563-1,249 | 440-754 | 291-358 | 74-81 |
+| Edit a file as an agent does | 543-575 | 457-499 | 284-314 | 77-81 |
+| Write tests | 235-289 | 202-260 | 161-206 | 51-66 |
+| Think, then code | 174-182 | 148-163 | 99-119 | 46-51 |
+| Write prose: story, essay, letter, translation | 128-160 | 152 (mean) | 77-91 | 40-48 |
+| Prefill: read a 32K-token prompt | 8,298 | 6,473 | 7,198 | 2,547 |
+| Prefill: read a 1M-token prompt | 5,582 | 4,946 | 4,051 | out of GPU memory |
+| 8 requests at once, all together | 572 | 525 | 481 | 134 |
 
-*Nibbler DGX Spark* is not measured yet (0): the Linux version has not been run on a DGX Spark.
+*Nibbler DGX Spark*: the Linux version on a DGX Spark, run by its owner on 2026-12-20 (the server's README, "Speed", has the details).
 
 Nibbler writes faster than both in every test, prose too. In prefill (reading the prompt) Nibbler and Basalt are close up to 256K tokens, with
 Nibbler ahead at every length but 8K, and more than a third faster at 1M tokens. Every number, the longer reads up to 1M tokens and charts for every test
@@ -254,10 +229,11 @@ that costs in answer quality.
   tokens as without drafts, sampled answers follow the same distribution (speculative sampling).
 - **Speed-ups that should change nothing are tested to change nothing.** Kernel rewrites, wide copy rounds, the
   16-bit index copy and the conversation cache are checked bit for bit against the plain path.
-- **What does cost precision is opt-in and documented.** A few options for faster prompt reading trade a little
-  precision; they are off by default, and their measured cost is written next to them. One is on by default because
-  it moves long prompts *closer* to the model without shortcuts: the two-term 4-bit expert inputs for prompts of 4,096
-  tokens and more (KL divergence 0.0115 against 0.0185 without it, and reading about 4-5 % faster).
+- **What does cost precision stays inside the quality budget and can be switched off.** A few options for faster prompt reading trade a little
+  precision inside the quality budget; since server 0.4.9 they are on by default, each can be switched off in the
+  settings, and their measured cost is written next to them. One even moves long prompts *closer* to the model: the
+  two-term 4-bit expert inputs for prompts of 4,096 tokens and more (KL divergence 0.0115 against 0.0185 without it,
+  and reading about 4-5 % faster).
 
 The speed comes from engineering for one chip instead: kernels that stream the 4-bit weights at the GPU's read
 ceiling, one CUDA graph per round with no idle gaps, the 16-bit layers trimmed to 4 or 8 bits only where the gate

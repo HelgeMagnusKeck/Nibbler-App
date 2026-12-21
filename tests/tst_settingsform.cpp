@@ -2,9 +2,11 @@
 #include "NibblerTest.h"
 
 #include "app/SettingsForm.h"
+#include "core/utils/Paths.h"
 #include "server/ServerMemory.h"
 
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -72,7 +74,12 @@ ServerSettings everythingSet()
     s.listen = "0.0.0.0";
     s.apiKey = "secret-key";
     s.kvGib = 12.5;
+    // A full path as the platform writes one.
+#ifdef _WIN32
     s.w4File = "D:\\Models\\dense-nvfp4.safetensors";
+#else
+    s.w4File = "/home/me/models/w4/dense-nvfp4.safetensors";
+#endif
     s.alias = "my-model";
     s.images = false;
     s.imageFetch = false;
@@ -101,6 +108,8 @@ ServerSettings everythingSet()
     s.snapshots = 16;
     s.tablesGpu = true;
     s.promptSliceMs = 600;
+    // On by default: away from it is off.
+    s.w4 = false;
     return s;
 }
 
@@ -374,8 +383,9 @@ NIBBLER_TEST_CASE(listsAreSeparatedByCommas)
 
 NIBBLER_TEST_CASE(theW4FileIsAFullPathToAFile)
 {
+#ifdef _WIN32
     const char* const full =
-        "Enter the file's full path, such as D:\\Models\\dense-nvfp4.safetensors.";
+        "Enter the full path of the side file or of its folder, such as D:\\Models\\w4\\dense-nvfp4.safetensors.";
     checkCases({
         { SettingsField::W4File, "", "" },
         { SettingsField::W4File, "D:\\Models\\w4.safetensors", "" },
@@ -387,25 +397,50 @@ NIBBLER_TEST_CASE(theW4FileIsAFullPathToAFile)
         { SettingsField::W4File, "D:w4.safetensors", full },
         { SettingsField::W4File, "\\Models\\w4.safetensors", full },
     });
+#else
+    // From the root, as Linux writes a full path.
+    const char* const full = "Enter the full path of the side file or of its folder, such as "
+                             "/home/you/models/w4/dense-nvfp4.safetensors.";
+    checkCases({
+        { SettingsField::W4File, "", "" },
+        { SettingsField::W4File, "/home/me/models/w4/dense-nvfp4.safetensors", "" },
+        { SettingsField::W4File, "\"/mnt/My Models/w4.safetensors\"", "" },
+        { SettingsField::W4File, "w4.safetensors", full },
+        { SettingsField::W4File, "models/w4.safetensors", full },
+        { SettingsField::W4File, "D:\\Models\\w4.safetensors", full },
+    });
+#endif
 
     // Whether the file is there is asked where the page can say.
+#ifdef _WIN32
+    const std::string typed = "\"D:\\My Models\\w4.safetensors\"";
+    const std::string path = "D:\\My Models\\w4.safetensors";
+    const std::string relative = "w4.safetensors";
+#else
+    const std::string typed = "\"/mnt/My Models/w4.safetensors\"";
+    const std::string path = "/mnt/My Models/w4.safetensors";
+    const std::string relative = "w4.safetensors";
+#endif
     SettingsForm form = SettingsForm::defaults();
     int asked = 0;
     std::string askedFor;
-    const auto missing = [&](const std::string& path) {
+    SideFileCheck missing;
+    missing.fileSize = [&](const std::string& at) -> std::optional<int64_t> {
         ++asked;
-        askedFor = path;
-        return false;
+        askedFor = at;
+        return std::nullopt;
     };
-    const auto there = [](const std::string&) { return true; };
-    form.w4File = "\"D:\\My Models\\w4.safetensors\"";
-    NIBBLER_COMPARE(form.problem(SettingsField::W4File, missing),
-                    std::string("There is no file at this path."));
-    NIBBLER_COMPARE(askedFor, std::string("D:\\My Models\\w4.safetensors"));
+    missing.filesIn = [](const std::string&) -> std::optional<std::vector<std::string>> { return std::nullopt; };
+    SideFileCheck there = missing;
+    there.fileSize = [](const std::string&) -> std::optional<int64_t> { return 7; };
+    form.w4File = typed;
+    NIBBLER_COMPARE(form.problem(SettingsField::W4File, missing), std::string("There is no file at this path."));
+    NIBBLER_COMPARE(askedFor, path);
     NIBBLER_VERIFY(!form.valid(missing));
     NIBBLER_VERIFY(form.valid(there));
+    NIBBLER_COMPARE(form.w4Path(), path);
     // Saved without its quotes.
-    NIBBLER_COMPARE(form.toSettings().w4File, std::string("D:\\My Models\\w4.safetensors"));
+    NIBBLER_COMPARE(form.toSettings().w4File, path);
     // Empty is the models folder's, and nothing is looked for.
     asked = 0;
     form.w4File = "  ";
@@ -413,9 +448,123 @@ NIBBLER_TEST_CASE(theW4FileIsAFullPathToAFile)
     NIBBLER_COMPARE(asked, 0);
     NIBBLER_VERIFY(form.isDefault(SettingsField::W4File));
     // Nor where the path is no path.
-    form.w4File = "w4.safetensors";
+    form.w4File = relative;
     NIBBLER_COMPARE(form.problem(SettingsField::W4File, missing), std::string(full));
     NIBBLER_COMPARE(asked, 0);
+}
+
+namespace {
+
+// A disk with the checkpoint's folder (four shards of 20 GB) and a folder
+// with the side file, as the settings page's form is given it.
+SideFileCheck diskWithShards(int64_t sideBytes)
+{
+    static const std::map<std::string, int64_t> files = {
+        { "/models/ckpt/model-00001-of-00004.safetensors", 20480480000 },
+        { "/models/ckpt/model-00002-of-00004.safetensors", 20480480001 },
+        { "/models/side/dense-nvfp4.safetensors", 764667344 },
+    };
+    const auto key = [](std::string path) {
+        for (char& c : path)
+            if (c == '\\')
+                c = '/';
+        // "D:/models/..." on Windows, "/models/..." on Linux: the same.
+        if (path.size() > 2 && path[1] == ':')
+            path = path.substr(2);
+        while (path.size() > 1 && path.back() == '/')
+            path.pop_back();
+        return path;
+    };
+    SideFileCheck check;
+    check.size = sideBytes;
+    check.fileSize = [key](const std::string& path) -> std::optional<int64_t> {
+        const auto it = files.find(key(path));
+        if (it == files.end())
+            return std::nullopt;
+        return it->second;
+    };
+    check.filesIn = [key](const std::string& folder) -> std::optional<std::vector<std::string>> {
+        const std::string prefix = key(folder) + "/";
+        std::vector<std::string> names;
+        for (const auto& [path, bytes] : files)
+            if (path.rfind(prefix, 0) == 0)
+                names.push_back(path.substr(prefix.size()));
+        if (names.empty())
+            return std::nullopt;
+        return names;
+    };
+    return check;
+}
+
+#ifdef _WIN32
+const char* const kRoot = "D:";
+#else
+const char* const kRoot = "";
+#endif
+
+std::string under(const std::string& path)
+{
+    return Paths::toNative(kRoot + path);
+}
+
+} // namespace
+
+// A checkpoint's shard picked as the W4 file: a problem that says it is
+// not the side file, by its size, where models.json gives that.
+NIBBLER_TEST_CASE(aCheckpointShardIsNoW4File)
+{
+    const SideFileCheck disk = diskWithShards(764667344);
+    SettingsForm form = SettingsForm::defaults();
+    form.w4File = under("/models/ckpt/model-00001-of-00004.safetensors");
+    NIBBLER_COMPARE(form.problem(SettingsField::W4File, disk),
+                    std::string("This is not the W4 side file: it has 20,480,480,000 bytes; dense-nvfp4.safetensors "
+                                "has 764,667,344. Checkpoint files don't work here."));
+    NIBBLER_VERIFY(!form.valid(disk));
+    // Left as it is.
+    form.resolveW4File(disk);
+    NIBBLER_COMPARE(form.w4File, under("/models/ckpt/model-00001-of-00004.safetensors"));
+    // The checkpoint's folder typed: no side file in it.
+    form.w4File = under("/models/ckpt");
+    NIBBLER_COMPARE(form.problem(SettingsField::W4File, disk),
+                    std::string("No W4 side file in this folder: it is dense-nvfp4.safetensors (729 MB). The "
+                                "checkpoint's model-*.safetensors files are not a side file."));
+    // The side file itself.
+    form.w4File = under("/models/side/dense-nvfp4.safetensors");
+    NIBBLER_COMPARE(form.problem(SettingsField::W4File, disk), std::string());
+    NIBBLER_VERIFY(form.valid(disk));
+}
+
+// A folder typed for the W4 file: taken, and saved as the side file in it,
+// which is what the server's --w4-file takes.
+NIBBLER_TEST_CASE(aW4FolderTypedIsSavedAsTheSideFileInIt)
+{
+    const SideFileCheck disk = diskWithShards(764667344);
+    SettingsForm form = SettingsForm::defaults();
+    form.w4File = "\"" + under("/models/side") + "\"";
+    NIBBLER_COMPARE(form.problem(SettingsField::W4File, disk), std::string());
+    NIBBLER_VERIFY(form.valid(disk));
+    form.resolveW4File(disk);
+    NIBBLER_COMPARE(form.w4File, under("/models/side/dense-nvfp4.safetensors"));
+    NIBBLER_COMPARE(form.toSettings().w4File, under("/models/side/dense-nvfp4.safetensors"));
+    // A file stays as it was typed.
+    form.w4File = under("/models/side/dense-nvfp4.safetensors");
+    form.resolveW4File(disk);
+    NIBBLER_COMPARE(form.w4File, under("/models/side/dense-nvfp4.safetensors"));
+    // Without a disk to look at, nothing changes.
+    form.w4File = under("/models/side");
+    form.resolveW4File(SideFileCheck());
+    NIBBLER_COMPARE(form.w4File, under("/models/side"));
+}
+
+// Without models.json the App does not know the side file's size: any
+// file there is taken.
+NIBBLER_TEST_CASE(withoutModelsJsonTheW4FilesSizeIsNotChecked)
+{
+    const SideFileCheck disk = diskWithShards(0);
+    SettingsForm form = SettingsForm::defaults();
+    form.w4File = under("/models/ckpt/model-00001-of-00004.safetensors");
+    NIBBLER_COMPARE(form.problem(SettingsField::W4File, disk), std::string());
+    NIBBLER_VERIFY(form.valid(disk));
 }
 
 NIBBLER_TEST_CASE(theNetworkChoiceKeepsAnAddressOfItsOwn)
@@ -501,6 +650,7 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_COMPARE(form.snapshots, std::string("16"));
     NIBBLER_VERIFY(form.tablesGpu);
     NIBBLER_VERIFY(form.promptSlices);
+    NIBBLER_VERIFY(!form.w4);
     NIBBLER_VERIFY(form.valid());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -822,6 +972,46 @@ NIBBLER_TEST_CASE(theTwoTermExpertsAreASwitchThatIsOnByDefault)
     NIBBLER_VERIFY(form.toSettings(off).promptK4x2);
 }
 
+// The side file: on by default, a switch, off away from it; the W4 file's
+// path is a field of its own, kept as it is either way.
+NIBBLER_TEST_CASE(theSideFileIsASwitchThatIsOnByDefault)
+{
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.w4);
+    NIBBLER_VERIFY(form.isDefault(SettingsField::W4));
+    NIBBLER_COMPARE(form.problem(SettingsField::W4), std::string());
+    NIBBLER_VERIFY(form.toSettings().w4);
+
+    form.w4 = false;
+#ifdef _WIN32
+    const std::string w4File = "D:\\Models\\dense-nvfp4.safetensors";
+#else
+    const std::string w4File = "/home/me/models/w4/dense-nvfp4.safetensors";
+#endif
+    form.w4File = w4File;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::W4));
+    NIBBLER_VERIFY(form.valid());
+    const ServerSettings off = form.toSettings();
+    NIBBLER_VERIFY(!off.w4);
+    NIBBLER_COMPARE(off.w4File, w4File);
+    ServerSettings rest = off;
+    rest.w4 = true;
+    rest.w4File.clear();
+    NIBBLER_VERIFY(rest == ServerSettings());
+    NIBBLER_VERIFY(!SettingsForm::fromSettings(off).w4);
+
+    form.resetField(SettingsField::W4);
+    NIBBLER_VERIFY(form.w4);
+    NIBBLER_VERIFY(form.toSettings(off).w4);
+    // Not one of the presets': it is no matter of what kind of work.
+    for (const PerformancePreset preset : SettingsForm::performancePresets()) {
+        SettingsForm presetForm = SettingsForm::defaults();
+        presetForm.w4 = false;
+        presetForm.applyPerformancePreset(preset);
+        NIBBLER_VERIFY(!presetForm.w4);
+    }
+}
+
 // The resume points: empty is the server's own choice; a whole number from
 // 0 (none) to the settings' most is passed as it is.
 NIBBLER_TEST_CASE(theResumePointsAreANumberOrTheServersChoice)
@@ -959,6 +1149,9 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         { SettingsField::KvGib, "" },
         { SettingsField::Snapshots, "--snapshots" },
         { SettingsField::TablesGpu, "--tables-gpu" },
+        // Off is what a server has to be told, and what an older one
+        // cannot be.
+        { SettingsField::W4, "--no-w4" },
         { SettingsField::W4File, "" },
         // An environment variable, not an option.
         { SettingsField::PromptK8, "" },
@@ -1039,4 +1232,70 @@ NIBBLER_TEST_CASE(thePresetsSetThePerformanceSwitches)
     form.kv8 = false;
     form.hostCacheGib = "8";
     NIBBLER_COMPARE(static_cast<int>(form.performancePreset()), static_cast<int>(PerformancePreset::Editing));
+}
+
+// For a server with the newer defaults: the eight switches on by default
+// (the wide rounds and the index copy off with the tables in the share),
+// each back to that default on reset, the presets made from them, the
+// form's settings for that server; the tables in and out take the wide
+// rounds and the index copy along where they are at the default.
+NIBBLER_TEST_CASE(theNewerDefaultsAreTheFormsDefaults)
+{
+    const SettingsForm older = SettingsForm::defaults();
+    NIBBLER_VERIFY(!older.newDefaults && !older.kv8 && !older.copyWide && !older.qsaKey16);
+    const SettingsForm newer = SettingsForm::defaults(true);
+    NIBBLER_VERIFY(newer.newDefaults);
+    NIBBLER_VERIFY(newer.kv8 && newer.promptR16 && newer.promptHc2 && newer.promptGdnc && newer.promptA16
+                   && newer.copyWide && newer.snapStride && newer.qsaKey16);
+    const SettingsForm tables = SettingsForm::defaults(true, true);
+    NIBBLER_VERIFY(tables.tablesGpu && tables.kv8 && !tables.copyWide && !tables.qsaKey16);
+    for (const SettingsField field : SettingsForm::allFields()) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(newer.isDefault(field));
+        // With the tables in the share only the tables are off the default.
+        NIBBLER_COMPARE(tables.isDefault(field), field != SettingsField::TablesGpu);
+    }
+    NIBBLER_COMPARE(static_cast<int>(newer.performancePreset()), static_cast<int>(PerformancePreset::Default));
+    NIBBLER_VERIFY(newer.toSettings() == ServerSettings::defaultsFor(true));
+    NIBBLER_VERIFY(SettingsForm::fromSettings(ServerSettings::defaultsFor(true)) == newer);
+
+    // Off, and back with a reset.
+    SettingsForm form = newer;
+    form.kv8 = false;
+    form.copyWide = false;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::Kv8));
+    NIBBLER_COMPARE(static_cast<int>(form.performancePreset()), static_cast<int>(PerformancePreset::Custom));
+    form.resetField(SettingsField::Kv8);
+    form.resetField(SettingsField::CopyWide);
+    NIBBLER_VERIFY(form.kv8 && form.copyWide);
+    NIBBLER_VERIFY(form.toSettings().newDefaults);
+
+    // The tables in the share: the wide rounds and the index copy follow;
+    // one turned on by hand stays on, and out of the share again all is
+    // on, the default.
+    form.setTablesGpu(true);
+    NIBBLER_VERIFY(form.tablesGpu && !form.copyWide && !form.qsaKey16);
+    NIBBLER_VERIFY(form.isDefault(SettingsField::CopyWide));
+    NIBBLER_COMPARE(static_cast<int>(form.performancePreset()), static_cast<int>(PerformancePreset::Default));
+    form.applyPerformancePreset(PerformancePreset::Editing);
+    NIBBLER_VERIFY(form.copyWide && form.qsaKey16);
+    form.qsaKey16 = false;
+    form.setTablesGpu(false);
+    NIBBLER_VERIFY(form.copyWide && form.qsaKey16);
+    // Reset of the tables does the same.
+    form.setTablesGpu(true);
+    form.resetField(SettingsField::TablesGpu);
+    NIBBLER_VERIFY(!form.tablesGpu && form.copyWide && form.qsaKey16);
+    // For an older server the tables take nothing along.
+    SettingsForm old = older;
+    old.copyWide = true;
+    old.setTablesGpu(true);
+    NIBBLER_VERIFY(old.copyWide && !old.qsaKey16);
+
+    // The settings for 64 GB machines put the tables in the share: the
+    // wide rounds and the index copy go off with them there.
+    SettingsForm small = newer;
+    small.apply64GbSettings();
+    NIBBLER_VERIFY(small.tablesGpu && small.kv8 && !small.copyWide && !small.qsaKey16);
+    NIBBLER_VERIFY(small.has64GbSettings());
 }

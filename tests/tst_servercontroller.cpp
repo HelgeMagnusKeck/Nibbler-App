@@ -10,6 +10,7 @@
 #include "core/settings/SettingsManager.h"
 #include "core/utils/Paths.h"
 #include "core/utils/Sha256.h"
+#include "server/ServerInstallation.h"
 
 #include <chrono>
 #include <filesystem>
@@ -222,9 +223,9 @@ const std::string kNewShard = kWeights + "the new one";
 const std::string kDraft = "a drafter's weights";
 
 // An installation's program whose models.json offers a choice of
-// checkpoint for the folder q: "new", the default, and "old", which
-// "files" lists for applications that know no choice; d's file is
-// common to both.
+// checkpoint for the folder q, as older packages do: "new", the default,
+// and "old", no longer supported, which "files" lists for applications
+// that know no choice; d's file is common to both.
 void writeProgramWithCheckpoints(const std::string& root)
 {
     writeFile(root + "/bin/nibbler.exe", "not a program");
@@ -258,10 +259,10 @@ ModelInstallResult installAndWait(ServerController& controller, const std::strin
 
 } // namespace
 
-// With a choice of checkpoint: nothing there goes by the default; either
-// checkpoint in place makes the installation ready; installing the other
-// one switches to it and takes the first one's shard away.
-NIBBLER_TEST_CASE(eitherCheckpointInPlaceIsAnInstalledModel)
+// Only the manifest's default checkpoint is offered: the other one an
+// older package lists is no choice, its files in place are no model, and
+// installing the default one removes them from the models folder.
+NIBBLER_TEST_CASE(onlyTheDefaultCheckpointIsAnInstalledModel)
 {
     TempDir dir("nibbler-controller");
     SettingsManager settings(dir.path() + "/settings.db");
@@ -272,58 +273,140 @@ NIBBLER_TEST_CASE(eitherCheckpointInPlaceIsAnInstalledModel)
     writeFile(source + "/model-00001-of-00002.safetensors", kOldShard);
     writeFile(source + "/model-00001-of-00001.safetensors", kNewShard);
     writeFile(source + "/draft.safetensors", kDraft);
+    // The other checkpoint in place, as an older package's setup left it.
+    writeFile(root + "/models/q/model-00001-of-00002.safetensors", kOldShard);
+    writeFile(root + "/models/d/draft.safetensors", kDraft);
 
     ServerController controller(settings.server());
     const ServerController::Installation& installed = controller.installation();
     NIBBLER_VERIFY(installed.manifest.has_value());
     NIBBLER_VERIFY(installed.manifest->checkpoints.has_value());
+    NIBBLER_COMPARE(installed.manifest->checkpoints->choices.size(), size_t(1));
     NIBBLER_COMPARE(installed.checkpoint, std::string("new"));
-    NIBBLER_COMPARE(installed.checkpointModels.size(), size_t(2));
+    NIBBLER_COMPARE(installed.checkpointModels.size(), size_t(1));
     NIBBLER_COMPARE(installed.models.files, 2);
     NIBBLER_COMPARE(installed.models.bytesTotal,
                     static_cast<int64_t>(kDraft.size() + kNewShard.size()));
-    NIBBLER_COMPARE(installed.modelsFor("old").bytesTotal,
-                    static_cast<int64_t>(kDraft.size() + kOldShard.size()));
     NIBBLER_VERIFY(!installed.modelsComplete());
+    NIBBLER_VERIFY(!installed.ready());
+    NIBBLER_VERIFY(!controller.canStart());
 
-    // What the folder holds of the checkpoint asked for.
-    bool scanned = false;
-    ModelInstaller::SourceScan scan;
-    ScopedConnection scanConnection = controller.modelSourceScanned.connect(
-        [&](const std::string&, const ModelInstaller::SourceScan& found) {
-            scan = found;
-            scanned = true;
-        });
-    controller.scanModelSource(source, "old");
-    NIBBLER_VERIFY(waitFor([&scanned] { return scanned; }));
-    NIBBLER_COMPARE(scan.files, 2);
-    NIBBLER_COMPARE(scan.found, 2);
-
-    // A checkpoint the manifest does not offer: no job.
+    // The other checkpoint, or one the manifest never offered: no job.
+    NIBBLER_VERIFY(!controller.installModels(source, "old"));
     NIBBLER_VERIFY(!controller.installModels(source, "nvidia"));
     NIBBLER_VERIFY(!controller.installing());
-
-    const ModelInstallResult old = installAndWait(controller, source, "old");
-    NIBBLER_VERIFY(old.ok);
-    NIBBLER_COMPARE(installed.checkpoint, std::string("old"));
-    NIBBLER_VERIFY(installed.modelsComplete());
-    NIBBLER_VERIFY(installed.ready());
-    NIBBLER_VERIFY(controller.canStart());
-    NIBBLER_VERIFY(!installed.modelsFor("new").complete());
 
     const ModelInstallResult fresh = installAndWait(controller, source, "new");
     NIBBLER_VERIFY(fresh.ok);
     NIBBLER_COMPARE(fresh.kept, 1);
     NIBBLER_COMPARE(installed.checkpoint, std::string("new"));
     NIBBLER_VERIFY(installed.ready());
+    NIBBLER_VERIFY(controller.canStart());
     NIBBLER_VERIFY(Paths::isFile(root + "/models/q/model-00001-of-00001.safetensors"));
     NIBBLER_VERIFY(!Paths::isFile(root + "/models/q/model-00001-of-00002.safetensors"));
-    NIBBLER_VERIFY(!installed.modelsFor("old").complete());
 
     // Without a checkpoint named, the job is the installation's own.
     const ModelInstallResult again = installAndWait(controller, std::string(), std::string());
     NIBBLER_VERIFY(again.ok);
     NIBBLER_COMPARE(again.kept, 2);
+}
+
+// The side file, settings.json's w4: on (left out), it is one of the
+// files the model needs, downloaded and checked with them; off, the model
+// is in place without it, a copy there stays, and the next job neither
+// fetches nor forgets it; on again, it is needed once more.
+NIBBLER_TEST_CASE(theSideFileIsNeededOnlyWhileItIsWanted)
+{
+    TempDir dir("nibbler-controller");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    writeProgramWithCheckpoints(root);
+    const std::string side = "the dense layers in four bits";
+    {
+        std::string manifest;
+        Paths::readFile(root + "/models.json", &manifest);
+        manifest.replace(manifest.find("], \"checkpoints\""), 1,
+                         ", " + entryFor("w4", "dense-nvfp4.safetensors", side) + "]");
+        writeFile(root + "/models.json", manifest);
+    }
+    const std::string source = dir.path() + "/Downloads";
+    writeFile(source + "/model-00001-of-00001.safetensors", kNewShard);
+    writeFile(source + "/draft.safetensors", kDraft);
+
+    ServerController controller(settings.server());
+    const ServerController::Installation& installed = controller.installation();
+    NIBBLER_VERIFY(installed.hasSideFile());
+    NIBBLER_VERIFY(installed.sideFileWanted());
+    NIBBLER_COMPARE(installed.sideFileBytes(), static_cast<int64_t>(side.size()));
+    NIBBLER_COMPARE(installed.models.files, 3);
+    NIBBLER_COMPARE(installed.models.bytesTotal,
+                    static_cast<int64_t>(kDraft.size() + kNewShard.size() + side.size()));
+    NIBBLER_COMPARE(installed.modelsFor("old").files, 3);
+    NIBBLER_COMPARE(installed.sideFile.files, 1);
+    NIBBLER_COMPARE(installed.sideFile.present, 0);
+
+    // Off, before any job: settings.json says so, and the model's files
+    // are those without it.
+    std::string error;
+    NIBBLER_VERIFY(controller.setSideFileWanted(false, &error));
+    NIBBLER_COMPARE(error, std::string());
+    NIBBLER_VERIFY(!installed.sideFileWanted());
+    NIBBLER_VERIFY(!ServerInstallation::readSettings(controller.layout()).w4);
+    std::string text;
+    Paths::readFile(root + "/settings.json", &text);
+    NIBBLER_VERIFY(text.find("\"w4\": false") != std::string::npos);
+    NIBBLER_COMPARE(installed.models.files, 2);
+    NIBBLER_COMPARE(installed.models.bytesTotal, static_cast<int64_t>(kDraft.size() + kNewShard.size()));
+    NIBBLER_COMPARE(installed.modelsFor("old").files, 2);
+    // Still known, for the setup to offer it.
+    NIBBLER_VERIFY(installed.hasSideFile());
+    NIBBLER_COMPARE(installed.sideFileBytes(), static_cast<int64_t>(side.size()));
+
+    const ModelInstallResult first = installAndWait(controller, source, "new");
+    NIBBLER_VERIFY(first.ok);
+    NIBBLER_COMPARE(first.downloaded, 0);
+    NIBBLER_VERIFY(installed.modelsComplete());
+    NIBBLER_VERIFY(installed.ready());
+    NIBBLER_VERIFY(!Paths::isFile(root + "/models/w4/dense-nvfp4.safetensors"));
+
+    // On: needed again, so the model is no longer in place.
+    NIBBLER_VERIFY(controller.setSideFileWanted(true, &error));
+    NIBBLER_VERIFY(installed.sideFileWanted());
+    Paths::readFile(root + "/settings.json", &text);
+    NIBBLER_VERIFY(text.find("\"w4\"") == std::string::npos);
+    NIBBLER_COMPARE(installed.models.files, 3);
+    NIBBLER_VERIFY(!installed.modelsComplete());
+    NIBBLER_VERIFY(!controller.canStart());
+
+    // Its file from a folder: the model is in place with it.
+    writeFile(source + "/dense-nvfp4.safetensors", side);
+    const ModelInstallResult withIt = installAndWait(controller, source, std::string());
+    NIBBLER_VERIFY(withIt.ok);
+    NIBBLER_COMPARE(withIt.kept, 2);
+    NIBBLER_VERIFY(installed.modelsComplete());
+    NIBBLER_COMPARE(installed.sideFile.trusted, 1);
+
+    // Off again through the settings' save: the file stays, and so does
+    // the cache's word on it after a job.
+    ServerSettings off = installed.settings;
+    off.w4 = false;
+    NIBBLER_VERIFY(controller.saveSettings(off, &error));
+    NIBBLER_COMPARE(installed.models.files, 2);
+    NIBBLER_VERIFY(installed.modelsComplete());
+    const ModelInstallResult offJob = installAndWait(controller, std::string(), std::string());
+    NIBBLER_VERIFY(offJob.ok);
+    NIBBLER_VERIFY(Paths::isFile(root + "/models/w4/dense-nvfp4.safetensors"));
+    NIBBLER_COMPARE(installed.sideFile.trusted, 1);
+    // On once more: the copy there, still vouched for, is the model's at
+    // once.
+    NIBBLER_VERIFY(controller.setSideFileWanted(true, &error));
+    NIBBLER_VERIFY(installed.modelsComplete());
+    NIBBLER_COMPARE(installed.models.trusted, 3);
+
+    // The placeholder program has not said what it takes: until it has,
+    // the switch counts as one it obeys.
+    NIBBLER_VERIFY(controller.sideFileSwitchSupported());
 }
 
 // The memory the model takes: asked of a server with the dry run once it
@@ -541,4 +624,37 @@ NIBBLER_TEST_CASE(besideARunningServerAPlanIsTakenWhereTheServerCountsIt)
 
     controller.stop();
     waitFor([&] { return controller.status().state == ServerState::Stopped; }, 10000);
+}
+
+// Until the server has said what it takes, its version tells the
+// generation: after 0.4.8 the newer defaults, which settings.json is read
+// for (kv8 on where it leaves the key out); up to 0.4.8 the older ones.
+NIBBLER_TEST_CASE(theServersVersionTellsItsDefaultsUntilItAnswers)
+{
+    for (const char* version : { "0.4.8", "0.4.9" }) {
+        NIBBLER_DATA_ROW(version);
+        TempDir dir("nibbler-controller");
+        SettingsManager settings(dir.path() + "/settings.db");
+        const std::string root = dir.path() + "/Nibbler";
+        settings.server()->setInstallFolder(root);
+        writeProgram(root);
+        writeFile(root + "/package.json", std::string(R"({"version": ")") + version + R"(", "commit": "abc1234"})");
+        writeFile(root + "/settings.json", R"({"copyWide": 0})");
+        ServerController controller(settings.server());
+        const bool newer = std::string(version) == "0.4.9";
+        // The placeholder answers no --help: unknown.
+        NIBBLER_VERIFY(!controller.serverOptions().known);
+        NIBBLER_COMPARE(controller.serverHasNewDefaults(), newer);
+        const ServerSettings& read = controller.installation().settings;
+        NIBBLER_COMPARE(read.newDefaults, newer);
+        NIBBLER_COMPARE(read.kv8, newer);
+        NIBBLER_COMPARE(read.qsaKey16, newer);
+        NIBBLER_VERIFY(!read.copyWide);
+        // Saved as read: the file says the same.
+        NIBBLER_VERIFY(controller.saveSettings(read));
+        std::string text;
+        Paths::readFile(root + "/settings.json", &text);
+        NIBBLER_VERIFY(text.find("\"copyWide\": 0") != std::string::npos);
+        NIBBLER_VERIFY(text.find("kv8") == std::string::npos);
+    }
 }

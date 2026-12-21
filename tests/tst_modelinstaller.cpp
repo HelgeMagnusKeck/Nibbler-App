@@ -1568,3 +1568,66 @@ NIBBLER_TEST_CASE(scanSourceFindsTheModelFolder)
     NIBBLER_COMPARE(scan.modelFound, 0);
     NIBBLER_COMPARE(scan.modelFiles, 2);
 }
+
+// The side file left out (settings.json "w4": false): a job without it
+// neither fetches nor removes it, the cache keeps its word on the copy
+// that is there, and the model counts as in place without it. On again,
+// that copy is kept as it is: no download and no hashing.
+NIBBLER_TEST_CASE(aSideFileLeftOutStaysAndIsNotFetched)
+{
+    Setup s;
+    s.add("w4", "dense-nvfp4.safetensors", pattern(200 * 1024 + 5, 4));
+    NIBBLER_COMPARE(s.manifest.sideFiles().size(), size_t(1));
+
+    // Turned off before anything is there: nothing of it is fetched.
+    ModelInstallOptions off = s.options();
+    off.manifest = s.manifest.withoutSideFile();
+    off.leftOut = { s.file(3).key() };
+    const ModelInstallResult first = runJob(off);
+    NIBBLER_VERIFY(first.ok);
+    NIBBLER_COMPARE(first.downloaded, 3);
+    NIBBLER_VERIFY(!Paths::isFile(s.dest(3)));
+    NIBBLER_COMPARE(static_cast<int>(s.host.requestsFor(s.file(3)).size()), 0);
+    NIBBLER_VERIFY(ModelInstaller::inspect(s.layout, off.manifest).complete());
+    NIBBLER_VERIFY(!ModelInstaller::inspect(s.layout, s.manifest).complete());
+    const ModelInstaller::Status absent = ModelInstaller::inspect(s.layout, s.manifest.sideFileOnly());
+    NIBBLER_COMPARE(absent.files, 1);
+    NIBBLER_COMPARE(absent.present, 0);
+
+    // On: the job of the whole list fetches only it.
+    const int before = s.host.requestCount();
+    const ModelInstallResult on = runJob(s.options());
+    NIBBLER_VERIFY(on.ok);
+    NIBBLER_COMPARE(on.downloaded, 1);
+    NIBBLER_COMPARE(on.kept, 3);
+    NIBBLER_COMPARE(s.host.requestCount(), before + 1);
+    NIBBLER_VERIFY(s.isInPlace(3));
+    NIBBLER_VERIFY(s.isCached(3));
+
+    // Off again: the file stays, and so does the cache's word on it --
+    // and on what else is not the job's, it does not.
+    NIBBLER_VERIFY(writeFile(s.layout.modelsDir() + "/w4/other.safetensors", "not the job's"));
+    const ModelInstallResult offAgain = runJob(off);
+    NIBBLER_VERIFY(offAgain.ok);
+    NIBBLER_COMPARE(offAgain.kept, 3);
+    NIBBLER_VERIFY(s.isInPlace(3));
+    NIBBLER_VERIFY(s.isCached(3));
+    NIBBLER_VERIFY(Paths::isFile(s.layout.modelsDir() + "/w4/other.safetensors"));
+
+    // Without `leftOut` the cache forgets it (the file itself stays: its
+    // folder is not the job's either).
+    ModelInstallOptions forgetful = off;
+    forgetful.leftOut.clear();
+    NIBBLER_VERIFY(runJob(forgetful).ok);
+    NIBBLER_VERIFY(s.isInPlace(3));
+    NIBBLER_VERIFY(!s.isCached(3));
+
+    // On once more: kept after a hash, nothing downloaded.
+    Recorder recorder;
+    const ModelInstallResult back = runJob(s.options(), &recorder);
+    NIBBLER_VERIFY(back.ok);
+    NIBBLER_COMPARE(back.downloaded, 0);
+    NIBBLER_COMPARE(back.kept, 4);
+    NIBBLER_VERIFY(recorder.saw(Phase::Checking, s.file(3).key()));
+    NIBBLER_VERIFY(s.isCached(3));
+}

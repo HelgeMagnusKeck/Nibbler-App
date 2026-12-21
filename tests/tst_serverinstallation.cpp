@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -496,6 +497,7 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     settings.snapshots = 8;
     settings.tablesGpu = true;
     settings.promptSliceMs = 600;
+    settings.w4 = false;
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
 
     const std::string text = fileText(layout.settingsFile());
@@ -549,6 +551,9 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     // A number of ms, as the start scripts' [double] and float() take it.
     NIBBLER_VERIFY(json["promptSliceMs"].is_number_integer());
     NIBBLER_COMPARE(json["promptSliceMs"].get<int>(), 600);
+    // On by default: written only when off, as false.
+    NIBBLER_VERIFY(json["w4"].is_boolean());
+    NIBBLER_COMPARE(json["w4"].get<bool>(), false);
 
     std::string warning;
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == settings);
@@ -983,10 +988,257 @@ NIBBLER_TEST_CASE(theTwoTermExpertsAreOffOnlyAtFalse)
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout).promptK4x2);
 }
 
+// w4, the dense W4 side file, on by default as servers have always used
+// it: false is off; left out, null or true is on, quietly; anything else
+// is on, and said. Off is written as false; on, the key goes.
+NIBBLER_TEST_CASE(theSideFileIsOffOnlyAtFalse)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+    NIBBLER_VERIFY(ServerSettings().w4);
+
+    struct Case {
+        const char* value;
+        bool expected;
+        bool warned;
+    };
+    const Case cases[] = {
+        { nullptr, true, false }, { "null", true, false },    { "false", false, false },
+        { "true", true, false },  { "\"false\"", true, true }, { "0", true, true },
+        { "\"off\"", true, true }, { "[false]", true, true },
+    };
+    for (const Case& c : cases) {
+        const std::string json = c.value ? std::string("{\"w4\": ") + c.value + "}" : std::string("{}");
+        NIBBLER_DATA_ROW(json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), json));
+        std::string warning;
+        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_COMPARE(settings.w4, c.expected);
+        NIBBLER_COMPARE(warning.find("w4 is not") != std::string::npos, c.warned);
+        ServerSettings others = settings;
+        others.w4 = true;
+        NIBBLER_VERIFY(others == ServerSettings());
+    }
+
+    // Off: written as false, where the file had the key, and read back.
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"w4": true, "mine": 1})"));
+    ServerSettings off = ServerInstallation::readSettings(layout);
+    off.w4 = false;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, off));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "w4", "mine" }));
+    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("\"w4\": false") != std::string::npos);
+    std::string warning;
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == off);
+    NIBBLER_COMPARE(warning, std::string());
+    // The W4 file's path is another key, kept as it is.
+    off.w4File = "D:\\Models\\dense-nvfp4.safetensors";
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, off));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == off);
+
+    // Back on, the key goes.
+    ServerSettings on = off;
+    on.w4 = true;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, on));
+    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("\"w4\"") == std::string::npos);
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout).w4);
+}
+
 // copyWide, a number of rows as the start script reads it: above 0 is on
 // (64 too), 0, null, empty or left out is off, quietly; anything else --
 // true or false, other text, below 0 -- is off, and said. On is written
 // as 128; off, the key goes.
+namespace {
+
+// The eight switches whose defaults are the server generation's, as one
+// value to compare.
+std::vector<bool> eightOf(const ServerSettings& s)
+{
+    return { s.kv8, s.promptR16, s.promptHc2, s.promptGdnc, s.promptA16, s.copyWide, s.snapStride, s.qsaKey16 };
+}
+
+nlohmann::ordered_json jsonOf(const std::string& text)
+{
+    return nlohmann::ordered_json::parse(text, nullptr, false);
+}
+
+} // namespace
+
+// Read for a server with the newer defaults: each of the eight on where
+// the file leaves it out, off at false (copyWide, snapStride: 0); with
+// the tables in the share the wide rounds and the index copy off unless
+// the file turns them on. Read for an older server, the same files: off
+// where left out, as before.
+NIBBLER_TEST_CASE(theNewerDefaultsAreOnUnlessTheFileSaysOff)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+    const std::vector<bool> allOn(8, true);
+    const std::vector<bool> allOff(8, false);
+    const char* const offFile = R"({"kv8": false, "promptR16": false, "promptHc2": false, "promptGdnc": false,
+        "promptA16": false, "copyWide": 0, "snapStride": 0, "qsaKey16": false})";
+
+    struct Case {
+        const char* json;
+        std::vector<bool> newer;
+        std::vector<bool> older;
+    };
+    const Case cases[] = {
+        { "{}", allOn, allOff },
+        { offFile, allOff, allOff },
+        { R"({"kv8": true, "copyWide": 128})", allOn, { true, false, false, false, false, true, false, false } },
+        { R"({"kv8": false, "snapStride": 0})", { false, true, true, true, true, true, false, true }, allOff },
+        { R"({"tablesGpu": true})", { true, true, true, true, true, false, true, false }, allOff },
+        { R"({"tablesGpu": true, "copyWide": 128, "qsaKey16": true})", allOn,
+          { false, false, false, false, false, true, false, true } },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), c.json));
+        std::string warning;
+        const ServerSettings newer = ServerInstallation::readSettings(layout, &warning, true);
+        NIBBLER_VERIFY(newer.newDefaults);
+        NIBBLER_COMPARE(eightOf(newer), c.newer);
+        NIBBLER_COMPARE(warning, std::string());
+        const ServerSettings older = ServerInstallation::readSettings(layout, &warning, false);
+        NIBBLER_VERIFY(!older.newDefaults);
+        NIBBLER_COMPARE(eightOf(older), c.older);
+        NIBBLER_COMPARE(warning, std::string());
+    }
+    // Nothing in the file: the defaults of either.
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), "{}"));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, nullptr, true) == ServerSettings::defaultsFor(true));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, nullptr, false) == ServerSettings::defaultsFor(false));
+    NIBBLER_VERIFY(ServerSettings::defaultsFor(false) == ServerSettings());
+}
+
+// Written for a server with the newer defaults: off as false (copyWide,
+// snapStride: 0), on -- the default -- by the key's leaving; the tables'
+// exception both ways. Read back for it, the same settings.
+NIBBLER_TEST_CASE(theNewerDefaultsAreWrittenAsOffSwitches)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+    const char* const keys[] = { "kv8", "promptR16", "promptHc2", "promptGdnc", "promptA16", "copyWide",
+                                 "snapStride", "qsaKey16" };
+
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"mine": 1})"));
+    ServerSettings off = ServerInstallation::readSettings(layout, nullptr, true);
+    off.kv8 = off.promptR16 = off.promptHc2 = off.promptGdnc = off.promptA16 = false;
+    off.copyWide = off.snapStride = off.qsaKey16 = false;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, off));
+    {
+        const nlohmann::ordered_json file = jsonOf(fileText(layout.settingsFile()));
+        for (const char* key : keys) {
+            NIBBLER_DATA_ROW(std::string("off ") + key);
+            NIBBLER_VERIFY(file.contains(key));
+            if (!file.contains(key))
+                continue;
+            if (std::string(key) == "copyWide" || std::string(key) == "snapStride")
+                NIBBLER_VERIFY(file[key] == 0);
+            else
+                NIBBLER_VERIFY(file[key] == false);
+        }
+        NIBBLER_VERIFY(file["mine"] == 1);
+    }
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, nullptr, true) == off);
+
+    // On again: the keys leave.
+    ServerSettings on = off;
+    on.kv8 = on.promptR16 = on.promptHc2 = on.promptGdnc = on.promptA16 = true;
+    on.copyWide = on.snapStride = on.qsaKey16 = true;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, on));
+    {
+        const std::vector<std::string> written = keysOf(fileText(layout.settingsFile()));
+        for (const char* key : keys) {
+            NIBBLER_DATA_ROW(std::string("on ") + key);
+            NIBBLER_VERIFY(std::find(written.begin(), written.end(), key) == written.end());
+        }
+    }
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, nullptr, true) == on);
+
+    // The tables in the share: the wide rounds and the index copy off is
+    // their default then, so nothing is written for them; on is.
+    ServerSettings tables = on;
+    tables.setTablesGpu(true);
+    NIBBLER_VERIFY(!tables.copyWide && !tables.qsaKey16);
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, tables));
+    {
+        const nlohmann::ordered_json file = jsonOf(fileText(layout.settingsFile()));
+        NIBBLER_VERIFY(file["tablesGpu"] == true);
+        NIBBLER_VERIFY(!file.contains("copyWide"));
+        NIBBLER_VERIFY(!file.contains("qsaKey16"));
+    }
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, nullptr, true) == tables);
+    ServerSettings tablesOn = tables;
+    tablesOn.copyWide = tablesOn.qsaKey16 = true;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, tablesOn));
+    {
+        const nlohmann::ordered_json file = jsonOf(fileText(layout.settingsFile()));
+        NIBBLER_VERIFY(file["copyWide"] == 128);
+        NIBBLER_VERIFY(file["qsaKey16"] == true);
+    }
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, nullptr, true) == tablesOn);
+    // Out of the share again: on is the default once more.
+    ServerSettings back = tablesOn;
+    back.setTablesGpu(false);
+    NIBBLER_VERIFY(back.copyWide && back.qsaKey16);
+    ServerSettings backOff = tables;
+    backOff.setTablesGpu(false);
+    NIBBLER_VERIFY(backOff.copyWide && backOff.qsaKey16);
+}
+
+// Settings read for an older server and written back lose nothing the
+// file says for a newer one: a key that says what the settings say stays
+// as it is. Read for a newer one, its defaults leave the file, its offs
+// stay. An older server's settings, written, still write on as true and
+// nothing for off, as before.
+NIBBLER_TEST_CASE(aFileOfOneGenerationRoundTripsThroughTheOther)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+    const std::string text = R"({"kv8": false, "copyWide": 0, "snapStride": 8192, "qsaKey16": true, "w4": true})";
+
+    for (const bool newer : { false, true }) {
+        NIBBLER_DATA_ROW(newer ? "newer" : "older");
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), text));
+        const ServerSettings read = ServerInstallation::readSettings(layout, nullptr, newer);
+        NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
+        const nlohmann::ordered_json file = jsonOf(fileText(layout.settingsFile()));
+        NIBBLER_VERIFY(file["kv8"] == false);
+        NIBBLER_VERIFY(file["copyWide"] == 0);
+        NIBBLER_VERIFY(file["w4"] == true);
+        if (newer) {
+            NIBBLER_VERIFY(!file.contains("snapStride"));
+            NIBBLER_VERIFY(!file.contains("qsaKey16"));
+        } else {
+            NIBBLER_VERIFY(file["snapStride"] == 8192);
+            NIBBLER_VERIFY(file["qsaKey16"] == true);
+        }
+        // And read for either, the same as before.
+        NIBBLER_VERIFY(ServerInstallation::readSettings(layout, nullptr, newer) == read);
+    }
+
+    // An older server's: on written as true, off as nothing.
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), "{}"));
+    ServerSettings older = ServerInstallation::readSettings(layout, nullptr, false);
+    older.kv8 = true;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, older));
+    {
+        const nlohmann::ordered_json file = jsonOf(fileText(layout.settingsFile()));
+        NIBBLER_VERIFY(file["kv8"] == true);
+        NIBBLER_VERIFY(!file.contains("promptR16"));
+        NIBBLER_VERIFY(!file.contains("copyWide"));
+    }
+    older.kv8 = false;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, older));
+    NIBBLER_VERIFY(!jsonOf(fileText(layout.settingsFile())).contains("kv8"));
+}
+
 NIBBLER_TEST_CASE(wideCopyRoundsAreOnAtAPositiveNumber)
 {
     TempDir dir("nibbler-installation");
