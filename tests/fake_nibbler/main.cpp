@@ -64,6 +64,17 @@
 //                                   --no-prompt-gdnc, --no-prompt-a16 and
 //                                   --no-qsa-key16, named in passing in
 //                                   the lines of the options they turn off
+//   FAKE_NIBBLER_HELP=nano          is the Mistral 5 Nano server (also where
+//                                   a file fake-nano lies beside the
+//                                   program, so that one test can run a
+//                                   Qwen and a Nano stand-in at once): its
+//                                   usage and options (--trunk8, --head8,
+//                                   --mtp, ...; --trunk4, --prompt-a8 and
+//                                   --head-screen with a value or
+//                                   without), a --models folder that must
+//                                   hold tekken.json and params.json (or
+//                                   a folder mistral-5-nano in it), and a
+//                                   --plan that answers "ok":false
 //   FAKE_NIBBLER_PLAN=<json>        what --plan prints (with 0 for an
 //                                   answer with "ok":true, 1 otherwise);
 //                                   without it, a plan that fits
@@ -262,8 +273,70 @@ constexpr Known kKnown[] = {
     { L"--no-prompt-a16", false, kNewDefaults }, { L"--no-qsa-key16", false, kNewDefaults },
 };
 
+// The Mistral 5 Nano server's options, as its --help lists them.
+constexpr Known kNano[] = {
+    { L"--fake", false, kAlways },          { L"--host", true, kAlways },
+    { L"--port", true, kAlways },           { L"--alias", true, kAlways },
+    { L"--models", true, kAlways },         { L"--model-dir", true, kAlways },
+    { L"--plan", false, kAlways },          { L"--api-key", true, kAlways },
+    { L"--ctx", true, kAlways },            { L"--slots", true, kAlways },
+    { L"--no-cache", false, kAlways },      { L"--snapshots", true, kAlways },
+    { L"--snap-stride", true, kAlways },    { L"--prompt-chunk", true, kAlways },
+    { L"--prompt-budget", true, kAlways },  { L"--trunk8", false, kAlways },
+    { L"--head8", false, kAlways },         { L"--trunk4", false, kAlways },
+    { L"--trunk4-skip", true, kAlways },    { L"--trunk4-file", true, kAlways },
+    { L"--prompt-a8", false, kAlways },     { L"--prompt-moe4", false, kAlways },
+    { L"--prompt-t4x2", false, kAlways },   { L"--kv8", false, kAlways },
+    { L"--moe-sparse", false, kAlways },    { L"--mtp", true, kAlways },
+    { L"--mtp-hot", true, kAlways },        { L"--copy", true, kAlways },
+    { L"--head-screen", false, kAlways },   { L"--build-info", true, kAlways },
+    { L"--answer-room", true, kAlways },    { L"--thinking-loop", true, kAlways },
+    { L"--allowed-host", true, kAlways },   { L"--trusted-origin", true, kAlways },
+};
+
+// Whether it is the Mistral 5 Nano server: FAKE_NIBBLER_HELP=nano, or a
+// file fake-nano beside the program.
+bool nano()
+{
+    static const bool is = [] {
+        const char* help = std::getenv("FAKE_NIBBLER_HELP");
+        if (help && std::string(help) == "nano")
+            return true;
+#ifdef _WIN32
+        std::wstring path(32768, L'\0');
+        const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        path.resize(n);
+        path = path.substr(0, path.find_last_of(L"\\/") + 1) + L"fake-nano";
+        return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+        char path[4096] = {};
+        const ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);
+        if (n <= 0)
+            return false;
+        std::string self(path, static_cast<size_t>(n));
+        self = self.substr(0, self.find_last_of('/') + 1) + "fake-nano";
+        struct stat st {};
+        return ::stat(self.c_str(), &st) == 0;
+#endif
+    }();
+    return is;
+}
+
+// The Nano server's options that take a value where one follows that is
+// no option: --trunk4 [GROUPS], --prompt-a8 [N], --head-screen [C].
+bool optionalValue(const std::wstring& name)
+{
+    return nano() && (name == L"--trunk4" || name == L"--prompt-a8" || name == L"--head-screen");
+}
+
 const Known* known(const std::wstring& name)
 {
+    if (nano()) {
+        for (const Known& option : kNano)
+            if (name == option.name)
+                return &option;
+        return nullptr;
+    }
     for (const Known& option : kKnown)
         if (name == option.name && option.since <= newest())
             return &option;
@@ -271,8 +344,54 @@ const Known* known(const std::wstring& name)
 }
 
 // The usage, laid out as the real server's: one "  --option" line each.
+void nanoUsage()
+{
+    std::printf("nibbler 0.4.8 - the Nibbler server for Mistral 5 Nano (fake)\n");
+    std::printf("  --fake                 serve with the fake engine (no GPU)\n"
+                "  --host ADDR            listen address (127.0.0.1; 0.0.0.0 for the LAN)\n"
+                "  --port N               port (8086)\n"
+                "  --alias NAME           model id (mistral-5-nano)\n"
+                "  --models DIR           the Mistral 5 Nano checkpoint folder (params.json, tekken.json, the shards)\n"
+                "  --model-dir DIR        the same as --models\n"
+                "  --plan                 answers {\"ok\":false,...}: there is no memory plan for Mistral 5 Nano\n"
+                "  --api-key KEY          require this key on every route but /health\n"
+                "  --ctx N                context in tokens per request (131072; up to 2097152)\n"
+                "  --slots N              requests at once (4; the Nano engine takes 1..32)\n"
+                "  --no-cache             no conversation cache\n"
+                "  --snapshots N          conversation cache: state snapshots per slot (2; 0..8)\n"
+                "  --snap-stride N        conversation cache: also a snapshot every N tokens of a long read (0 = off)\n"
+                "  --prompt-chunk N       prompt rows per pass of the Nano engine (0: its default; up to 16384)\n"
+                "  --prompt-budget N      Nano engine: prompt rows per round while other requests write\n"
+                "  --trunk8               Nano engine: the block linears as 8-bit rows\n"
+                "  --head8                Nano engine: the output head as 8-bit rows\n"
+                "  --trunk4 [GROUPS]      Nano engine: block linears as NVFP4\n"
+                "  --trunk4-skip BLOCKS   Nano engine, with --trunk4: blocks left out\n"
+                "  --trunk4-file PATH     Nano engine, with --trunk4: calibrated NVFP4 values\n"
+                "  --prompt-a8 [N]        Nano engine, with --trunk8: prompt chunks on 8-bit rows\n"
+                "  --prompt-moe4          Nano engine: prompt chunks run the routed experts on 4-bit rows\n"
+                "  --prompt-t4x2          Nano engine, with --trunk4: prompt chunks on two-term FP4 rows\n"
+                "  --kv8                  Nano engine: the attention caches' K and V in FP8\n"
+                "  --moe-sparse           Nano engine: the routed experts' w2 read only the hidden units in use\n"
+                "  --mtp N                Nano engine: multi-token prediction, N draft tokens per round (0..3)\n"
+                "  --mtp-hot K            Nano engine, with --mtp: drafts scored over K frequent token ids only\n"
+                "  --copy N               Nano engine: copy drafts, up to N per round (2..32; 0 off)\n"
+                "  --head-screen [C]      Nano engine, with --head8: decode rows scored by a 4-bit screen\n"
+                "  --build-info TEXT      /props build_info\n"
+                "  --answer-room N        tokens of a request's cap kept for the answer\n"
+                "  --thinking-loop N      this many equal tokens in a row end the thinking (256; 0 off)\n"
+                "  --allowed-host NAME    without a key: a Host name to answer besides IPs and localhost\n"
+                "  --trusted-origin URL   without a key: a web page origin allowed to POST\n"
+                "Images and video are not served (text only). The Qwen engine's options (--prompt-*,\n"
+                "--copy-wide, --host-cache-gib, --qsa-key16, --tables-gpu, --kv-gib, --w4-file, --drafter-dir, --image-*,\n"
+                "--no-vision, --no-image-fetch, --late-system-as-user) are accepted and change nothing.\n");
+}
+
 void usage()
 {
+    if (nano()) {
+        nanoUsage();
+        return;
+    }
     std::printf("nibbler - the Nibbler server (fake)\n");
     std::printf("  --fake                 serve with the fake engine (no GPU)\n"
                 "  --host ADDR            listen address (127.0.0.1; 0.0.0.0 for the LAN)\n"
@@ -690,6 +809,11 @@ int run(int argc, wchar_t** argv)
             return name == L"--help" || name == L"-h" ? 0 : 2;
         }
         arguments += (arguments.empty() ? "" : " ") + narrow(name);
+        if (optionalValue(name)) {
+            if (i + 1 < argc && argv[i + 1][0] != L'-')
+                arguments += " [" + narrow(argv[++i]) + "]";
+            continue;
+        }
         if (name == L"--plan")
             plan = true;
         else if (name == L"--no-vision")
@@ -716,7 +840,7 @@ int run(int argc, wchar_t** argv)
             options.slots = static_cast<int>(std::wcstol(value.c_str(), nullptr, 10));
         else if (name == L"--api-key")
             options.apiKey = narrow(value);
-        else if (name == L"--models")
+        else if (name == L"--models" || (nano() && name == L"--model-dir"))
             options.models = value;
         else if (name == L"--w4-file")
             options.w4File = value;
@@ -752,6 +876,39 @@ int run(int argc, wchar_t** argv)
     }
     options.slots = options.slots < 1 ? 1 : options.slots > 64 ? 64 : options.slots;
 
+    if (nano() && plan) {
+        // As the real one: no memory plan, said in the plan's shape.
+        std::printf("{\"format\":1,\"ok\":false,\"error\":\"no memory plan for Mistral 5 Nano: the engine fits "
+                    "its context to the free GPU memory at start\"}\n");
+        return 1;
+    }
+    if (nano()) {
+        // The checkpoint folder as the real one finds it: the folder, or a
+        // folder mistral-5-nano in it, with tekken.json and params.json.
+        const auto isCheckpoint = [](const std::wstring& dir) {
+#ifdef _WIN32
+            return GetFileAttributesW((dir + L"\\tekken.json").c_str()) != INVALID_FILE_ATTRIBUTES
+                && GetFileAttributesW((dir + L"\\params.json").c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+            struct stat st {};
+            return ::stat(narrow(dir + L"/tekken.json").c_str(), &st) == 0
+                && ::stat(narrow(dir + L"/params.json").c_str(), &st) == 0;
+#endif
+        };
+#ifdef _WIN32
+        const std::wstring sub = options.models + L"\\mistral-5-nano";
+#else
+        const std::wstring sub = options.models + L"/mistral-5-nano";
+#endif
+        if (!options.models.empty() && !isCheckpoint(options.models) && isCheckpoint(sub))
+            options.models = sub;
+        if (options.models.empty() || !isCheckpoint(options.models)) {
+            std::fprintf(stderr, "nibbler: no Mistral 5 Nano checkpoint in %s: it needs tekken.json and params.json\n",
+                         narrow(options.models).c_str());
+            return 1;
+        }
+        std::printf("nibbler: checkpoint %s\n", narrow(options.models).c_str());
+    }
     if (plan) {
         // Its arguments on the error output, for the tests; the answer
         // alone on the standard output, as the real one's.
@@ -832,7 +989,8 @@ int run(int argc, wchar_t** argv)
     // The real one's line, with the side file as it names one given apart.
     const std::string side = options.w4File.empty() ? std::string()
                                                     : ", side file " + narrow(options.w4File) + " (--w4-file)";
-    std::printf("nibbler: model files: %s (--models)%s\n", narrow(options.models).c_str(), side.c_str());
+    if (!nano())
+        std::printf("nibbler: model files: %s (--models)%s\n", narrow(options.models).c_str(), side.c_str());
     // What it was given, each value in brackets, for the tests.
     std::printf("fake: arguments: %s\n", arguments.c_str());
     if (const char* k8 = std::getenv("NIBBLER_PROMPT_K8"))

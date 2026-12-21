@@ -1,8 +1,10 @@
 #include "SetupPage.h"
 
 #include "DisplayText.h"
+#include "MistralSetupCards.h"
 #include "PageKit.h"
 #include "ServerController.h"
+#include "core/Timer.h"
 #include "core/settings/ServerAppSettings.h"
 #include "core/utils/Paths.h"
 #include "core/utils/StringUtils.h"
@@ -38,7 +40,11 @@ struct StepText {
     const char* subtitle;
 };
 
+// With the Qwen server alone, as the setup always said it.
 const StepText kStepText[SetupPage::StepCount] = {
+    { "Choose your models",
+      "Nibbler runs AI models on this PC's NVIDIA graphics. Pick one or both: one runs at a time, and you "
+      "can switch between them whenever you like." },
     { "Let's check this PC",
       "Nibbler runs its model on this PC's NVIDIA graphics. This is what it needs." },
     { "Install the Nibbler server",
@@ -50,6 +56,81 @@ const StepText kStepText[SetupPage::StepCount] = {
     { "You're all set",
       "Nibbler lives in the notification area, by the clock. Click its icon to load or unload "
       "the model and to see how fast it works." },
+};
+
+// With Mistral 5 Nano alone, and with both, where they say otherwise.
+const StepText kMistralText[SetupPage::StepCount] = {
+    kStepText[SetupPage::ChooseStep],
+    { "Let's check this PC",
+      "Nibbler runs its models on this PC's NVIDIA graphics. This is what they need." },
+    { "Install the Mistral 5 Nano server",
+      "The server runs Mistral 5 Nano and answers requests on this PC. Install its latest release, or use "
+      "a server folder you already have." },
+    { "Get the model",
+      "Mistral 5 Nano's files are large. Download them, or use files you already have: they are used "
+      "where they are, never copied." },
+    kStepText[SetupPage::DoneStep],
+};
+const StepText kBothText[SetupPage::StepCount] = {
+    kStepText[SetupPage::ChooseStep],
+    kMistralText[SetupPage::PcStep],
+    { "Install the servers",
+      "Each model has its own server, which runs it and answers requests on this PC. One runs at a time." },
+    { "Get the models",
+      "The models' files are large. Download them, or use files you already have. A second download waits "
+      "for the first and then starts by itself." },
+    kStepText[SetupPage::DoneStep],
+};
+
+constexpr const char* kQwenLine =
+    "A 35B coding model: new code at about 250 tokens a second. About 45 GB to download.";
+constexpr const char* kMistralLine =
+    "Mistral's 95B model with 7B active: new code at about 100 tokens a second. About 63 GB to download, "
+    "and it needs a 64 GB GPU share.";
+// The same, for one already there: nothing to download, its steps done.
+constexpr const char* kQwenThere = "A 35B coding model. Already set up: its steps show it as done.";
+constexpr const char* kMistralThere = "Mistral's 95B model with 7B active. Already set up: its steps show it as done.";
+
+// A model to tick on the Choose step: a card with its name by the check
+// box, what it is under the name, and "Installed" at the right where it
+// is there. A click anywhere on the card ticks it, as on the box.
+class ChoiceCard : public Card
+{
+public:
+    ChoiceCard(const std::string& name, const std::string& line, Widget* parent)
+        : Card(parent)
+    {
+        const ControlStyle style = controlStyle();
+        const int indent = style.checkBoxSize + style.toggleTextGap;
+        Widget* head = PageKit::row(this, 8);
+        box = new CheckBox(name, head);
+        head->layout()->addWidget(box, 0, AlignVCenter);
+        head->layout()->addWidget(PageKit::stretch(head), 1);
+        badge = PageKit::label(head, "Installed", TextStyle::Caption, TextRole::Success);
+        badge->setAttributeTransparentForMouse(true);
+        head->layout()->addWidget(badge, 0, AlignVCenter);
+        contentLayout()->addWidget(head);
+        Widget* body = PageKit::column(this, 0);
+        body->layout()->setContentsMargins(indent, 0, 0, 0);
+        body->setAttributeTransparentForMouse(true);
+        text = PageKit::label(body, line, TextStyle::Caption, TextRole::Secondary, true);
+        text->setAttributeTransparentForMouse(true);
+        body->layout()->addWidget(text);
+        contentLayout()->addWidget(body);
+    }
+
+    CheckBox* box = nullptr;
+    Label* badge = nullptr;
+    Label* text = nullptr;
+
+protected:
+    void mousePressEvent(MouseEvent& e) override { e.accept(); }
+    void mouseReleaseEvent(MouseEvent& e) override
+    {
+        e.accept();
+        if (e.button == MouseButton::Left && rect().contains(e.pos) && box->isEnabled())
+            box->setChecked(!box->isChecked());
+    }
 };
 
 StatusGlyph::Kind glyphFor(PcCheckItem::Status status)
@@ -89,6 +170,24 @@ const PcCheckItem* findItem(const std::vector<PcCheckItem>& items, const char* i
     return nullptr;
 }
 
+// The steps across the top: one model's, or both models'.
+const std::vector<std::string>& oneModelSteps()
+{
+    static const std::vector<std::string> steps = { "Choose models", "This PC", "Server", "Model", "Done" };
+    return steps;
+}
+const std::vector<std::string>& bothModelsSteps()
+{
+    static const std::vector<std::string> steps = { "Choose models", "This PC", "Servers", "Models", "Done" };
+    return steps;
+}
+
+// A model's name over its group of cards, where both are ticked.
+Label* groupHeading(Widget* parent, ServerKind kind)
+{
+    return PageKit::label(parent, ServerKinds::modelName(kind), TextStyle::BodyStrong);
+}
+
 } // namespace
 
 SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, Window* owner,
@@ -97,14 +196,16 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
     , m_controller(controller)
     , m_settings(settings)
     , m_owner(owner)
+    , m_mistral(std::make_unique<MistralSetupCards>(controller, settings, owner))
     , m_checkpoint(std::make_unique<RadioGroup>())
     , m_source(std::make_unique<RadioGroup>())
+    , m_active(std::make_unique<RadioGroup>())
 {
     auto* layout = new VBoxLayout(this);
     layout->setContentsMargins(kSideMargin, 28, kSideMargin, 24);
     layout->setSpacing(0);
 
-    m_steps = new StepIndicator({ "This PC", "Server", "Model", "Done" }, this);
+    m_steps = new StepIndicator(oneModelSteps(), this);
     layout->addWidget(m_steps);
     layout->addWidget(PageKit::space(this, 0, 32));
 
@@ -119,6 +220,7 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
         m_pages[i] = PageKit::column(this, 12);
         layout->addWidget(m_pages[i], 1);
     }
+    buildChooseStep(m_pages[ChooseStep]);
     buildPcStep(m_pages[PcStep]);
     buildServerStep(m_pages[ServerStep]);
     buildModelStep(m_pages[ModelStep]);
@@ -127,9 +229,14 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
     layout->addWidget(new Separator(this));
     layout->addWidget(PageKit::space(this, 0, 20));
     Widget* footer = PageKit::row(this, 8);
+    m_cancel = new PushButton("Cancel", PushButton::Kind::Standard, footer);
+    footer->layout()->addWidget(m_cancel);
     m_aside = new PushButton("", PushButton::Kind::Standard, footer);
     footer->layout()->addWidget(m_aside);
-    footer->layout()->addWidget(PageKit::stretch(footer), 1);
+    // What Next waits for, right beside it.
+    m_waiting = PageKit::label(footer, "", TextStyle::Caption, TextRole::Secondary, true);
+    m_waiting->setAlignment(AlignRight | AlignVCenter);
+    footer->layout()->addWidget(m_waiting, 1, AlignVCenter);
     m_back = new PushButton("Back", PushButton::Kind::Standard, footer);
     m_back->setDialogButton(true);
     footer->layout()->addWidget(m_back);
@@ -138,8 +245,10 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
     footer->layout()->addWidget(m_next);
     layout->addWidget(footer);
 
+    m_cancel->clicked.connect(this, [this] { cancel(); });
     m_back->clicked.connect(this, [this] { back(); });
     m_next->clicked.connect(this, [this] { next(); });
+    m_mistral->changed.connect(this, [this] { refresh(); });
     m_aside->clicked.connect(this, [this] {
         if (m_step == PcStep)
             m_controller->checkPc();
@@ -155,7 +264,7 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
     // settings for 64 GB it takes.
     m_controller->serverOptionsChanged.connect(this, [this] {
         const bool applied = applySixtyFourGb();
-        if (m_step == DoneStep && (applied || !m_controller->memoryPlan()))
+        if (m_step == DoneStep && qwenInstallation() && (applied || !m_controller->memoryPlan()))
             m_controller->checkMemory();
         refresh();
     });
@@ -250,6 +359,15 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
         }
         refresh();
     });
+    // The Mistral server's jobs: the Qwen model's job that waited for one
+    // starts once it ends.
+    const auto afterMistralJob = [this] { Timer::singleShot(0, this, [this] { runQueuedModelJob(); }); };
+    m_controller->mistralModelFinished.connect(this, [afterMistralJob](const ModelInstallResult&) {
+        afterMistralJob();
+    });
+    m_controller->mistralInstallFinished.connect(this, [afterMistralJob](const PackageResult&) {
+        afterMistralJob();
+    });
 
     restart();
 }
@@ -270,6 +388,21 @@ void SetupPage::resizeEvent(const Size& oldSize, const Size& newSize)
 // The steps
 // ---------------------------------------------------------------------
 
+void SetupPage::buildChooseStep(Widget* page)
+{
+    const auto choice = [this, page](ServerKind kind, const char* line, const char* there) {
+        auto* card = new ChoiceCard(ServerKinds::modelName(kind), line, page);
+        page->layout()->addWidget(card);
+        card->box->toggled.connect(this, [this](bool) { refresh(); });
+        return Choice{ card, card->box, card->badge, card->text, line, there };
+    };
+    m_qwenChoice = choice(ServerKind::Qwen, kQwenLine, kQwenThere);
+    m_mistralChoice = choice(ServerKind::Mistral, kMistralLine, kMistralThere);
+    m_choiceNote = PageKit::label(page, "", TextStyle::Caption, TextRole::Secondary, true);
+    page->layout()->addWidget(m_choiceNote);
+    page->layout()->addWidget(PageKit::stretch(page), 1);
+}
+
 void SetupPage::buildPcStep(Widget* page)
 {
     m_checking = PageKit::row(page, 12);
@@ -289,6 +422,17 @@ void SetupPage::buildPcStep(Widget* page)
     m_pcInfo = new InfoBar(InfoBar::Severity::Error, "This PC can't run the model yet",
                            "Fix what is marked, then check again.", page);
     page->layout()->addWidget(m_pcInfo);
+
+    // Mistral 5 Nano's own need, which the checks above do not cover.
+    m_mistralPcNote = PageKit::row(page, 12);
+    m_mistralPcNote->layout()->addWidget(new StatusGlyph(StatusGlyph::Kind::Info, m_mistralPcNote), 0, AlignTop);
+    m_mistralPcNote->layout()->addWidget(
+        PageKit::label(m_mistralPcNote,
+                       "Mistral 5 Nano needs a 64 GB GPU share, set in the NVIDIA app, and about 63 GB of disk "
+                       "space for its model.",
+                       TextStyle::Caption, TextRole::Secondary, true),
+        1, AlignVCenter);
+    page->layout()->addWidget(m_mistralPcNote);
     page->layout()->addWidget(PageKit::stretch(page), 1);
 }
 
@@ -313,8 +457,16 @@ SetupPage::CheckRow& SetupPage::checkRow(size_t index)
     return m_checkRows[index];
 }
 
-void SetupPage::buildServerStep(Widget* page)
+void SetupPage::buildServerStep(Widget* step)
 {
+    // The Qwen server's cards in a group of their own, under its name where
+    // both are ticked; the Mistral server's card after them.
+    m_qwenServerHeading = groupHeading(step, ServerKind::Qwen);
+    step->layout()->addWidget(m_qwenServerHeading);
+    m_qwenServer = PageKit::column(step, 12);
+    step->layout()->addWidget(m_qwenServer);
+    Widget* page = m_qwenServer;
+
     // Where it goes.
     auto* where = new Card(page);
     Widget* whereRow = PageKit::row(where, 12);
@@ -351,11 +503,18 @@ void SetupPage::buildServerStep(Widget* page)
 
     m_serverInfo = new InfoBar(page);
     page->layout()->addWidget(m_serverInfo);
-    page->layout()->addWidget(PageKit::stretch(page), 1);
+
+    m_mistralServerGap = PageKit::space(step, 0, 12);
+    step->layout()->addWidget(m_mistralServerGap);
+    m_mistralServerHeading = groupHeading(step, ServerKind::Mistral);
+    step->layout()->addWidget(m_mistralServerHeading);
+    m_mistralServerCard = m_mistral->buildServerCard(step);
+    step->layout()->addWidget(m_mistralServerCard);
+    step->layout()->addWidget(PageKit::stretch(step), 1);
 
     m_changeFolder->clicked.connect(this, [this] { changeInstallFolder(); });
     m_serverAction->clicked.connect(this, [this] {
-        if (m_controller->serverInstallRunning()) {
+        if (qwenServerInstalling()) {
             m_controller->cancelServerInstall();
         } else if (!m_controller->release()) {
             m_controller->fetchRelease();
@@ -371,8 +530,15 @@ void SetupPage::buildServerStep(Widget* page)
     });
 }
 
-void SetupPage::buildModelStep(Widget* page)
+void SetupPage::buildModelStep(Widget* step)
 {
+    // As the Servers step: Qwen's group, then the Mistral model's card.
+    m_qwenModelHeading = groupHeading(step, ServerKind::Qwen);
+    step->layout()->addWidget(m_qwenModelHeading);
+    m_qwenModel = PageKit::column(step, 12);
+    step->layout()->addWidget(m_qwenModel);
+    Widget* page = m_qwenModel;
+
     const ControlStyle style = controlStyle();
     const int indent = style.radioButtonSize + style.toggleTextGap;
 
@@ -517,7 +683,14 @@ void SetupPage::buildModelStep(Widget* page)
     actions->layout()->addWidget(m_modelActionNote, 0, AlignVCenter);
     actions->layout()->addWidget(PageKit::stretch(actions), 1);
     page->layout()->addWidget(actions);
-    page->layout()->addWidget(PageKit::stretch(page), 1);
+
+    m_mistralModelGap = PageKit::space(step, 0, 12);
+    step->layout()->addWidget(m_mistralModelGap);
+    m_mistralModelHeading = groupHeading(step, ServerKind::Mistral);
+    step->layout()->addWidget(m_mistralModelHeading);
+    m_mistralModelCard = m_mistral->buildModelCard(step);
+    step->layout()->addWidget(m_mistralModelCard);
+    step->layout()->addWidget(PageKit::stretch(step), 1);
 
     m_source->selectionChanged.connect(this, [this](int) { refresh(); });
     m_chooseFolder->clicked.connect(this, [this] { chooseModelFolder(); });
@@ -540,8 +713,12 @@ void SetupPage::buildModelStep(Widget* page)
         refresh();
     });
     m_modelAction->clicked.connect(this, [this] {
-        if (m_controller->modelInstallRunning()) {
+        if (qwenModelRunning()) {
             m_controller->cancelModelInstall();
+        } else if (m_modelJobQueued) {
+            // Waiting for the Mistral model's download: not begun.
+            m_modelJobQueued = false;
+            refresh();
         } else if (m_modelJobAfterUnload) {
             // Not begun yet: no file is touched. The model, on its way
             // down, stays unloaded.
@@ -561,13 +738,46 @@ void SetupPage::buildDoneStep(Widget* page)
     row->layout()->addWidget(new AppMark(48, row), 0, AlignVCenter);
     Widget* text = PageKit::column(row, 4);
     text->layout()->addWidget(PageKit::label(text, "Nibbler is ready", TextStyle::Subtitle));
-    text->layout()->addWidget(PageKit::label(
-        text, "The server and its model are installed. Loading the model takes a few seconds "
-              "and uses most of the graphics memory until it is unloaded.",
-        TextStyle::Body, TextRole::Secondary, true));
+    m_readyDetail = PageKit::label(text, "", TextStyle::Body, TextRole::Secondary, true);
+    text->layout()->addWidget(m_readyDetail);
     row->layout()->addWidget(text, 1, AlignVCenter);
     card->contentLayout()->addWidget(row);
     page->layout()->addWidget(card);
+
+    // With both models there: which is the active model, the one that
+    // starts. The two side by side, under what it means.
+    {
+        m_activeCard = new Card(page);
+        m_activeCard->contentLayout()->addWidget(PageKit::label(m_activeCard, "Active model", TextStyle::BodyStrong));
+        m_activeCard->contentLayout()->addWidget(PageKit::label(
+            m_activeCard,
+            "The one Nibbler loads: one runs at a time. Home and the tray icon switch to the other whenever "
+            "you like.",
+            TextStyle::Caption, TextRole::Secondary, true));
+        Widget* both = PageKit::row(m_activeCard, 24);
+        auto* qwen = new RadioButton(ServerKinds::modelName(ServerKind::Qwen), both);
+        auto* mistral = new RadioButton(ServerKinds::modelName(ServerKind::Mistral), both);
+        both->layout()->addWidget(qwen);
+        both->layout()->addWidget(mistral);
+        both->layout()->addWidget(PageKit::stretch(both), 1);
+        m_activeCard->contentLayout()->addWidget(both);
+        m_active->addButton(qwen);
+        m_active->addButton(mistral);
+        m_active->setSelectedIndex(0);
+        page->layout()->addWidget(m_activeCard);
+        m_active->selectionChanged.connect(this, [this](int) {
+            if (!m_syncingActive)
+                m_activePicked = true;
+            // The memory check is the Qwen server's: asked for once Qwen is
+            // the one to load.
+            if (activeModel() == ServerKind::Qwen && qwenInstallation() && !m_controller->memoryPlan()
+                && !m_controller->memoryCheckRunning()) {
+                m_memoryVerdict = 0;
+                m_controller->checkMemory();
+            }
+            refresh();
+        });
+    }
 
     // Whether the model fits this PC's memory as it is.
     m_memoryCard = new Card(page);
@@ -614,19 +824,36 @@ void SetupPage::buildDoneStep(Widget* page)
 
 void SetupPage::restart()
 {
+    // The models there ticked; Qwen where there is none.
+    const bool mistral = m_controller->kindInstalled(ServerKind::Mistral);
+    const bool qwen = m_controller->kindInstalled(ServerKind::Qwen) || !mistral;
+    restart(qwen, mistral);
+}
+
+void SetupPage::restart(bool qwen, bool mistral)
+{
     m_serverError.clear();
     m_modelError.clear();
     m_checkpointId.clear();
     m_changing = false;
     m_downloadPicked.reset();
     m_modelJobAfterUnload = false;
+    m_modelJobQueued = false;
     m_serverJobAfterUnload = false;
     m_updateFromHome = false;
     m_reloadAfterUpdate = false;
+    m_activePicked = false;
+    m_qwenSeenReady.reset();
+    m_kindAtStart = m_controller->kind();
+    m_cancelable = m_settings && m_settings->setupDone();
+    m_qwenChoice.box->setChecked(qwen);
+    m_mistralChoice.box->setChecked(mistral);
+    m_mistral->reset();
     m_controller->reinspect();
     if (m_settings)
         m_loadOnStart->setChecked(m_settings->startOnLaunch());
-    showStep(PcStep);
+    showStep(ChooseStep);
+    // Under way while the models are chosen: ready by the next step.
     if (!m_controller->pcCheckRunning())
         m_controller->checkPc();
 }
@@ -639,9 +866,15 @@ void SetupPage::showSideFile()
     m_changing = false;
     m_downloadPicked.reset();
     m_modelJobAfterUnload = false;
+    m_modelJobQueued = false;
     m_serverJobAfterUnload = false;
     m_updateFromHome = false;
     m_reloadAfterUpdate = false;
+    // The Qwen server's own way here: its setup alone.
+    m_kindAtStart = m_controller->kind();
+    m_cancelable = m_settings && m_settings->setupDone();
+    m_qwenChoice.box->setChecked(true);
+    m_mistralChoice.box->setChecked(false);
     if (m_settings)
         m_loadOnStart->setChecked(m_settings->startOnLaunch());
     // Reinspects as it comes up.
@@ -655,6 +888,10 @@ void SetupPage::updateServer()
     m_serverError.clear();
     m_serverCancelled = false;
     m_serverJobAfterUnload = false;
+    m_kindAtStart = m_controller->kind();
+    m_cancelable = m_settings && m_settings->setupDone();
+    m_qwenChoice.box->setChecked(true);
+    m_mistralChoice.box->setChecked(false);
     m_controller->reinspect();
     showStep(ServerStep);
     if (m_controller->serverInstallRunning() || !m_controller->updateAvailable())
@@ -686,57 +923,250 @@ void SetupPage::startServerJob()
     refresh();
 }
 
+const std::vector<std::string>& SetupPage::stepNames() const
+{
+    return withQwen() && withMistral() ? bothModelsSteps() : oneModelSteps();
+}
+
+void SetupPage::applyStepText()
+{
+    const StepText* texts = withQwen() && withMistral() ? kBothText : withMistral() ? kMistralText : kStepText;
+    m_title->setText(texts[m_step].title);
+    m_subtitle->setText(texts[m_step].subtitle);
+}
+
 void SetupPage::showStep(Step step)
 {
     m_step = step;
     for (int i = 0; i < StepCount; ++i)
         m_pages[i]->setVisible(i == step);
-    m_steps->setCurrentIndex(step);
-    m_title->setText(kStepText[step].title);
-    m_subtitle->setText(kStepText[step].subtitle);
 
     // What a step needs as it comes up. On a PC with 64 GB the settings
     // for it first: the memory's plan is made with them.
     applySixtyFourGb();
-    if (step == ServerStep && !m_controller->release() && !m_controller->releaseFetching())
+    if (step == ServerStep && withQwen() && !m_controller->release() && !m_controller->releaseFetching())
         m_controller->fetchRelease();
+    if (step == ServerStep && withMistral())
+        m_mistral->enterServers();
     if (step == ModelStep)
         m_controller->reinspect();
     if (step == DoneStep) {
+        // The active model follows what is ticked until the user picks it.
+        if (!m_activePicked) {
+            const ServerKind kind = withQwen() && withMistral() ? m_kindAtStart
+                                  : withMistral()               ? ServerKind::Mistral
+                                                                : ServerKind::Qwen;
+            m_syncingActive = true;
+            m_active->setSelectedIndex(kind == ServerKind::Mistral ? 1 : 0);
+            m_syncingActive = false;
+        }
         m_memoryVerdict = 0;
-        m_controller->checkMemory();
+        if (qwenInstallation())
+            m_controller->checkMemory();
     }
     refresh();
 }
 
 void SetupPage::next()
 {
-    if (m_step == DoneStep) {
-        if (m_settings)
-            m_settings->setSetupDone(true);
-        finished.emit(m_loadNow->isChecked());
+    if (!canGoOn())
         return;
+    switch (m_step) {
+    case ChooseStep:
+        // The Qwen part works on the controller's installation, which is
+        // the active model's: Qwen's for the setup's length (Cancel puts
+        // the one before back).
+        if (withQwen() && m_controller->kind() != ServerKind::Qwen && !m_controller->setKind(ServerKind::Qwen))
+            return;
+        break;
+    case ModelStep:
+        if (!keepProgress())
+            return;
+        break;
+    case DoneStep:
+        finish();
+        return;
+    case PcStep:
+    case ServerStep:
+    case StepCount:
+        break;
     }
     showStep(static_cast<Step>(m_step + 1));
 }
 
+bool SetupPage::keepProgress()
+{
+    if (withMistral()) {
+        std::string error;
+        if (!m_mistral->keepFolders(&error))
+            return false;
+        // Mistral 5 Nano alone: the one that runs, so that a stop from here
+        // on opens on it (a Qwen server that runs is switched at Finish).
+        if (!withQwen() && !qwenThere()) {
+            // What the Qwen installation was, now it is no longer the one
+            // looked at: a server without its model is not one to load.
+            m_qwenSeenReady = qwenInstallation() ? std::optional<bool>(m_controller->installation().ready())
+                                                 : std::nullopt;
+            m_controller->setKind(ServerKind::Mistral);
+        }
+    }
+    if (m_settings)
+        m_settings->setSetupDone(true);
+    m_cancelable = true;
+    progressKept.emit();
+    return true;
+}
+
+void SetupPage::runQueuedModelJob()
+{
+    if (!m_modelJobQueued)
+        return;
+    // The Mistral job that ended may count as running a moment past its
+    // signal (its thread still on its way out): looked at again shortly.
+    if (m_controller->installing()) {
+        Timer::singleShot(100, this, [this] { runQueuedModelJob(); });
+        return;
+    }
+    m_modelJobQueued = false;
+    startModelJob();
+}
+
+void SetupPage::finish()
+{
+    bool loadNow = m_loadNow->isChecked();
+    // The active model is the one that starts from now on.
+    const ServerKind target = activeModelShown() ? activeModel()
+                            : withMistral() && !withQwen() ? ServerKind::Mistral
+                                                           : ServerKind::Qwen;
+    if (target != m_controller->kind() && !m_controller->setKind(target)) {
+        // A server runs (the Qwen one, loaded during the setup): the switch
+        // stops it and loads the other in its place.
+        if (m_controller->switchTo(target))
+            loadNow = false;
+    }
+    if (m_settings)
+        m_settings->setSetupDone(true);
+    finished.emit(loadNow);
+}
+
 void SetupPage::back()
 {
-    if (m_step > PcStep)
-        showStep(static_cast<Step>(m_step - 1));
+    if (m_back->isHidden() || !m_back->isEnabled() || m_step == ChooseStep)
+        return;
+    showStep(static_cast<Step>(m_step - 1));
+}
+
+bool SetupPage::canCancel() const
+{
+    return (m_cancelable || (m_settings && m_settings->setupDone())) && !m_controller->installing()
+        && !m_modelJobAfterUnload && !m_serverJobAfterUnload;
+}
+
+void SetupPage::cancel()
+{
+    if (!canCancel())
+        return;
+    // What is through is kept: the Mistral server's folders where both are
+    // there.
+    if (withMistral() && m_mistral->serverReady() && m_mistral->modelReady())
+        m_mistral->keepFolders(nullptr);
+    m_modelJobQueued = false;
+    // The active model as it was, where it is there to run.
+    if (m_controller->kind() != m_kindAtStart && m_controller->kindInstalled(m_kindAtStart))
+        m_controller->setKind(m_kindAtStart);
+    cancelled.emit();
+}
+
+void SetupPage::tick(ServerKind kind, bool on)
+{
+    choiceBox(kind)->setChecked(on);
+}
+
+bool SetupPage::ticked(ServerKind kind) const
+{
+    return choiceBox(kind)->isChecked();
+}
+
+CheckBox* SetupPage::choiceBox(ServerKind kind) const
+{
+    return kind == ServerKind::Qwen ? m_qwenChoice.box : m_mistralChoice.box;
+}
+
+bool SetupPage::qwenServerInstalling() const
+{
+    return m_controller->serverInstallRunning() && !m_controller->mistralInstallRunning();
+}
+
+bool SetupPage::qwenModelRunning() const
+{
+    return m_controller->modelInstallRunning() && !m_controller->mistralModelInstallRunning();
+}
+
+bool SetupPage::qwenInstallation() const
+{
+    return !m_controller->installation().isMistral();
+}
+
+bool SetupPage::qwenThere() const
+{
+    // Its model ready where its installation is the one looked at; else
+    // (Mistral 5 Nano active) its server there.
+    if (qwenInstallation())
+        return m_controller->installation().ready();
+    return m_qwenSeenReady ? *m_qwenSeenReady : m_controller->kindInstalled(ServerKind::Qwen);
+}
+
+void SetupPage::setActiveModel(ServerKind kind)
+{
+    m_active->setSelectedIndex(kind == ServerKind::Mistral ? 1 : 0);
+}
+
+ServerKind SetupPage::activeModel() const
+{
+    return m_active->selectedIndex() == 1 ? ServerKind::Mistral : ServerKind::Qwen;
+}
+
+bool SetupPage::activeModelShown() const
+{
+    // Both there once this setup is through: those ticked are by Done.
+    const bool qwen = withQwen() || qwenThere();
+    const bool mistral = withMistral() || m_controller->kindInstalled(ServerKind::Mistral);
+    return qwen && mistral;
 }
 
 void SetupPage::refresh()
 {
+    m_steps->setSteps(stepNames());
+    m_steps->setCurrentIndex(static_cast<int>(m_step));
+    applyStepText();
+    // Each model's group under its name, where both are ticked.
+    const bool both = withQwen() && withMistral();
+    m_qwenServerHeading->setVisible(both);
+    m_mistralServerGap->setVisible(both);
+    m_mistralServerHeading->setVisible(both);
+    m_qwenModelHeading->setVisible(both);
+    m_mistralModelGap->setVisible(both);
+    m_mistralModelHeading->setVisible(both);
+    m_qwenServer->setVisible(withQwen());
+    m_qwenModel->setVisible(withQwen());
+    m_mistralServerCard->setVisible(withMistral());
+    m_mistralModelCard->setVisible(withMistral());
     switch (m_step) {
+    case ChooseStep:
+        refreshChoose();
+        break;
     case PcStep:
         refreshPc();
         break;
     case ServerStep:
-        refreshServer();
+        if (withQwen() && qwenInstallation())
+            refreshServer();
+        m_mistral->refresh();
         break;
     case ModelStep:
-        refreshModel();
+        if (withQwen() && qwenInstallation())
+            refreshModel();
+        m_mistral->refresh();
         break;
     case DoneStep:
         refreshDone();
@@ -746,6 +1176,29 @@ void SetupPage::refresh()
     }
     refreshFooter();
     updateGeometry();
+}
+
+void SetupPage::refreshChoose()
+{
+    // "Installed": the Qwen model ready (qwenThere()); the Mistral
+    // server's folder kept, with its model.
+    // One that is there says so instead of what it takes to download:
+    // ticked, its steps show it as done.
+    const auto mark = [](Choice& choice, bool there) {
+        choice.badge->setVisible(there);
+        choice.line->setText(there ? choice.thereText : choice.text);
+    };
+    mark(m_qwenChoice, qwenThere());
+    mark(m_mistralChoice, m_controller->kindInstalled(ServerKind::Mistral) && m_mistral->modelOk());
+    const bool qwen = withQwen();
+    const bool mistral = withMistral();
+    if (qwen && mistral)
+        m_choiceNote->setText("Both are set up in the same steps. At the end you choose which one Nibbler loads.");
+    else if (qwen || mistral)
+        m_choiceNote->setText("You can add the other one later from Home.");
+    else
+        m_choiceNote->setText({});
+    m_choiceNote->setVisible(qwen || mistral);
 }
 
 void SetupPage::refreshPc()
@@ -778,12 +1231,15 @@ void SetupPage::refreshPc()
     // goes on, and its row says what to change -- no info bar, which the
     // window has no room for beside the row's advice.
     m_pcInfo->setVisible(!running && !items.empty() && anyFailed);
+    m_mistralPcNote->setVisible(withMistral() && !items.empty());
 }
 
 void SetupPage::refreshServer()
 {
     const ServerController::Installation& installed = m_controller->installation();
-    const bool installing = m_controller->serverInstallRunning();
+    const bool installing = qwenServerInstalling();
+    // The Mistral server's job uses the same installer: Install waits.
+    const bool otherJob = m_controller->installing() && !installing;
     const bool fetching = m_controller->releaseFetching();
     const std::optional<ServerReleaseInfo>& release = m_controller->release();
 
@@ -851,6 +1307,8 @@ void SetupPage::refreshServer()
         m_serverAction->show();
         m_serverAction->setEnabled(true);
     }
+    if (otherJob)
+        m_serverAction->setEnabled(false);
 
     if (!installing && !m_serverError.empty()) {
         m_serverInfo->setSeverity(InfoBar::Severity::Error);
@@ -879,8 +1337,10 @@ void SetupPage::refreshModel()
 {
     const ServerController::Installation& installed = m_controller->installation();
     // The job, or the model being unloaded for it: one thing under way.
-    const bool unloading = m_modelJobAfterUnload && !m_controller->modelInstallRunning();
-    const bool running = m_controller->modelInstallRunning() || unloading;
+    const bool unloading = m_modelJobAfterUnload && !qwenModelRunning();
+    // Or waiting for the Mistral model's download to end.
+    const bool queued = m_modelJobQueued && !qwenModelRunning();
+    const bool running = qwenModelRunning() || unloading || queued;
     const bool complete = installed.modelsComplete();
     const ModelCheckpoints* choices =
         installed.manifest && installed.manifest->checkpoints ? &*installed.manifest->checkpoints
@@ -972,6 +1432,11 @@ void SetupPage::refreshModel()
         m_modelPhase->setText("Unloading the model");
         m_modelProgress->setIndeterminate(true);
         m_modelDetail->setText("Its files can't be changed while it is loaded.");
+        m_modelFile->setText({});
+    } else if (queued) {
+        m_modelPhase->setText("Waiting for Mistral 5 Nano's download");
+        m_modelProgress->setIndeterminate(true);
+        m_modelDetail->setText("This one starts by itself once that one is done.");
         m_modelFile->setText({});
     }
 
@@ -1120,6 +1585,43 @@ void SetupPage::refreshModel()
 
 void SetupPage::refreshDone()
 {
+    const bool both = activeModelShown();
+    m_activeCard->setVisible(both);
+    const ServerKind target = both ? activeModel() : withMistral() && !withQwen() ? ServerKind::Mistral
+                                                                                   : ServerKind::Qwen;
+    m_readyDetail->setText(
+        both            ? "Both models are set up. Loading the active model takes 10 to 20 seconds and "
+                          "uses most of the graphics memory until it is unloaded."
+        : withMistral() ? "Mistral 5 Nano's server and model are in place. Loading it takes 10 to 20 seconds "
+                          "and uses most of the graphics memory until it is unloaded."
+                        : "The server and its model are installed. Loading the model takes a few seconds "
+                          "and uses most of the graphics memory until it is unloaded.");
+    // With two models, every line here names the one it is about: the
+    // active model, as picked above.
+    const std::string model = both ? ServerKinds::modelName(target) : std::string("the model");
+    const std::string Model = both ? model : std::string("The model");
+    m_loadNow->setText("Load " + model + " now");
+    // One setting for both: it loads whichever is active then.
+    m_loadOnStart->setText(both ? "Load the active model whenever Nibbler starts"
+                                : "Load the model whenever Nibbler starts");
+    if (target == ServerKind::Mistral) {
+        // Its server has no dry run: what it takes, said as it is.
+        m_memoryGlyph->setKind(StatusGlyph::Kind::Info);
+        m_memoryTitle->setText("Mistral 5 Nano takes about 55 to 61 GB of the GPU's share");
+        m_memoryDetail->setText("Its server has no memory check yet, so Nibbler can't confirm beforehand that it "
+                                "fits. With a 64 GB share it fits its conversation cache to what is free.");
+        m_memoryAgain->hide();
+        m_memoryCard->show();
+        m_sixtyFourGb->hide();
+        return;
+    }
+    if (!qwenInstallation()) {
+        // The Qwen server not the one looked at (Mistral 5 Nano was active
+        // and Qwen is not part of this setup): nothing to say of it.
+        m_memoryCard->hide();
+        m_sixtyFourGb->hide();
+        return;
+    }
     const std::optional<MemoryPlan>& plan = m_controller->memoryPlan();
     const bool running = m_controller->memoryCheckRunning() || (!plan && m_controller->pcCheckRunning());
     // Without the server's word, the PC check's, where it has something
@@ -1135,12 +1637,12 @@ void SetupPage::refreshDone()
 
     if (running) {
         m_memoryGlyph->setKind(StatusGlyph::Kind::Pending);
-        m_memoryTitle->setText("Checking the memory the model needs");
+        m_memoryTitle->setText("Checking the memory " + model + " needs");
         m_memoryDetail->setText("Looking at what the model would take of this PC's memory.");
         m_memoryCard->show();
     } else if (plan && plan->ok) {
         m_memoryGlyph->setKind(StatusGlyph::Kind::Success);
-        m_memoryTitle->setText("The model fits this PC's memory");
+        m_memoryTitle->setText(Model + " fits this PC's memory");
         m_memoryDetail->setText(format(
             "It takes %s of the GPU's %s share and keeps %s of Windows' memory, which has %s free. "
             "Its conversation cache holds %s tokens (%s%s).",
@@ -1151,12 +1653,12 @@ void SetupPage::refreshDone()
         m_memoryCard->show();
     } else if (plan) {
         m_memoryGlyph->setKind(StatusGlyph::Kind::Error);
-        m_memoryTitle->setText("The model won't load with this PC's memory as it is");
+        m_memoryTitle->setText(Model + " won't load with this PC's memory as it is");
         m_memoryDetail->setText(plan->error);
         m_memoryCard->show();
     } else if (pcWarns) {
         m_memoryGlyph->setKind(StatusGlyph::Kind::Warning);
-        m_memoryTitle->setText("The model may not load with this PC's memory as it is");
+        m_memoryTitle->setText(Model + " may not load with this PC's memory as it is");
         m_memoryDetail->setText(windows->fix);
         m_memoryCard->show();
     } else {
@@ -1181,7 +1683,9 @@ void SetupPage::refreshDone()
 bool SetupPage::applySixtyFourGb()
 {
     const ServerController::Installation& installed = m_controller->installation();
-    if (!PcCheck::sixtyFourGb(m_controller->pcCheck()) || !installed.serverPresent()
+    // The Qwen server's settings.json: never while the Mistral server is
+    // the one looked at.
+    if (installed.isMistral() || !PcCheck::sixtyFourGb(m_controller->pcCheck()) || !installed.serverPresent()
         || !m_controller->serverOptions().known)
         return false;
     const ServerMemory::SixtyFourGbChoice choice =
@@ -1201,7 +1705,7 @@ std::string SetupPage::sixtyFourGbLine()
 {
     m_sixtyFourGbCaution = false;
     const ServerController::Installation& installed = m_controller->installation();
-    if (!PcCheck::sixtyFourGb(m_controller->pcCheck()) || !installed.serverPresent())
+    if (installed.isMistral() || !PcCheck::sixtyFourGb(m_controller->pcCheck()) || !installed.serverPresent())
         return {};
     // Run on one such PC (issue #4); an older server's graphs took 0.87 GiB
     // more than that start had.
@@ -1355,39 +1859,105 @@ void SetupPage::refreshSideFile(bool running)
     }
 }
 
-void SetupPage::refreshFooter()
+bool SetupPage::canGoOn() const
+{
+    return waitingText().empty();
+}
+
+std::string SetupPage::waitingText() const
 {
     const ServerController::Installation& installed = m_controller->installation();
-    m_back->setVisible(m_step != PcStep);
-    m_back->setEnabled(!m_controller->installing() && !m_modelJobAfterUnload && !m_serverJobAfterUnload);
-    m_next->setText(m_step == DoneStep ? "Finish" : "Next");
-
-    bool canGoOn = false;
+    const bool both = withQwen() && withMistral();
+    // The Qwen part's state, where it is ticked and its installation is
+    // the one looked at (the Choose step's Next makes it so).
+    const bool qwen = withQwen();
+    const bool qwenHere = qwen && qwenInstallation();
     switch (m_step) {
+    case ChooseStep:
+        if (!withQwen() && !withMistral())
+            return "Tick at least one model to go on.";
+        // The Qwen part needs its installation looked at: refused while
+        // the Mistral server runs or a job does.
+        if (qwen && m_controller->kind() != ServerKind::Qwen
+            && (m_controller->serverActive() || m_controller->installing() || m_controller->switching()))
+            return "Unload Mistral 5 Nano first: the setup can't work on Qwen4-35B-A3B while it runs.";
+        return {};
     case PcStep:
-        canGoOn = !m_controller->pcCheckRunning() && !m_controller->pcCheck().empty()
-            && PcCheck::allPassed(m_controller->pcCheck());
-        break;
+        if (m_controller->pcCheckRunning() || m_controller->pcCheck().empty())
+            return "Checking this PC.";
+        if (!PcCheck::allPassed(m_controller->pcCheck()))
+            return "Fix what is marked, then click Check again.";
+        return {};
     case ServerStep:
-        canGoOn = installed.serverPresent() && !m_controller->serverInstallRunning() && !m_serverJobAfterUnload;
-        break;
+        if (qwen && !qwenHere)
+            return "Go back and choose the models again.";
+        if (qwenHere) {
+            const std::string server = both ? "the Nibbler server for Qwen4-35B-A3B" : "the Nibbler server";
+            if (qwenServerInstalling())
+                return "Wait for " + server + " to finish installing.";
+            if (m_serverJobAfterUnload)
+                return "Unloading the model for the update.";
+            if (!installed.serverPresent()) {
+                if (m_controller->releaseFetching())
+                    return "Looking for the Nibbler server's latest release.";
+                if (m_controller->release())
+                    return "Install " + server + " to go on.";
+                return "The Nibbler server's release couldn't be found: click Try again.";
+            }
+        }
+        if (withMistral())
+            return m_mistral->serverWaiting();
+        return {};
     case ModelStep:
-        // The checkpoint picked is the one in place: with the other one
-        // picked, the step is not through until its files are there, or
-        // the installed one is picked again. Going on regardless would end
-        // the setup with the choice on show not made. The same for the
-        // choice of where the files are, opened with "Change".
-        canGoOn = installed.modelsComplete() && !m_controller->modelInstallRunning()
-            && !m_modelJobAfterUnload && selectedCheckpoint() == installed.checkpoint
-            && !m_changing;
-        break;
+        if (qwen && !qwenHere)
+            return "Go back and choose the models again.";
+        if (qwenHere) {
+            const std::string model = both ? "Qwen4-35B-A3B's" : "the model's";
+            if (m_modelJobQueued)
+                return "Qwen4-35B-A3B's download starts once the other one is done.";
+            if (qwenModelRunning() || m_modelJobAfterUnload)
+                return "Wait for " + model + " files to be put in place.";
+            // The checkpoint picked is the one in place: with the other one
+            // picked, the step is not through until its files are there, or
+            // the installed one is picked again. Going on regardless would
+            // end the setup with the choice on show not made. The same for
+            // the choice of where the files are, opened with "Change".
+            if (installed.modelsComplete() && selectedCheckpoint() != installed.checkpoint)
+                return "Get the model you picked, or pick the installed one again.";
+            if (installed.modelsComplete() && m_changing)
+                return "Carry out the change, or click Keep it as it is.";
+            if (!installed.modelsComplete())
+                return both ? "Download Qwen4-35B-A3B's model, or use model files you already have."
+                            : "Download the model, or use model files you already have.";
+        }
+        if (withMistral()) {
+            if (!m_mistral->serverReady())
+                return "Go back and set up the Mistral 5 Nano server first.";
+            return m_mistral->modelWaiting();
+        }
+        return {};
     case DoneStep:
-        canGoOn = installed.ready();
-        break;
+        if ((qwenHere && !installed.ready()) || (qwen && !qwenHere)
+            || (withMistral() && !(m_mistral->serverOk() && m_mistral->modelOk())))
+            return "A server or a model isn't all there: go back and finish it.";
+        return {};
     case StepCount:
         break;
     }
-    m_next->setEnabled(canGoOn);
+    return {};
+}
+
+void SetupPage::refreshFooter()
+{
+    m_cancel->setVisible(m_cancelable || (m_settings && m_settings->setupDone()));
+    m_cancel->setEnabled(canCancel());
+    m_back->setVisible(m_step != ChooseStep);
+    m_back->setEnabled(!m_controller->installing() && !m_modelJobAfterUnload && !m_serverJobAfterUnload);
+    m_next->setText(m_step == DoneStep ? "Finish" : "Next");
+    const std::string waiting = waitingText();
+    m_next->setEnabled(waiting.empty());
+    // Stays shown when empty: it is also the footer's stretch, keeping Back and Next on the right.
+    m_waiting->setText(waiting);
 
     m_aside->setVisible(m_step == PcStep);
     m_aside->setText("Check again");
@@ -1498,6 +2068,13 @@ void SetupPage::startModelJob()
         return;
     m_modelError.clear();
     m_modelCancelled = false;
+    if (m_controller->mistralModelInstallRunning() || m_controller->mistralInstallRunning()) {
+        // One job at a time: this one after the Mistral server's, by
+        // itself.
+        m_modelJobQueued = true;
+        refresh();
+        return;
+    }
     if (m_controller->serverActive()) {
         // Windows does not let a running server's model files be
         // replaced: the model is unloaded first, and the job starts when

@@ -53,6 +53,8 @@ constexpr const char* kRequired[] = {
     "LICENSE", "THIRD-PARTY-NOTICES.md",
 };
 constexpr const char* kOptional[] = { "package.json", "INSTALL.txt", "nibbler.ico" };
+// A program-only package (ServerReleaseInfo::programOnly) has to hold these.
+constexpr const char* kProgramOnlyRequired[] = { "LICENSE", "THIRD-PARTY-NOTICES.md" };
 
 // The zip and the folder it is unpacked into, by these names inside the
 // work folder. tar is run in the work folder and handed only these: a
@@ -77,6 +79,7 @@ constexpr const char* kRequired[] = {
     "start-nibbler.sh", "stop-nibbler.sh", "uninstall.sh", "models.json", "LICENSE", "THIRD-PARTY-NOTICES.md",
 };
 constexpr const char* kOptional[] = { "package.json", "INSTALL.txt" };
+constexpr const char* kProgramOnlyRequired[] = { "LICENSE", "THIRD-PARTY-NOTICES.md" };
 
 // The tarball and the folder it is unpacked into, inside the work folder;
 // tar is handed only these names.
@@ -538,9 +541,14 @@ std::string joined(const std::vector<std::string>& parts, const char* separator)
 // Step 2 on: the zip is in `work` as kZipName.
 PackageResult installFromWork(const WorkFolder& work, const ServerLayout& layout,
                               const ProgressFunction& report, const CancelFunction& cancelled,
-                              const std::string& releaseVersion)
+                              const std::string& releaseVersion, bool programOnly)
 {
     const auto isCancelled = [&cancelled] { return cancelled && cancelled(); };
+    std::vector<std::string> required;
+    if (programOnly)
+        required.assign(std::begin(kProgramOnlyRequired), std::end(kProgramOnlyRequired));
+    else
+        required.assign(std::begin(kRequired), std::end(kRequired));
 
     // ---- Unpacking ----
     report({ Phase::Unpacking, 0, 0, 0 });
@@ -587,7 +595,7 @@ PackageResult installFromWork(const WorkFolder& work, const ServerLayout& layout
         return failed(std::string("The download is not a Nibbler server package: it has no ") + kBinPrefix
                       + kExeName + ". Nothing was changed.");
     std::vector<std::string> missing;
-    for (const char* name : kRequired)
+    for (const std::string& name : required)
         if (!Paths::isFile(package + "/" + name))
             missing.push_back(name);
     if (!Paths::isFile(package + "/bin/" + kExeName))
@@ -601,8 +609,8 @@ PackageResult installFromWork(const WorkFolder& work, const ServerLayout& layout
     // The server's installer stops at a models.json it cannot read, and
     // the server needs it to find its model files.
     std::string manifest;
-    if (!Paths::readFile(package + "/models.json", &manifest)
-        || !nlohmann::json::accept(manifest))
+    if (!programOnly
+        && (!Paths::readFile(package + "/models.json", &manifest) || !nlohmann::json::accept(manifest)))
         return failed("The package's models.json is not valid JSON. Nothing was changed.");
 
     PackageResult result;
@@ -637,7 +645,7 @@ PackageResult installFromWork(const WorkFolder& work, const ServerLayout& layout
         }
         copies.push_back({ kBinPrefix + name, package + "/bin/" + name, layout.binDir() + "/" + name });
     }
-    for (const char* name : kRequired)
+    for (const std::string& name : required)
         copies.push_back({ name, package + "/" + name, root + "/" + name });
     for (const char* name : kOptional) {
         if (std::string(name) != "package.json" && Paths::isFile(package + "/" + name))
@@ -758,13 +766,13 @@ PackageResult ServerPackageInstaller::run(const ServerReleaseInfo& release,
         return cancelledResult();
     if (!download.ok)
         return failed(download.error);
-    return installFromWork(work, layout, report, cancelled, release.version);
+    return installFromWork(work, layout, report, cancelled, release.version, release.programOnly);
 }
 
 PackageResult ServerPackageInstaller::installZip(
     const std::string& zipPath, const ServerLayout& layout,
     const std::function<void(const PackageProgress&)>& progress,
-    const std::function<bool()>& cancelled)
+    const std::function<bool()>& cancelled, bool programOnly)
 {
     const ProgressFunction report = [&progress](const PackageProgress& p) {
         if (progress)
@@ -779,7 +787,7 @@ PackageResult ServerPackageInstaller::installZip(
     std::string why;
     if (!copyFile(zipPath, work.path() + "/" + kZipName, &why))
         return failed("The package could not be read: " + why + ".");
-    return installFromWork(work, layout, report, cancelled, {});
+    return installFromWork(work, layout, report, cancelled, {}, programOnly);
 }
 
 // ---------------------------------------------------------------------

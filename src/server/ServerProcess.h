@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -109,6 +110,27 @@ private:
     double m_shown = 0;
 };
 
+// A server program started as it is given rather than from an
+// installation's layout and settings.json: the Mistral 5 Nano server,
+// which lives in a folder of the user's own (MistralServer.h). Its port,
+// listen address and key still come from ServerProcess's settings, for
+// the polls and the stop.
+struct ServerProgram {
+    // The program, absolute, forward slashes; where it runs.
+    std::string exe;
+    std::string workingDir;
+    // Its arguments, each as it is to arrive, the program not among them.
+    std::vector<std::string> arguments;
+    // The command line for the log, the key hidden.
+    std::string commandForLog;
+    // Its output, emptied at each start.
+    std::string logFile;
+    // How long a start may take; 0 for ServerProcess::kStartTimeoutSeconds.
+    int startTimeoutSeconds = 0;
+
+    bool operator==(const ServerProgram&) const = default;
+};
+
 // Starts, stops and watches the Nibbler server (nibbler.exe), which loads
 // the model when it starts and frees the GPU's memory when it ends: so
 // starting and stopping it is loading and unloading the model.
@@ -171,6 +193,11 @@ public:
     // passes it nothing it would refuse. Not known, the start asks the
     // server itself before it launches it.
     void setServerOptions(const ServerOptions& options);
+    // Another program to start instead of the layout's (ServerProgram);
+    // nothing for the layout's. The settings still say the port, the
+    // listen address and the key.
+    void setProgram(std::optional<ServerProgram> program);
+    const std::optional<ServerProgram>& program() const { return m_program; }
     // The model files' size, for the progress of a start.
     void setExpectedLoadBytes(int64_t bytes);
     // The last start's duration (ServerStatus::loadSeconds), for the
@@ -216,6 +243,7 @@ private:
     ServerLayout m_layout;
     ServerSettings m_settings;
     ServerOptions m_options;
+    std::optional<ServerProgram> m_program;
     int64_t m_expectedBytes = 0;
     double m_previousSeconds = 0;
 

@@ -14,6 +14,7 @@
 #include "widgets/CheckBox.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
+#include "widgets/NavigationView.h"
 #include "widgets/ProgressBar.h"
 #include "widgets/ProgressRing.h"
 #include "widgets/PushButton.h"
@@ -1619,4 +1620,33 @@ NIBBLER_TEST_CASE(everyWidgetPaints_inBothSchemes)
     for (const WindowStyle style : { WindowStyle::Dark, WindowStyle::Light })
         checkPaints(root, style);
     ThemeManager::instance().setWindowStyle(WindowStyle::Dark);
+}
+
+NIBBLER_TEST_CASE(navigationView_hidesAnItemAndKeepsTheIndices)
+{
+    NavigationView nav;
+    nav.addItem("Home", ":/nibbler/icons/home.svg");
+    nav.addItem("Model", ":/nibbler/icons/home.svg");
+    nav.addItem("W4 side file", ":/nibbler/icons/home.svg");
+    nav.addItem("Benchmark", ":/nibbler/icons/home.svg");
+    std::vector<int> selections;
+    ScopedConnection connection = nav.selectionChanged.connect([&selections](int index) { selections.push_back(index); });
+
+    // Hidden, the others keep their indices; shown again, it is back.
+    nav.setItemHidden(2, true);
+    NIBBLER_VERIFY(nav.isItemHidden(2));
+    NIBBLER_VERIFY(!nav.isItemHidden(1));
+    NIBBLER_COMPARE(nav.count(), 4);
+    NIBBLER_COMPARE(nav.itemText(3), std::string("Benchmark"));
+    nav.setItemHidden(2, false);
+    NIBBLER_VERIFY(!nav.isItemHidden(2));
+
+    // The selected item hidden: Home is selected instead, and says so.
+    nav.setSelectedIndex(2);
+    nav.setItemHidden(2, true);
+    NIBBLER_COMPARE(nav.selectedIndex(), 0);
+    NIBBLER_COMPARE(selections, (std::vector<int> { 2, 0 }));
+    // Out of range: nothing.
+    nav.setItemHidden(9, true);
+    NIBBLER_VERIFY(!nav.isItemHidden(9));
 }

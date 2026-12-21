@@ -47,6 +47,11 @@ public:
     int addItem(const std::string& text, const std::string& icon);
     int count() const { return static_cast<int>(m_items.size()); }
     std::string itemText(int index) const;
+    // Takes an item out of the pane, or puts it back, its index kept: a
+    // page that does not apply now. A hidden item selected gives way to the
+    // first.
+    void setItemHidden(int index, bool hidden);
+    bool isItemHidden(int index) const;
 
     // The item selected, -1 for none. Selecting another announces it.
     int selectedIndex() const { return m_selected; }

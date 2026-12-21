@@ -1,17 +1,18 @@
 <!-- The mark comes from the Nibbler server repo's docs/readme (mark.py): copy it again when it changes. -->
 <h1><img src="docs/readme/mark.svg" height="26" alt=""> Nibbler App</h1>
 
-**The remote control for the Nibbler server: the fastest Qwen4 inference engine for writing code on the
-RTX / DGX Spark.**
+**The remote control for Nibbler, the NVFP4 inference engine for NVIDIA Blackwell.**
 
 Nibbler App is a small, native app for Windows 11 on Arm and for Linux (DGX OS / Ubuntu 24.04 on arm64). It sets up
-the **[Nibbler server](https://github.com/HelgeMagnusKeck/Nibbler)** and its model for you, loads and unloads the
-model with one click, shows how fast it runs, and lets you change every setting without ever opening a config file.
+the **[Nibbler server](https://github.com/HelgeMagnusKeck/Nibbler)** and the models you choose for you, loads and
+unloads a model with one click, switches between models, shows how fast it runs, and lets you change every setting
+without ever opening a config file.
 The app runs no AI itself. The server does the work, entirely on your own computer: an RTX Spark laptop under
 Windows or a DGX Spark under Linux.
 
-The server is made for coding agents. On the Surface Laptop Ultra it writes new code at about 250 tokens a second (a
-token is a piece of a word) and rewrites a file at up to 1,250 ([Against other engines](#against-other-engines)). The
+Nibbler is made for coding agents. On the Surface Laptop Ultra it writes new code at up to about 250 tokens a second
+(a token is a piece of a word) and rewrites a file at up to 1,250, depending on the model
+([Against other engines](#against-other-engines)). The
 app itself is light: the Windows installer is under 5 MB, the Linux archive about 3 MB, and there is no browser inside.
 
 **To start,** check [What you need](#what-you-need), then follow [Getting started](#getting-started).
@@ -33,8 +34,15 @@ app itself is light: the Windows installer is under 5 MB, the Linux archive abou
 
 ## What it does
 
-- **Sets everything up for you.** On the first start, a short setup checks your PC, downloads
-  the latest Nibbler server and fetches the model (about 45 GB). A download that stops picks up
+- **You choose the models.** The first page of the setup asks which to set up: Qwen4-35B-A3B
+  (a 35B coding model, new code at about 250 tokens a second), Mistral 5 Nano (95B, 7B active,
+  new code at about 100, rewrites at 200-290), or both. With both, you pick the *active model*, the one that starts; Home
+  changes it later, and *Add* / *Remove* there sets up or forgets the second one at any time.
+- **Sets everything up for you.** For each model you chose, a short setup checks your PC, installs
+  its Nibbler server and fetches the model: Qwen4-35B-A3B about 45 GB, Mistral 5 Nano about 63 GB
+  ([mistralai/NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview),
+  Mistral's own release); the Mistral server comes from the releases of
+  [Nibbler for Mistral 5 Nano](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano). A download that stops picks up
   where it left off. If you already have the model files somewhere, it can use those instead.
   The model is NVIDIA's own 4-bit version,
   [nvidia/Qwen4-35B-A3B-NVFP4](https://huggingface.co/nvidia/Qwen4-35B-A3B-NVFP4). Where an
@@ -43,6 +51,9 @@ app itself is light: the Windows installer is under 5 MB, the Linux archive abou
 - **Loads and unloads the model with one click.** Loading takes about ten seconds. While the
   model is loaded, the server holds about 29 GB of GPU memory (about 31 GB with pictures on);
   unload it and that memory is free again for games or other work.
+- **Switches between the two models.** Only one server runs at a time, since each needs most of the
+  GPU's memory: *Switch to ...* on Home stops one and starts the other, and says why if the other
+  cannot start. The tray panel names the active model under its title.
 - **Lives in the tray.** Click the Nibbler icon (next to the clock on Windows, in the top bar on
   Linux) for a small panel with the live speed and a play/stop button. Click the graph in it to switch between the speed chart and
   the model's experts at work, and back; the panel remembers which you chose. Closing the window
@@ -52,12 +63,13 @@ app itself is light: the Windows installer is under 5 MB, the Linux archive abou
   with each token's path through them. Point at a token in the line under the grid to see its
   path, click to keep it. Over time the app learns an order of the experts in each layer that
   makes the paths easier to follow (*Sorted*); *By number* shows them in their numbered order,
-  *Reset order* starts the learning again. It needs Nibbler server 0.3.0 or newer.
+  *Reset order* starts the learning again. It needs Nibbler server 0.3.0 or newer, and is
+  there for Qwen4-35B-A3B only.
 - **Puts every setting in a plain form.** Port, access from your local network, an API key, how
   long a conversation can be (up to 1M tokens, 192K by default), how many requests run at once,
   pictures and videos, thinking and the server's speed options: each with a short explanation.
   Mistakes are pointed out as you type, and *Reset to defaults* puts every setting back to its
-  default.
+  default. Each model has its own settings page with the options its server knows.
 - **Has a built-in benchmark.** Run real coding tasks (new code, rewriting and editing files,
   writing tests, in C++, C# and JavaScript), prose (a story, an essay, a letter, a rewrite, a
   translation), long prompts of up to 1M tokens (as long as the context you set), and up to 8
@@ -94,9 +106,13 @@ Linux on the DGX Spark.
 - For the tray icon: GNOME's AppIndicator extension, which Ubuntu's desktop has on; without it the
   app works as a normal window
 
+**For Mistral 5 Nano** (tested on Windows only so far): the server holds 55-61 GB of GPU memory, so
+it needs a **64 GB GPU share** on a 128 GB RTX Spark PC; a 64 GB PC is too small for it. There is no
+memory check in its setup yet.
+
 On both:
 
-- About 50 GB of free disk space, and an internet connection for the downloads
+- About 50 GB of free disk space for Qwen4-35B-A3B, about 65 GB more for Mistral 5 Nano, and an internet connection for the downloads
 - For videos (optional): [FFmpeg](https://ffmpeg.org/download.html) on the PATH; the server reads
   pictures without it
 - For the *Model view*: Nibbler server 0.3.0 or newer (the setup installs the latest; with an
@@ -129,11 +145,13 @@ If the model still does not load, Home shows the server's own reason. The detail
 4. **Connect your coding tool.** Most coding agents and chat apps that work with the OpenAI or
    Anthropic APIs can use Nibbler, with tool calls, thinking, pictures and videos. Give them:
 
-   | Setting | Value |
-   | --- | --- |
-   | Address | `http://127.0.0.1:8085/v1` |
-   | Model | `qwen4-35b-a3b-nibbler` |
-   | API key | none, unless you set one in Settings |
+   | Setting | Qwen4-35B-A3B | Mistral 5 Nano |
+   | --- | --- | --- |
+   | Address | `http://127.0.0.1:8085/v1` | `http://127.0.0.1:8086/v1` |
+   | Model | `qwen4-35b-a3b-nibbler` | `mistral-5-nano` |
+   | API key | none, unless you set one in Settings | the same |
+
+   Each server has its own port, so a tool set up for one does not reach the other by mistake.
 
    The [server's page](https://github.com/HelgeMagnusKeck/Nibbler#api-compatibility) lists
    everything it understands.
@@ -159,6 +177,8 @@ If the model still does not load, Home shows the server's own reason. The detail
 - **Quitting the app** (*Quit* in the tray icon's menu) leaves the server running, so
   your coding tools keep working. Start the app again and it picks the server up; *Unload the
   model* stops it and frees the GPU memory.
+- **One model at a time.** Switching stops the running server, so its model's memory is free
+  before the other loads; a request to the stopped one fails until you switch back.
 - **The server works without the app too.** The app just makes it easier. Both use the same
   folder, so either one can update or repair what the other installed.
 - **Where things are kept:** the server and the model in `%LOCALAPPDATA%\Nibbler` on Windows and
@@ -254,5 +274,5 @@ Pull requests are welcome, against the `development` branch: the rules, the chec
 
 Nibbler App is under the [MIT License](LICENSE), as the Nibbler server is. It is built with Dear ImGui, GLFW,
 FreeType, NanoSVG, JSON for Modern C++ and SQLite, each under its own permissive license: see
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The model the server runs is not part of either and keeps its own
-license.
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The models the servers run are not part of either and keep their own
+licenses: Qwen's for Qwen4-35B-A3B, Mistral's open-weight license for Mistral 5 Nano.

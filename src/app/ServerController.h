@@ -2,6 +2,7 @@
 
 #include "core/BackgroundTask.h"
 #include "core/Object.h"
+#include "server/MistralServer.h"
 #include "server/ModelInstaller.h"
 #include "server/ModelManifest.h"
 #include "server/PcCheck.h"
@@ -100,8 +101,28 @@ public:
         std::string w4FileProblem;
         bool w4FileWrong() const { return !w4FileProblem.empty(); }
 
+        // Which server this is: the Qwen server, installed in its layout
+        // as above, or the Mistral 5 Nano server, a folder of the user's
+        // own (`mistral`). For Mistral, `server.present` says its program
+        // is there and `settings` holds its port, listen address, key,
+        // context and slots (for the polls, the stop and the pages); the
+        // rest above stays empty: no manifest, no side file.
+        ServerKind kind = ServerKind::Qwen;
+        struct Mistral {
+            // The folder picked, its program (in it or in its bin), and
+            // the model folder picked with what it holds.
+            std::string serverFolder;
+            std::string exe;
+            std::string modelFolder;
+            MistralCheck::ModelCheck model;
+            MistralSettings settings;
+            // What the kept settings had wrong, read as defaults.
+            std::string settingsWarning;
+        } mistral;
+        bool isMistral() const { return kind == ServerKind::Mistral; }
+
         bool serverPresent() const { return server.present; }
-        bool modelsComplete() const { return manifest && models.complete(); }
+        bool modelsComplete() const { return isMistral() ? mistral.model.ok : manifest && models.complete(); }
         bool ready() const { return serverPresent() && modelsComplete(); }
     };
 
@@ -122,6 +143,110 @@ public:
     // a folder Nibbler in it otherwise -- so picking D:/AI installs to
     // D:/AI/Nibbler rather than among whatever else is there.
     static std::string installFolderFor(const std::string& picked);
+
+    // ---- which server ----
+    // The server the application runs now (ServerAppSettings::
+    // serverKind()); Qwen where nothing else is chosen.
+    ServerKind kind() const;
+    // Whether a server of `kind` is there to run: the Qwen server's program
+    // in its installation folder; the Mistral server's folder chosen, with
+    // its program in it.
+    bool kindInstalled(ServerKind kind) const;
+    bool bothInstalled() const
+    {
+        return kindInstalled(ServerKind::Qwen) && kindInstalled(ServerKind::Mistral);
+    }
+    // Makes `kind` the server the application runs, nothing started or
+    // stopped. Refused (false) while a job or a server runs, or a switch is
+    // under way.
+    bool setKind(ServerKind kind);
+    // The tray's and Home's switch: stops the server that runs (whichever
+    // it is), makes `kind` the one the application runs, and starts it. The
+    // two cannot run at once: each takes nearly all of the GPU's memory.
+    // False, doing nothing, where `kind` is not installed, a job runs, or a
+    // switch is under way already.
+    bool switchTo(ServerKind kind);
+    // Whether switchTo(kind) would be taken now.
+    bool canSwitchTo(ServerKind kind) const;
+    // A switch is under way: the old server stopping, or the new one not
+    // yet started.
+    bool switching() const { return m_switching; }
+    ServerKind switchTarget() const { return m_switchTarget; }
+    // Why the last switch did not get as far as starting the new server;
+    // "" where it did (a start that fails says why in the status).
+    const std::string& switchError() const { return m_switchError; }
+    // The kind, a switch begun or ended.
+    Signal<> kindChanged;
+
+    // ---- the Mistral 5 Nano server ----
+    // Takes the folders the user picked for it -- used where they are,
+    // never copied -- and reads them. Refused (false, `error` saying why)
+    // while it runs.
+    bool setMistralFolders(const std::string& serverFolder, const std::string& modelFolder,
+                           std::string* error = nullptr);
+    // Forgets it: its folders and settings leave the application's
+    // settings, nothing on disk is touched. Where it was the server the
+    // application runs, the Qwen server is from now on. Refused while it
+    // runs.
+    bool forgetMistral(std::string* error = nullptr);
+    // Its start options, as kept; saved, and gone by from now on (a server
+    // that is up keeps those it was started with: restartNeeded()).
+    MistralSettings mistralSettings() const;
+    bool saveMistralSettings(const MistralSettings& settings, std::string* error = nullptr);
+    // Runs `--help` of the program in `folder` on a thread (no GPU) and
+    // says what it is: mistralServerProbed(folder, answer).
+    void probeMistralServer(const std::string& folder);
+    bool mistralProbeRunning() const { return m_mistralProbing; }
+    Signal<std::string, MistralCheck::ServerProbe> mistralServerProbed;
+    // The Qwen server's port, as its settings.json says: the Mistral
+    // server's must differ.
+    int qwenPort() const;
+    // The folder shown as the server's: the Qwen installation's, or the
+    // Mistral server's folder.
+    std::string serverFolder() const;
+
+    // The Mistral server's release and package: installed by the setup as
+    // the Qwen server's is, into the application's own folder for it,
+    // beside the Qwen server's installation ("Nibbler-Mistral" next to
+    // it). None is public yet: the lookup then says so (Lookup::none) and
+    // the setup asks for a folder instead.
+    std::string mistralRoot() const;
+    void fetchMistralRelease();
+    // Where it asks (MistralRelease::kLatestUrl): the tests' own server.
+    void setMistralReleaseUrl(std::string url) { m_mistralReleaseUrl = std::move(url); }
+    bool mistralReleaseFetching() const { return m_mistralReleaseFetching; }
+    // The last answer; asked at least once where mistralReleaseKnown().
+    const MistralRelease::Lookup& mistralRelease() const { return m_mistralRelease; }
+    bool mistralReleaseKnown() const { return m_mistralReleaseKnown; }
+    Signal<> mistralReleaseChanged;
+    // Installs the release found into mistralRoot(); once it is in, that
+    // folder is the Mistral server's (its model folder kept). False, doing
+    // nothing, where there is none, a job runs, or the Mistral server runs.
+    bool installMistralServer();
+    bool mistralInstallRunning() const { return m_mistralPackage; }
+    Signal<PackageProgress> mistralInstallProgress;
+    Signal<PackageResult> mistralInstallFinished;
+
+    // Mistral 5 Nano's checkpoint downloaded from Hugging Face
+    // (MistralModel), checked and resumed as the Qwen server's is. Its own
+    // folder: <mistralRoot>/models/mistral-5-nano.
+    std::string mistralOwnModelFolder() const;
+    // The folder the files go to for a folder the user picked: the folder
+    // itself where it holds one of the checkpoint's files (or the .part of
+    // one) already, else a folder in it named after the repository.
+    std::string mistralModelFolderFor(const std::string& picked) const;
+    // What `folder` ("" its own) holds of the files, at the cache's word.
+    ModelInstaller::Status inspectMistralModel(const std::string& folder) const;
+    // Downloads what `folder` ("" its own) lacks; once every file is in
+    // place and checked, that folder is the Mistral server's model folder.
+    // False, doing nothing, while a job runs.
+    bool installMistralModel(const std::string& folder);
+    bool mistralModelInstallRunning() const { return m_mistralModelJob && modelInstallRunning(); }
+    Signal<ModelInstallProgress> mistralModelProgress;
+    Signal<ModelInstallResult> mistralModelFinished;
+    // For the tests: the checkpoint's files and where they come from.
+    void setMistralManifest(ModelManifest manifest) { m_mistralManifest = std::move(manifest); }
+    void setMistralModelBaseUrl(std::string url) { m_mistralModelBaseUrl = std::move(url); }
 
     // ---- what is there ----
     const Installation& installation() const { return m_installation; }
@@ -339,8 +464,39 @@ private:
     // memory moves while a plan is made.
     bool canPlanBesideServer() const;
 
+    // The Mistral server's part of reinspect(), and its program for the
+    // process.
+    void inspectMistral(Installation& found);
+    std::optional<ServerProgram> mistralProgram() const;
+    // The switch's second half, once the old server has stopped.
+    void finishSwitch();
+    // The application's settings' kind, without a look at the files.
+    void storeKind(ServerKind kind);
+
     ServerAppSettings* m_settings;
     Installation m_installation;
+
+    bool m_switching = false;
+    ServerKind m_switchTarget = ServerKind::Qwen;
+    std::string m_switchError;
+    BackgroundTask m_mistralProbeTask;
+    bool m_mistralProbing = false;
+    // The Mistral server's version, from its --help.
+    std::string m_mistralVersion;
+    std::string m_mistralReleaseUrl = MistralRelease::kLatestUrl;
+    BackgroundTask m_mistralReleaseTask;
+    bool m_mistralReleaseFetching = false;
+    bool m_mistralReleaseKnown = false;
+    MistralRelease::Lookup m_mistralRelease;
+    // The package installer runs for the Mistral server; the model
+    // installer for its checkpoint.
+    bool m_mistralPackage = false;
+    bool m_mistralModelJob = false;
+    ModelManifest m_mistralManifest = MistralModel::manifest();
+    std::string m_mistralModelBaseUrl = "https://huggingface.co";
+    // What the Mistral server that runs was started with, as far as the
+    // application knows: the settings it last configured the process with.
+    MistralSettings m_mistralRunning;
 
     std::vector<PcCheckItem> m_pcCheck;
     bool m_pcCheckRunning = false;

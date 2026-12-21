@@ -1,0 +1,204 @@
+#pragma once
+
+// The Mistral 5 Nano parts of the setup: its server's card for the
+// Servers step (the latest release installed, or a folder the user has)
+// and its model's card for the Models step (downloaded from Hugging Face,
+// or a folder the user has, used where it is). SetupPage puts them in its
+// steps beside the Qwen server's cards; kept apart here so that the
+// Mistral code can be taken out again.
+
+#include "core/Object.h"
+#include "server/MistralServer.h"
+#include "server/ModelInstaller.h"
+
+#include <memory>
+#include <string>
+
+namespace nibbler {
+
+class Card;
+class Label;
+class ProgressBar;
+class PushButton;
+class RadioButton;
+class RadioGroup;
+class ServerAppSettings;
+class ServerController;
+class StatusGlyph;
+class Widget;
+class Window;
+
+// Two cards in the setup's style, each with a done state and a choice:
+//
+//   Server  done: (v) "Mistral 5 Nano server 0.4.8 is installed", its
+//           folder, [Change]. To do: (o) Download and install the latest
+//           release -- what it is and where it goes, [Install] -- or ( ) a
+//           server folder the user has, probed with --help on a thread.
+//           Without a public release the first says so and the second is
+//           taken.
+//   Model   done: (v) "Mistral 5 Nano's model is in place", its folder and
+//           size, [Change]. To do: (o) Download the model -- its
+//           size, its licence, where it goes, [Download] -- or ( ) a folder
+//           of files the user has, used where it is, never copied.
+//
+// The download where it can be had is the choice to begin with; the folder
+// is the other way. A download asked for while another job runs (the Qwen
+// model's) waits for it and starts by itself (runQueued()).
+class MistralSetupCards : public Object
+{
+public:
+    enum class Source { Download, Folder };
+
+    MistralSetupCards(ServerController* controller, ServerAppSettings* settings, Window* owner);
+    ~MistralSetupCards() override;
+
+    // Builds the two cards as children of `serverParent` and `modelParent`
+    // (added to their layouts by the caller).
+    Card* buildServerCard(Widget* serverParent);
+    Card* buildModelCard(Widget* modelParent);
+
+    // Starts over from the folders kept in the settings, looked at again.
+    void reset();
+    // The Servers step comes up: the release is looked for, once.
+    void enterServers();
+    void refresh();
+
+    // Whether each part is through: the server's folder probed as the
+    // Mistral server, the model's files there; nothing running for it.
+    bool serverReady() const;
+    bool modelReady() const;
+    // Why not, in one line for the foot of the step; "" when ready.
+    std::string serverWaiting() const;
+    std::string modelWaiting() const;
+    // A job of its own runs (an install, a download, a probe).
+    bool busy() const;
+    // The folders kept and the port made the Mistral server's own; false
+    // with `error` saying why. Where both are ready only.
+    bool keepFolders(std::string* error);
+
+    // The Server card.
+    void useServerSource(Source source);
+    Source serverSource() const;
+    // Takes the folder, as the folder picker does: probed.
+    void useServerFolder(const std::string& folder);
+    // The release's Install (Cancel while it runs).
+    void installServer();
+    std::string releaseText() const;
+    std::string serverText() const;
+    bool serverOk() const { return !m_serverFolder.empty() && m_probe.ok() && m_probedFolder == m_serverFolder; }
+    bool probing() const { return m_probing; }
+    // The choice of where the server comes from is on show (nothing there
+    // yet, or opened again with Change).
+    bool serverChoiceOpen() const;
+    // Change, and "Keep it as it is", as their clicks.
+    void changeServer(bool open);
+
+    // The Model card.
+    void useModelSource(Source source);
+    Source modelSource() const;
+    // Takes the folder of files the user has, as the picker does.
+    void useModelFolder(const std::string& folder);
+    // Takes the folder the user picked for the download ("Change"): the
+    // files go to a folder in it (ServerController::mistralModelFolderFor);
+    // "" for Nibbler's own.
+    void useDownloadFolder(const std::string& folder);
+    std::string downloadTarget() const;
+    // The download's Download (Cancel while it runs, or while it waits).
+    void downloadModel();
+    std::string downloadText() const;
+    std::string modelText() const;
+    bool modelOk() const { return m_model.ok; }
+    bool modelChoiceOpen() const;
+    void changeModel(bool open);
+    // Waiting for another job to end before it starts.
+    bool downloadQueued() const { return m_queued; }
+    // Starts the download that waited, where nothing runs now.
+    void runQueued();
+
+    // The error on show in either card; "" for none.
+    std::string errorText() const;
+
+    // Something on show changed: SetupPage's footer follows.
+    Signal<> changed;
+
+private:
+    void refreshServer();
+    void refreshModel();
+    void chooseServerFolder();
+    void chooseModelFolder();
+    void chooseDownloadFolder();
+    void startDownload();
+    void emitChanged();
+
+    ServerController* m_controller;
+    ServerAppSettings* m_settings;
+    Window* m_owner;
+
+    // Server.
+    Card* m_serverCard = nullptr;
+    Widget* m_serverHead = nullptr;
+    StatusGlyph* m_serverGlyph = nullptr;
+    Label* m_serverTitle = nullptr;
+    Label* m_serverDetail = nullptr;
+    PushButton* m_serverChange = nullptr;
+    Widget* m_serverChoice = nullptr;
+    std::unique_ptr<RadioGroup> m_serverSource;
+    RadioButton* m_serverDownload = nullptr;
+    RadioButton* m_serverFolderButton = nullptr;
+    Widget* m_releaseBody = nullptr;
+    Label* m_releaseLine = nullptr;
+    PushButton* m_installButton = nullptr;
+    ProgressBar* m_installProgress = nullptr;
+    Label* m_installText = nullptr;
+    Widget* m_serverFolderBody = nullptr;
+    PushButton* m_serverFolderPick = nullptr;
+    StatusGlyph* m_serverFolderGlyph = nullptr;
+    Label* m_serverFolderLine = nullptr;
+    Label* m_serverErrorLine = nullptr;
+    std::string m_serverError;
+    // The user picked a source: a release found missing no longer moves
+    // the choice to the folder.
+    bool m_sourceTouched = false;
+    // Change: the choice open again beside a server that is there.
+    bool m_serverChanging = false;
+
+    // Model.
+    Card* m_modelCard = nullptr;
+    Widget* m_modelHead = nullptr;
+    StatusGlyph* m_modelGlyph = nullptr;
+    Label* m_modelTitle = nullptr;
+    Label* m_modelDetail = nullptr;
+    PushButton* m_modelChange = nullptr;
+    Widget* m_modelChoice = nullptr;
+    std::unique_ptr<RadioGroup> m_modelSource;
+    RadioButton* m_modelDownload = nullptr;
+    RadioButton* m_modelFolderButton = nullptr;
+    Widget* m_downloadBody = nullptr;
+    Label* m_downloadLine = nullptr;
+    PushButton* m_licenseLink = nullptr;
+    Label* m_downloadTo = nullptr;
+    PushButton* m_downloadChange = nullptr;
+    PushButton* m_downloadButton = nullptr;
+    ProgressBar* m_downloadProgress = nullptr;
+    Label* m_downloadPhase = nullptr;
+    Widget* m_modelFolderBody = nullptr;
+    PushButton* m_modelFolderPick = nullptr;
+    StatusGlyph* m_modelFolderGlyph = nullptr;
+    Label* m_modelFolderLine = nullptr;
+    Label* m_modelErrorLine = nullptr;
+    bool m_modelChanging = false;
+    bool m_queued = false;
+
+    std::string m_serverFolder;
+    std::string m_modelFolder;
+    // The folder picked for the download; "" for Nibbler's own.
+    std::string m_downloadPicked;
+    // The last probe's answer, and the folder it was for.
+    MistralCheck::ServerProbe m_probe;
+    std::string m_probedFolder;
+    bool m_probing = false;
+    MistralCheck::ModelCheck m_model;
+    std::string m_modelError;
+};
+
+} // namespace nibbler

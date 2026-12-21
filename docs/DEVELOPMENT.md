@@ -12,7 +12,9 @@ Nibbler inference server: it installs the server and its model with a
 few clicks, loads and unloads the model, and shows how fast it works.
 
 **The setup.** The first start opens the window on a wizard, at a fixed
-size: it cannot be resized or maximised until the setup is done.
+size: it cannot be resized or maximised until the setup is done. Its
+first step, *Choose models*, takes Qwen4-35B-A3B, Mistral 5 Nano or both
+(see "Two servers" below); with Qwen alone the steps after it are:
 
 1. *This PC*: what the server needs, checked: Windows on Arm, the NVIDIA
    GPU (compute capability 12.1) and its driver (616.41 or later), 120 GB
@@ -407,6 +409,132 @@ All colours meet WCAG 2.2 AA contrast but one: Light's reading orange is
 asks for, and is kept as Nibbler's colour; the figures beside each line
 carry its value as text.
 
+## Two servers: Qwen and Mistral 5 Nano
+
+The app runs one of two servers: the Qwen server, installed and updated
+as above, or the Mistral 5 Nano server. Both may be set up; one runs at a
+time (each takes nearly all of the GPU's share), and the two are told
+apart by their ports: the Mistral server's (8086 by default) must differ
+from the Qwen server's. The one that runs is the *active model*
+(`Settings/Server/kind`): it starts with the app and on Load. The code is
+kept apart from the Qwen path so it can be taken out again:
+`src/server/MistralServer.*` (`ServerKind`, `MistralSettings` and its
+checks, `MistralCommand`, `MistralCheck`, `MistralRelease`,
+`MistralModel`), `src/app/MistralSetupCards.*`,
+`src/app/MistralSettingsPage.*`, and in `ServerController` the "which
+server", "Mistral 5 Nano server" and "package and model" parts.
+
+- *The setup: one wizard for both.* `SetupPage` runs the same five steps
+  whichever models are ticked: *Choose models*, *This PC*, *Server(s)*,
+  *Model(s)*, *Done* (the indicator says "Servers" and "Models" with both
+  ticked). Each step shows a card per ticked model, under the model's name
+  where both are ticked: the Qwen server's install location and status,
+  the Mistral server's card (`MistralSetupCards::buildServerCard`), the
+  Qwen model's choice, the Mistral model's card (`buildModelCard`). A
+  part already there shows as done (a green check, its folder and
+  Change) and needs nothing. Beside a disabled Next one line says what it
+  waits for (`SetupPage::waitingText()`).
+  - *Choose models:* a card per model (Qwen4-35B-A3B, Mistral 5 Nano) with
+    a check box and a line; a click anywhere on the card ticks it. One
+    already set up is ticked and marked "Installed" (Qwen: its model in
+    place; Mistral: its folders kept, the model complete). Next waits for
+    at least one. The first start ticks Qwen; Home's *Run the setup again*
+    ticks what is installed (`restart()`); Home's "Add" and the Mistral
+    settings' setup open it with Mistral ticked beside an installed Qwen
+    (`NibblerApp::showSetup(qwen, mistral)`). The Qwen server's steps work
+    on the Qwen installation, so Next switches the active model to Qwen
+    where it is ticked (Cancel puts the one from before back).
+  - *This PC:* as above; with Mistral ticked, a note that it needs a 64 GB
+    GPU share and about 63 GB of disk.
+  - *Server(s):* the Mistral card offers "Download and install the latest
+    release" (with its version, size and folder) or "Use a server folder I
+    already have"; with no public release the folder is the choice taken
+    and the first says why. Next waits until every ticked server is there.
+  - *Model(s):* each model's own choice: download (the default: Qwen into
+    its installation or a folder of the user's, Mistral into
+    `<mistralRoot>/models/mistral-5-nano` or a folder the user picks) or
+    files the user has. One job runs at a time: a second download asked
+    for meanwhile is queued, says so, and starts by itself once the first
+    ends (both ways round). Next keeps the Mistral folders
+    (`MistralSetupCards::keepFolders`, which refuses a port that clashes
+    with the Qwen server's), marks the setup done and emits
+    `progressKept`: from here a Cancel or a closed window keeps what is
+    through.
+  - *Done:* with both there, *Active model* (two radio buttons, Qwen to
+    begin with): the one Finish makes active and, with "Load ... now"
+    ticked, loads. The memory card is the Qwen server's `--plan`; for
+    Mistral 5 Nano it says what it takes (55 to 61 GB of the share), since
+    its server has no dry run.
+  - *Cancel* (once a setup was done before, or the Models step is
+    through): keeps whatever is complete, drops a queued download, puts
+    the active model from before back and opens Home.
+- *Mistral's server.* Its latest release from GitHub
+  (`MistralRelease::kLatestUrl`, a placeholder repository
+  `HelgeMagnusKeck/Nibbler-Mistral` until one is public), the asset
+  `Nibbler-Mistral-<version>-win-arm64.zip`, checked against the asset's
+  digest or else the release's `SHA256SUMS`, installed by
+  `ServerPackageInstaller` as the Qwen server's package is (the same
+  layout) into the app's own folder for it, `Nibbler-Mistral` beside the
+  Qwen server's installation folder (`ServerController::mistralRoot()`).
+  No public release yet: GitHub answers 404, the card says "No public
+  Mistral 5 Nano server release yet: use a server folder you already
+  have" and takes the second way, a server folder the user has (its `nibbler.exe`, or the one
+  in its `bin`; probed with `--help` on a thread: the first line names
+  Mistral 5 Nano, and a build without the engine is refused). Home's
+  update check does not cover the Mistral server yet.
+- *Mistral's model.* Downloaded from Hugging Face
+  (`MistralModel`: `mistralai/NemoChonk-Nano-95B-A7B-Preview` at a fixed
+  commit, public, not gated; params.json, tekken.json, the index and the
+  four consolidated shards, 63.3 GB, each with its size and SHA-256 --
+  the Hub's LFS hashes, and for params.json and the index their own) by
+  `ModelInstaller`, as the Qwen model is: resumed `.part` files, every
+  file hashed, a cache in `<mistralRoot>/models/.verified.json`. It goes
+  to `<mistralRoot>/models/mistral-5-nano`, or to a folder the user picks
+  (a folder `mistralai-NemoChonk-Nano-95B-A7B-Preview` in it, or the
+  folder itself where it holds the files already). Or a folder of files
+  the user has (`params.json`, `tekken.json` and the shards its index
+  names), used where it is, never copied. The step links the licence.
+  There is no memory check: the Mistral server's `--plan` answers
+  ok:false, and the Done step says so.
+- *Start.* The Mistral server has no settings.json: its options are kept
+  in Nibbler's settings as JSON of the values that differ from the
+  defaults, which are its start script's -Best set but for the 4-bit
+  trunk (its calibrated side file is not public). `ServerProcess` starts
+  it as a given program (`ServerProgram`: exe, arguments, log, a 600 s
+  start timeout); options its `--help` does not list are left out. Its log
+  goes to the app's `logs\mistral-<port>.log`.
+- *Switch.* `ServerController::switchTo()` stops the server that runs and
+  starts the other, and makes it the active model from then on (the next
+  start goes by it). The tray flyout shows a line with the model that runs
+  and a "Switch to ..." link while both are set up; Home's Models card
+  has the switch ("Active model") and adds or removes the Mistral server (removing only
+  forgets its folders). With the Mistral server active, the settings'
+  first section is `MistralSettingsPage`, and the W4 side file section and
+  the Model view leave the navigation; release updates, models.json, W4
+  and the memory preview do not apply.
+- *Tests.* `tests/fake_nibbler` acts as the Mistral server with
+  `FAKE_NIBBLER_HELP=nano` or a file `fake-nano` beside it;
+  `tests/TwoServers.h` sets up both servers with it.
+  `tst_mistralserver`, `tst_mistralpages` and `tst_flyoutview` use it.
+  `tst_mistralpages` covers the Choose step (none, Qwen, Mistral, both),
+  the steps with both and with Qwen alone, Done's active model, Home's
+  "Add", a cancel half way and on Qwen, existing installations, the
+  queued second download, the steps' fit in the setup's window, the
+  release (found through SHA256SUMS, none, a wrong checksum: a loopback
+  GitHub serving a package made with tar) and the model download (a
+  loopback Hugging Face with a small
+  checkpoint, `ServerController::setMistralManifest`/
+  `setMistralModelBaseUrl`; a wrong hash). Its case `wizardScreenshots`
+  renders every step for Qwen, Mistral, both and Home's "Add" to BMP
+  files in the folder `NIBBLER_WIZARD_SHOTS` names (skipped without it;
+  Windows only). The
+  last case of `tst_flyoutview` runs the real Mistral server and is skipped
+  unless `NIBBLER_E2E_MISTRAL_SERVER` (its folder) and
+  `NIBBLER_E2E_MISTRAL_MODEL` (its checkpoint) are set
+  (`NIBBLER_E2E_MISTRAL_TRUNK4`: the calibrated side file, which turns the
+  4-bit trunk on). It loads the model: run that program alone, through the
+  GPU lock.
+
 ## Requirements
 
 - Windows 11 on ARM64. Nibbler is built natively there and nowhere else:
@@ -625,7 +753,13 @@ In `%APPDATA%\Nibbler` (on Linux `~/.config/nibbler`, or
   `setupDone`, `startOnLaunch`, `loadMilliseconds` (what the last
   load took, for the next one's progress bar), and `serverOptions` and
   `serverOptionsOf`: the options the installed `nibbler.exe` takes, and
-  which program said so (its version, size and time); and
+  which program said so (its version, size and time);
+  `Settings/Server/kind` (`qwen`, the default, or `mistral`: the server
+  the app runs) and the Mistral 5 Nano server's
+  `Settings/Mistral/serverFolder`, `modelFolder`, `options` (its start
+  options as JSON, only those that differ from the defaults),
+  `serverOptions` and `serverOptionsOf` (its version and options, and
+  which program said so) and `loadMilliseconds`; and
   `Settings/UiInterface/checkUpdatesOnStart` (1 by default: whether the
   application asks GitHub for a newer version of itself when it starts),
   `Settings/UiInterface/flyoutGraph` (the tray flyout's graph: 0 the

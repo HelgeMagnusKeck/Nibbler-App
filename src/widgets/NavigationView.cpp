@@ -236,6 +236,21 @@ std::string NavigationView::itemText(int index) const
                                          : std::string();
 }
 
+void NavigationView::setItemHidden(int index, bool hidden)
+{
+    if (index < 0 || index >= count())
+        return;
+    m_items[static_cast<size_t>(index)]->setVisible(!hidden);
+    m_pane->updateGeometry();
+    if (hidden && index == m_selected)
+        setSelectedIndex(index == 0 ? -1 : 0);
+}
+
+bool NavigationView::isItemHidden(int index) const
+{
+    return index >= 0 && index < count() && m_items[static_cast<size_t>(index)]->isHidden();
+}
+
 void NavigationView::setSelectedIndex(int index)
 {
     if (index < -1 || index >= count() || index == m_selected)

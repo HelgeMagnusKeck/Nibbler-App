@@ -11,6 +11,7 @@ class FlyoutView;
 class BenchmarkPage;
 class HomePage;
 class MainWindow;
+class MistralSettingsPage;
 class ModelViewPage;
 class NavigationView;
 class RoutesFeed;
@@ -37,6 +38,15 @@ class UiInterfaceSettings;
 // where the user leaves UiInterfaceSettings::checkUpdatesOnStart() on, and
 // shown on Home. The installer it runs closes this copy and starts the new
 // one with kUpdatedArgument, which brings the window up on Home.
+//
+// Two servers: the Qwen server and the Mistral 5 Nano server. The setup
+// (SetupPage) is one wizard for both: its first step asks which models to
+// set up, one or both, and each step after it carries a card for each
+// (the Mistral ones from MistralSetupCards); with both there, its Done step
+// asks for the active model.
+// With the Mistral server the one that runs, the settings' first section
+// is its own page (MistralSettingsPage), and the W4 side file section and
+// the Model view, which only the Qwen server has, leave the navigation.
 class NibblerApp : public Object
 {
 public:
@@ -59,6 +69,11 @@ public:
     // benchmark and the Model view.
     NavigationView* navigation() const { return m_nav; }
     ModelViewPage* modelView() const { return m_modelView; }
+    // The setup, for both servers.
+    SetupPage* setup() const { return m_setup; }
+    HomePage* home() const { return m_home; }
+    // The Mistral server's settings.
+    MistralSettingsPage* mistralSettings() const { return m_mistralSettings; }
     // The tray icon's flyout and what it shows.
     TrayFlyout* flyout() const { return m_flyout.get(); }
     FlyoutView* flyoutView() const { return m_flyoutView; }
@@ -67,8 +82,13 @@ public:
     RoutesFeed* routesFeed() const { return m_routes.get(); }
 
 private:
+    // The setup, on its first step: the models installed ticked (Qwen
+    // where none is), or those given.
     void showSetup();
+    void showSetup(bool qwen, bool mistral);
     void showHome();
+    // The navigation's items for the server that runs.
+    void applyKind();
     // The flyout's gear: Home, where the setup is through; the setup
     // otherwise.
     void showHomeFromFlyout();
@@ -90,6 +110,7 @@ private:
     // this object.
     std::shared_ptr<RoutesFeed> m_routes;
     SetupPage* m_setup = nullptr;
+    MistralSettingsPage* m_mistralSettings = nullptr;
     NavigationView* m_nav = nullptr;
     HomePage* m_home = nullptr;
     SettingsPage* m_settingsPage = nullptr;

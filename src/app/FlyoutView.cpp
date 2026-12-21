@@ -279,7 +279,7 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
 
     // Above: what needs saying, in a box of its own with the padding round
     // it (arrange() shows it, and sets its foot) ...
-    m_upper = PageKit::column(this, 0);
+    m_upper = PageKit::column(this, controlStyle().spacingLarge);
     m_info = new InfoBar(m_upper);
     m_upper->layout()->addWidget(m_info);
     layout->addWidget(m_upper);
@@ -288,7 +288,7 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
     // up to the top (or the box), standing on the footer's hairline: the
     // lines take all of it, the texts the padding's insets -- the figures
     // in the top corners and, between the names, whose flyout it is and
-    // which version.
+    // which version, and under that the model the server runs.
     m_chart = new SpeedChart(this);
     m_chart->setInsets(style.padding, style.paddingTop, style.padding);
     m_chart->setCaptions("Writing", "Reading");
@@ -373,6 +373,7 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
     m_controller->statusChanged.connect(this, [this](const ServerStatus&) { refresh(); });
     m_controller->statsUpdated.connect(this, [this](const ServerStats&) { refresh(); });
     m_controller->installationChanged.connect(this, [this] { refresh(); });
+    m_controller->kindChanged.connect(this, [this] { refresh(); });
     m_controller->modelInstallProgress.connect(this, [this](const ModelInstallProgress& p) {
         showInstallProgress(DisplayText::modelPhase(p), DisplayText::modelFraction(p));
     });
@@ -432,7 +433,12 @@ void FlyoutView::updateRoutes()
 {
     if (!m_grid)
         return;
-    const bool wanted = m_graph == Graph::Experts && m_grid->isVisible();
+    // The Mistral server has no routes: its graph is the speeds', whatever
+    // was chosen for the Qwen server's.
+    const bool gridShown = m_graph == Graph::Experts && !m_controller->installation().isMistral();
+    m_chart->setPlotClickable(!m_controller->installation().isMistral());
+    m_chart->setPlotWidgetShown(gridShown);
+    const bool wanted = gridShown && m_grid->isVisible();
     if (wanted == m_routesWanted)
         return;
     m_routesWanted = wanted;
@@ -467,12 +473,25 @@ FlyoutView::FooterShown FlyoutView::footerShown() const
     shown.state = m_state->text();
     shown.address = !m_address->isHidden();
     shown.addressText = m_address->text();
+    shown.model = m_chart->subtitle();
     return shown;
 }
 
 void FlyoutView::clickGear()
 {
     m_settings->clicked.emit();
+}
+
+void FlyoutView::refreshModel()
+{
+    // The model, not the server: what the user chose. During a switch the
+    // one that is coming.
+    if (!m_setupDone)
+        m_chart->setSubtitle({});
+    else if (m_controller->switching())
+        m_chart->setSubtitle(std::string("Switching to ") + ServerKinds::modelName(m_controller->switchTarget()));
+    else
+        m_chart->setSubtitle(ServerKinds::modelName(m_controller->kind()));
 }
 
 void FlyoutView::setSetupDone(bool done)
@@ -514,6 +533,7 @@ void FlyoutView::refresh()
     // Until the setup is through, the flyout leads to it -- through the
     // info bar's button, which says so; the round one has nothing to play,
     // and there is no server to give an address for.
+    refreshModel();
     if (!m_setupDone) {
         m_toggle->hide();
         // No tile at the left, so the text would stand on the window's
@@ -556,7 +576,8 @@ void FlyoutView::refresh()
     m_address->setText(DisplayText::serverAddress(port));
     m_address->setVisible(status.state == ServerState::Running);
 
-    const bool moving = status.state == ServerState::Starting || status.state == ServerState::Stopping;
+    const bool moving = status.state == ServerState::Starting || status.state == ServerState::Stopping
+                     || m_controller->switching();
     progress->setVisible(moving);
     if (status.state == ServerState::Starting && status.loadProgress >= 0) {
         progress->setIndeterminate(false);
@@ -571,6 +592,11 @@ void FlyoutView::refresh()
         m_info->setSeverity(InfoBar::Severity::Error);
         m_info->setTitle("Something went wrong");
         m_info->setMessage(status.error.empty() ? std::string("The server stopped.") : status.error);
+        m_info->setAction("Details");
+    } else if (!m_controller->switchError().empty()) {
+        m_info->setSeverity(InfoBar::Severity::Warning);
+        m_info->setTitle("Could not switch");
+        m_info->setMessage(m_controller->switchError());
         m_info->setAction("Details");
     } else if (!m_controller->installation().ready()) {
         m_info->setSeverity(InfoBar::Severity::Warning);

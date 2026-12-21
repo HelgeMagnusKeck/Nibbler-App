@@ -111,9 +111,10 @@ public:
 
     // Installs from a zip already on disk (UTF-8 path): run() from step 2,
     // without the download and its checks.
+    // `programOnly`: as ServerReleaseInfo::programOnly.
     static PackageResult installZip(const std::string& zipPath, const ServerLayout& layout,
                                     const std::function<void(const PackageProgress&)>& progress,
-                                    const std::function<bool()>& cancelled);
+                                    const std::function<bool()>& cancelled, bool programOnly = false);
 
 private:
     // On the worker: keeps `progress` and posts it, unless one is already

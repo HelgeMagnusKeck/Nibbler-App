@@ -418,6 +418,36 @@ NIBBLER_TEST_CASE(installsAZipWithoutTopFolder)
     NIBBLER_COMPARE(fileText(layout.exe()), exeBytes(spec));
 }
 
+// The Mistral 5 Nano server's package is the program, its licenses,
+// INSTALL.txt and package.json: installed as program-only, refused as a
+// Qwen package (which needs the scripts and models.json).
+NIBBLER_TEST_CASE(installsAProgramOnlyPackage)
+{
+    TempDir dir("nibbler-pkgtest");
+    NIBBLER_VERIFY(dir.isValid());
+    PackageSpec spec;
+#ifdef _WIN32
+    spec.leaveOut = { "start-nibbler.ps1", "stop-nibbler.ps1", "banner.ps1", "Start Nibbler.cmd", "Stop Nibbler.cmd",
+                      "uninstall.ps1", "Uninstall Nibbler.cmd", "models.json" };
+#else
+    spec.leaveOut = { "start-nibbler.sh", "stop-nibbler.sh", "uninstall.sh", "models.json" };
+#endif
+    const std::string zip = makePackageZip(dir, spec);
+    NIBBLER_VERIFY(!zip.empty());
+    const ServerLayout qwen(utf8(dir) + "/qwen");
+    const PackageResult refused = ServerPackageInstaller::installZip(zip, qwen, kNoProgress, kNeverCancelled);
+    NIBBLER_VERIFY(!refused.ok);
+    NIBBLER_VERIFY(refused.error.find("models.json") != std::string::npos);
+    const ServerLayout mistral(utf8(dir) + "/mistral");
+    const PackageResult result =
+        ServerPackageInstaller::installZip(zip, mistral, kNoProgress, kNeverCancelled, /*programOnly=*/true);
+    NIBBLER_COMPARE(result.error, std::string());
+    NIBBLER_VERIFY(result.ok);
+    NIBBLER_COMPARE(fileText(mistral.exe()), exeBytes(spec));
+    NIBBLER_VERIFY(Paths::isFile(mistral.root + "/LICENSE"));
+    NIBBLER_VERIFY(!Paths::isFile(mistral.root + "/models.json"));
+}
+
 // A package without a file the server's installer requires is refused,
 // every missing file named, and nothing is written.
 NIBBLER_TEST_CASE(refusesAnIncompletePackage)

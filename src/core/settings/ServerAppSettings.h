@@ -53,6 +53,32 @@ public:
     const std::string& serverOptionsOf() const { return m_serverOptionsOf; }
     void setServerOptionsOf(const std::string& value);
 
+    // Which server the application runs: "qwen" (also for nothing kept,
+    // as before the choice) or "mistral" (ServerKinds::key()).
+    const std::string& serverKind() const { return m_serverKind; }
+    void setServerKind(const std::string& value);
+
+    // The Mistral 5 Nano server, a folder of the user's own used where it
+    // is: the folder picked (its nibbler.exe in it or in its bin), the
+    // checkpoint's folder, and its start options (MistralSettings::
+    // toJson()). Empty folders: not set up.
+    const std::string& mistralServerFolder() const { return m_mistralServerFolder; }
+    void setMistralServerFolder(const std::string& value);
+    const std::string& mistralModelFolder() const { return m_mistralModelFolder; }
+    void setMistralModelFolder(const std::string& value);
+    const std::string& mistralOptions() const { return m_mistralOptions; }
+    void setMistralOptions(const std::string& value);
+    // As serverOptions() and serverOptionsOf(), for the Mistral server's
+    // program, kept apart so that a switch does not ask either again.
+    const std::string& mistralServerOptions() const { return m_mistralServerOptions; }
+    void setMistralServerOptions(const std::string& value);
+    const std::string& mistralServerOptionsOf() const { return m_mistralServerOptionsOf; }
+    void setMistralServerOptionsOf(const std::string& value);
+    // As loadMilliseconds(), for the Mistral server: its load takes
+    // minutes, and would spoil the Qwen server's estimate.
+    int mistralLoadMilliseconds() const { return m_mistralLoadMilliseconds; }
+    void setMistralLoadMilliseconds(int value);
+
     // Any change: the key it is stored under and the new value.
     Signal<std::string, Variant> settingChanged;
 
@@ -63,6 +89,13 @@ private:
     bool m_startOnLaunch = true;
     std::string m_serverOptions;
     std::string m_serverOptionsOf;
+    std::string m_serverKind = "qwen";
+    std::string m_mistralServerFolder;
+    std::string m_mistralModelFolder;
+    std::string m_mistralOptions;
+    std::string m_mistralServerOptions;
+    std::string m_mistralServerOptionsOf;
+    int m_mistralLoadMilliseconds = 0;
 };
 
 } // namespace nibbler

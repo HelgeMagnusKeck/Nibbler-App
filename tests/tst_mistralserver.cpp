@@ -1,0 +1,557 @@
+#define NIBBLER_TEST_SUITE "TestMistralServer"
+// Before anything that brings in windows.h: winsock2 has to come first.
+#include "TwoServers.h"
+
+#include "NibblerTest.h"
+#include "TempDir.h"
+
+#include "app/ServerController.h"
+#include "core/MainThread.h"
+#include "core/settings/SettingsManager.h"
+#include "core/utils/Paths.h"
+#include "net/HttpClient.h"
+#include "server/MistralServer.h"
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+// The Mistral 5 Nano server beside the Qwen one: the choice between them
+// kept in the application's settings, the Nano server's options kept there
+// too and made into its command line, its folder and checkpoint checked
+// where they are, and the switch from one server to the other with two
+// stand-ins (tests/fake_nibbler, the Nano one told so by a file beside
+// it). The real servers are never started: they take the GPU.
+
+using namespace nibbler;
+using nibbler::test::TempDir;
+using nibbler::test::TwoServers;
+using nibbler::test::runUntil;
+using nibbler::test::writeNanoCheckpoint;
+using nibbler::test::writeText;
+
+namespace {
+
+bool contains(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
+
+std::string joined(const std::vector<std::string>& words)
+{
+    std::string out;
+    for (const std::string& word : words)
+        out += (out.empty() ? "" : " ") + word;
+    return out;
+}
+
+#ifdef _WIN32
+const char* const kModels = "C:/Models/Nano";
+const char* const kModelsNative = "C:\\Models\\Nano";
+#else
+const char* const kModels = "/models/Nano";
+const char* const kModelsNative = "/models/Nano";
+#endif
+
+} // namespace
+
+NIBBLER_INIT_TEST_CASE()
+{
+    MainThread::adopt();
+#ifdef _WIN32
+    // Every stand-in this run starts ends with it, however it ends.
+    static const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+        AssignProcessToJobObject(job, GetCurrentProcess());
+    }
+#endif
+}
+
+// ---------------------------------------------------------------------
+// The choice and the settings
+// ---------------------------------------------------------------------
+
+NIBBLER_TEST_CASE(theKindIsKeptByItsKey)
+{
+    NIBBLER_COMPARE(std::string(ServerKinds::key(ServerKind::Qwen)), std::string("qwen"));
+    NIBBLER_COMPARE(std::string(ServerKinds::key(ServerKind::Mistral)), std::string("mistral"));
+    NIBBLER_COMPARE(ServerKinds::fromKey("mistral"), ServerKind::Mistral);
+    NIBBLER_COMPARE(ServerKinds::fromKey("Mistral"), ServerKind::Mistral);
+    // Nothing kept, as before the choice, or anything else: Qwen.
+    NIBBLER_COMPARE(ServerKinds::fromKey(""), ServerKind::Qwen);
+    NIBBLER_COMPARE(ServerKinds::fromKey("llama"), ServerKind::Qwen);
+    NIBBLER_COMPARE(ServerKinds::other(ServerKind::Qwen), ServerKind::Mistral);
+}
+
+NIBBLER_TEST_CASE(anExistingProfileStaysWithQwen)
+{
+    // A profile from before the choice: nothing about it in the database.
+    TempDir dir("nibbler-mistral");
+    {
+        SettingsManager settings(dir.path() + "/settings.db");
+        settings.server()->setSetupDone(true);
+    }
+    SettingsManager settings(dir.path() + "/settings.db");
+    NIBBLER_COMPARE(settings.server()->serverKind(), std::string("qwen"));
+    NIBBLER_VERIFY(settings.server()->mistralServerFolder().empty());
+    ServerController controller(settings.server());
+    NIBBLER_COMPARE(controller.kind(), ServerKind::Qwen);
+    NIBBLER_VERIFY(!controller.installation().isMistral());
+    NIBBLER_VERIFY(!controller.kindInstalled(ServerKind::Mistral));
+}
+
+NIBBLER_TEST_CASE(theAppSettingsKeepTheMistralServer)
+{
+    TempDir dir("nibbler-mistral");
+    MistralSettings options;
+    options.port = 8090;
+    options.trunk4 = true;
+    options.trunk4File = "D:/side/trunk-nvfp4.safetensors";
+    {
+        SettingsManager settings(dir.path() + "/settings.db");
+        settings.server()->setServerKind("mistral");
+        settings.server()->setMistralServerFolder("D:/Nano");
+        settings.server()->setMistralModelFolder("D:/Models/Nano");
+        settings.server()->setMistralOptions(options.toJson());
+        settings.server()->setMistralLoadMilliseconds(123456);
+        settings.server()->setLoadMilliseconds(17000);
+    }
+    SettingsManager settings(dir.path() + "/settings.db");
+    NIBBLER_COMPARE(settings.server()->serverKind(), std::string("mistral"));
+    NIBBLER_COMPARE(settings.server()->mistralServerFolder(), std::string("D:/Nano"));
+    NIBBLER_COMPARE(settings.server()->mistralModelFolder(), std::string("D:/Models/Nano"));
+    NIBBLER_COMPARE(MistralSettings::fromJson(settings.server()->mistralOptions()), options);
+    // Each server's load time its own.
+    NIBBLER_COMPARE(settings.server()->mistralLoadMilliseconds(), 123456);
+    NIBBLER_COMPARE(settings.server()->loadMilliseconds(), 17000);
+}
+
+NIBBLER_TEST_CASE(theDefaultsAreTheFastestMeasuredSet)
+{
+    // start-nano.ps1 -Best, but for the 4-bit trunk, whose calibrated
+    // side file is not published.
+    const MistralSettings s;
+    NIBBLER_COMPARE(s.port, 8086);
+    NIBBLER_COMPARE(s.slots, 8);
+    NIBBLER_COMPARE(s.ctx, 262144);
+    NIBBLER_VERIFY(s.trunk8 && s.head8 && s.headScreen);
+    NIBBLER_VERIFY(!s.trunk4);
+    NIBBLER_COMPARE(s.promptA8, 2);
+    NIBBLER_VERIFY(s.promptMoe4 && s.kv8 && s.moeSparse);
+    NIBBLER_COMPARE(s.mtp, 1);
+    NIBBLER_COMPARE(s.mtpHot, 32768);
+    NIBBLER_COMPARE(s.copy, 32);
+    NIBBLER_COMPARE(s.snapStride, 8192);
+    NIBBLER_COMPARE(s.snapshots, std::optional<int>(3));
+    NIBBLER_COMPARE(s.promptBudget, 1024);
+    // Kept as nothing at all.
+    NIBBLER_COMPARE(s.toJson(), std::string("{}"));
+    NIBBLER_VERIFY(mistralProblems(s, 8085).empty());
+}
+
+NIBBLER_TEST_CASE(theSettingsGoThereAndBack)
+{
+    MistralSettings s;
+    s.port = 9000;
+    s.ctx = 65536;
+    s.slots = 2;
+    s.listen = "0.0.0.0";
+    s.apiKey = "secret";
+    s.trunk8 = false;
+    s.headScreen = false;
+    s.trunk4 = true;
+    s.trunk4Groups = "gdp,dsa";
+    s.promptA8 = 1;
+    s.kv8 = false;
+    s.mtp = 0;
+    s.copy = 0;
+    s.cache = false;
+    s.snapshots.reset();
+    s.alias = "nano";
+    s.thinkingLoop = 0;
+    s.answerRoom = -1;
+    s.allowedHosts = { "box.local" };
+    s.trustedOrigins = { "*" };
+    s.buildInfo = "mine";
+    std::string warning;
+    const MistralSettings back = MistralSettings::fromJson(s.toJson(), &warning);
+    NIBBLER_COMPARE(back, s);
+    NIBBLER_COMPARE(warning, std::string());
+    // The server's own snapshots, said so.
+    NIBBLER_VERIFY(contains(s.toJson(), "\"snapshots\":\"auto\""));
+}
+
+NIBBLER_TEST_CASE(whatCannotBeReadTakesTheDefault)
+{
+    std::string warning;
+    MistralSettings s = MistralSettings::fromJson(R"({"port": "x", "kv8": 1, "slots": 4, "mtp": null})", &warning);
+    NIBBLER_COMPARE(s.port, 8086);
+    NIBBLER_VERIFY(s.kv8);
+    NIBBLER_COMPARE(s.slots, 4);
+    NIBBLER_COMPARE(s.mtp, 1);
+    NIBBLER_VERIFY(contains(warning, "port"));
+    NIBBLER_VERIFY(contains(warning, "kv8"));
+    NIBBLER_VERIFY(!contains(warning, "mtp"));
+
+    s = MistralSettings::fromJson("not json", &warning);
+    NIBBLER_COMPARE(s, MistralSettings());
+    NIBBLER_VERIFY(!warning.empty());
+    s = MistralSettings::fromJson("", &warning);
+    NIBBLER_COMPARE(s, MistralSettings());
+    NIBBLER_COMPARE(warning, std::string());
+}
+
+NIBBLER_TEST_CASE(theServersChecksAreTheSettingsChecks)
+{
+    MistralSettings s;
+    s.port = 8085;
+    std::vector<MistralProblem> problems = mistralProblems(s, 8085);
+    NIBBLER_COMPARE(problems.size(), size_t(1));
+    NIBBLER_COMPARE(problems.front().field, std::string("port"));
+    NIBBLER_VERIFY(contains(problems.front().message, "Qwen server's"));
+
+    s = MistralSettings();
+    s.ctx = 4096;
+    s.slots = 33;
+    s.mtp = 4;
+    s.copy = 1;
+    s.snapshots = 9;
+    s.promptA8 = 3;
+    s.trunk4 = true;
+    s.trunk4Groups = "gdp,nope";
+    s.trunk4File = "C:/nowhere/trunk.safetensors";
+    problems = mistralProblems(s);
+    std::vector<std::string> fields;
+    for (const MistralProblem& p : problems)
+        fields.push_back(p.field);
+    for (const char* field : { "ctx", "slots", "mtp", "copy", "snapshots", "promptA8", "trunk4Groups", "trunk4File" })
+        NIBBLER_VERIFY(std::find(fields.begin(), fields.end(), field) != fields.end());
+    NIBBLER_COMPARE(fields.size(), size_t(8));
+    // Copy drafts off is 0; the groups' "all" is all of them.
+    s = MistralSettings();
+    s.copy = 0;
+    s.trunk4 = true;
+    s.trunk4Groups = "all";
+    NIBBLER_VERIFY(mistralProblems(s).empty());
+}
+
+// ---------------------------------------------------------------------
+// The command line
+// ---------------------------------------------------------------------
+
+NIBBLER_TEST_CASE(theDefaultsMakeTheBestCommandLine)
+{
+    const std::string models = kModelsNative;
+    NIBBLER_COMPARE(joined(MistralCommand::arguments(MistralSettings(), kModels, ServerOptions())),
+                    "--port 8086 --slots 8 --host 127.0.0.1 --models " + models
+                        + " --ctx 262144 --trunk8 --head8 --head-screen --mtp 1 --mtp-hot 32768 --copy 32"
+                          " --snap-stride 8192 --snapshots 3 --prompt-budget 1024 --prompt-a8 2 --prompt-moe4"
+                          " --kv8 --moe-sparse");
+}
+
+NIBBLER_TEST_CASE(theCommandLineFollowsTheStartScriptsRules)
+{
+    MistralSettings s;
+    s.head8 = false;      // no screen without the 8-bit head
+    s.trunk8 = false;     // no 8-bit prompt rows without the 8-bit trunk
+    s.mtp = 0;            // no frequent ids without MTP
+    s.trunk4 = true;
+    s.trunk4File = "D:/side files/trunk-nvfp4.safetensors";
+    s.cache = false;      // no snapshots without the cache
+    s.apiKey = "a key";
+    s.allowedHosts = { "a", "b" };
+    const std::string line = joined(MistralCommand::arguments(s, kModels, ServerOptions()));
+    for (const char* never : { "--head8", "--head-screen", "--trunk8", "--prompt-a8", "--mtp", "--snapshots",
+                               "--snap-stride" })
+        NIBBLER_VERIFY(!contains(line + " ", std::string(never) + " "));
+    NIBBLER_VERIFY(contains(line, "--trunk4 gdp,dsa,dense,shared,mtp --trunk4-file "
+                                      + Paths::toNative("D:/side files/trunk-nvfp4.safetensors")));
+    NIBBLER_VERIFY(contains(line, "--prompt-t4x2"));
+    NIBBLER_VERIFY(contains(line, "--no-cache"));
+    NIBBLER_VERIFY(contains(line, "--api-key a key"));
+    NIBBLER_VERIFY(contains(line, "--allowed-host a --allowed-host b"));
+    // The key hidden in the log's line, the path quoted.
+    const std::string forLog = MistralCommand::commandLine("D:/Nano/bin/nibbler.exe", s, kModels, ServerOptions(), true);
+    NIBBLER_VERIFY(contains(forLog, "--api-key (hidden)"));
+    NIBBLER_VERIFY(!contains(forLog, "a key"));
+    NIBBLER_VERIFY(contains(forLog, "\"" + Paths::toNative("D:/side files/trunk-nvfp4.safetensors") + "\""));
+}
+
+NIBBLER_TEST_CASE(aServerIsGivenOnlyWhatItTakes)
+{
+    // A build whose --help lists no MTP and no copy drafts.
+    const ServerOptions options = ServerOptions::parseHelp("nibbler 0.4.7 - the Nibbler server for Mistral 5 Nano\n"
+                                                           "  --host ADDR   x\n  --port N   x\n  --models DIR  x\n"
+                                                           "  --slots N  x\n  --ctx N  x\n  --trunk8  x\n  --kv8  x\n");
+    const std::string line = joined(MistralCommand::arguments(MistralSettings(), kModels, options));
+    NIBBLER_VERIFY(contains(line, "--trunk8"));
+    NIBBLER_VERIFY(contains(line, "--kv8"));
+    NIBBLER_VERIFY(!contains(line, "--mtp"));
+    NIBBLER_VERIFY(!contains(line, "--copy"));
+    const std::vector<std::string> left = MistralCommand::leftOut(MistralSettings(), options);
+    NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--mtp") != left.end());
+    NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--trunk8") == left.end());
+}
+
+// ---------------------------------------------------------------------
+// The folders
+// ---------------------------------------------------------------------
+
+NIBBLER_TEST_CASE(theProgramIsFoundInTheFolderOrItsBin)
+{
+    TempDir dir("nibbler-mistral");
+    const std::string root = ModelFolder::normalized(dir.path());
+    NIBBLER_COMPARE(MistralCheck::findExe(root), std::string());
+    writeText(root + "/bin/" + kServerExeName, "x");
+    NIBBLER_COMPARE(MistralCheck::findExe(root), root + "/bin/" + kServerExeName);
+    // A build's bin picked itself.
+    NIBBLER_COMPARE(MistralCheck::findExe(root + "/bin"), root + "/bin/" + kServerExeName);
+    writeText(root + "/" + kServerExeName, "x");
+    NIBBLER_COMPARE(MistralCheck::findExe(root), root + "/" + kServerExeName);
+}
+
+NIBBLER_TEST_CASE(theCheckpointIsCheckedWhereItIs)
+{
+    TempDir dir("nibbler-mistral");
+    const std::string root = ModelFolder::normalized(dir.path());
+
+    MistralCheck::ModelCheck check = MistralCheck::checkModel(root + "/nothing");
+    NIBBLER_VERIFY(!check.ok);
+    check = MistralCheck::checkModel(root);
+    NIBBLER_VERIFY(!check.ok);
+    NIBBLER_VERIFY(contains(check.problem, "params.json and tekken.json"));
+
+    // tekken.json alone is not the checkpoint.
+    writeText(root + "/tekken.json", "{}");
+    check = MistralCheck::checkModel(root);
+    NIBBLER_VERIFY(!check.ok);
+    NIBBLER_VERIFY(contains(check.problem, "no params.json"));
+
+    // params.json but no weights.
+    writeText(root + "/params.json", "{}");
+    check = MistralCheck::checkModel(root);
+    NIBBLER_VERIFY(!check.ok);
+    NIBBLER_VERIFY(contains(check.problem, "no .safetensors"));
+
+    // An index naming a shard that is not there.
+    writeText(root + "/consolidated-00001-of-00002.safetensors", std::string(100, 'a'));
+    writeText(root + "/consolidated.safetensors.index.json",
+              R"({"weight_map": {"a": "consolidated-00001-of-00002.safetensors",
+                                 "b": "consolidated-00002-of-00002.safetensors"}})");
+    check = MistralCheck::checkModel(root);
+    NIBBLER_VERIFY(!check.ok);
+    NIBBLER_VERIFY(contains(check.problem, "consolidated-00002-of-00002.safetensors"));
+
+    writeText(root + "/consolidated-00002-of-00002.safetensors", std::string(50, 'b'));
+    check = MistralCheck::checkModel(root);
+    NIBBLER_VERIFY(check.ok);
+    NIBBLER_COMPARE(check.folder, root);
+    NIBBLER_COMPARE(check.shards, 2);
+    NIBBLER_COMPARE(check.bytes, int64_t(150));
+
+    // A folder holding the checkpoint as the server looks for it.
+    const std::string parent = root + "/models";
+    writeNanoCheckpoint(parent + "/mistral-5-nano");
+    check = MistralCheck::checkModel(parent);
+    NIBBLER_VERIFY(check.ok);
+    NIBBLER_COMPARE(check.folder, parent + "/mistral-5-nano");
+
+    // A params.json that is no JSON object.
+    writeText(root + "/params.json", "[1, 2]");
+    NIBBLER_VERIFY(!MistralCheck::checkModel(root).ok);
+}
+
+NIBBLER_TEST_CASE(theServerSaysWhatItIs)
+{
+    // Its usage names Mistral 5 Nano; the Qwen server's does not.
+    MistralCheck::ServerProbe probe =
+        MistralCheck::readHelp("nibbler 0.4.8 - the Nibbler server for Mistral 5 Nano\n  --trunk8   x\n  --port N  x\n");
+    NIBBLER_VERIFY(probe.ok());
+    NIBBLER_COMPARE(probe.version, std::string("0.4.8"));
+    NIBBLER_VERIFY(probe.options.supports("--trunk8"));
+    probe = MistralCheck::readHelp("nibbler - the Nibbler server\n  --port N  x\n");
+    NIBBLER_VERIFY(probe.ran);
+    NIBBLER_VERIFY(!probe.mistral);
+    NIBBLER_VERIFY(contains(probe.problem, "not the Mistral 5 Nano server"));
+    probe = MistralCheck::readHelp("");
+    NIBBLER_VERIFY(!probe.ran);
+}
+
+NIBBLER_TEST_CASE(theStandInsSayWhatTheyAre)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    MistralCheck::ServerProbe probe = MistralCheck::probe(MistralCheck::findExe(two.nanoFolder));
+    NIBBLER_VERIFY(probe.ok());
+    NIBBLER_COMPARE(probe.version, std::string("0.4.8"));
+    NIBBLER_VERIFY(probe.options.supports("--head-screen"));
+    NIBBLER_VERIFY(probe.options.supports("--moe-sparse"));
+    // The Qwen stand-in is not the Mistral server.
+    probe = MistralCheck::probe(ServerLayout(two.qwenRoot).exe());
+    NIBBLER_VERIFY(probe.ran);
+    NIBBLER_VERIFY(!probe.ok());
+    // Nothing there.
+    probe = MistralCheck::probe(two.path() + "/none.exe");
+    NIBBLER_VERIFY(!probe.ran);
+    NIBBLER_VERIFY(!probe.problem.empty());
+}
+
+// ---------------------------------------------------------------------
+// The controller with both servers
+// ---------------------------------------------------------------------
+
+NIBBLER_TEST_CASE(theMistralServerIsReadFromItsFolders)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(controller.kindInstalled(ServerKind::Qwen));
+    NIBBLER_VERIFY(controller.kindInstalled(ServerKind::Mistral));
+    NIBBLER_VERIFY(controller.bothInstalled());
+    NIBBLER_COMPARE(controller.qwenPort(), two.qwenPort);
+
+    NIBBLER_VERIFY(controller.setKind(ServerKind::Mistral));
+    NIBBLER_COMPARE(two.settings.server()->serverKind(), std::string("mistral"));
+    const ServerController::Installation& installed = controller.installation();
+    NIBBLER_VERIFY(installed.isMistral());
+    NIBBLER_VERIFY(installed.serverPresent());
+    NIBBLER_VERIFY(installed.modelsComplete());
+    NIBBLER_VERIFY(controller.canStart());
+    NIBBLER_COMPARE(installed.settings.port, two.nanoPort);
+    NIBBLER_COMPARE(controller.servingPort(), two.nanoPort);
+    NIBBLER_COMPARE(controller.serverFolder(), two.nanoFolder);
+    // Nothing of the Qwen server's: no update from its releases, no plan,
+    // no model job, no settings.json.
+    NIBBLER_VERIFY(!controller.updateAvailable());
+    NIBBLER_VERIFY(!controller.installModels(std::string()));
+    NIBBLER_VERIFY(!controller.saveSettings(ServerSettings()));
+    controller.checkMemory();
+    NIBBLER_VERIFY(!controller.memoryCheckRunning());
+    NIBBLER_VERIFY(!controller.memoryPlan());
+    // Its --help read (version and options) on a thread.
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_COMPARE(controller.installation().server.version, std::string("0.4.8"));
+
+    // Its settings saved in the application's, refused on the Qwen port.
+    MistralSettings s = controller.mistralSettings();
+    s.slots = 4;
+    NIBBLER_VERIFY(controller.saveMistralSettings(s));
+    NIBBLER_COMPARE(controller.mistralSettings().slots, 4);
+    NIBBLER_COMPARE(MistralSettings::fromJson(two.settings.server()->mistralOptions()).slots, 4);
+    s.port = two.qwenPort;
+    std::string error;
+    NIBBLER_VERIFY(!controller.saveMistralSettings(s, &error));
+    NIBBLER_VERIFY(contains(error, "Qwen server's"));
+
+    // A model folder that is gone: not ready.
+    std::string why;
+    NIBBLER_VERIFY(controller.setMistralFolders(two.nanoFolder, two.path() + "/gone", &why));
+    NIBBLER_VERIFY(!controller.installation().modelsComplete());
+    NIBBLER_VERIFY(!controller.canStart());
+
+    // Forgotten: back to Qwen, the folders untouched.
+    NIBBLER_VERIFY(controller.forgetMistral());
+    NIBBLER_COMPARE(controller.kind(), ServerKind::Qwen);
+    NIBBLER_VERIFY(!controller.kindInstalled(ServerKind::Mistral));
+    NIBBLER_VERIFY(Paths::isFile(MistralCheck::findExe(two.nanoFolder)));
+}
+
+NIBBLER_TEST_CASE(aSwitchStopsOneServerAndStartsTheOther)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(two.installQwenModel(controller));
+    // The options known before the start, as after a while in the app.
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+
+    // Qwen first.
+    controller.start();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    const int qwenPid = controller.status().pid;
+
+    // To Mistral: Qwen stopped, then the Nano server started with its own
+    // command line.
+    int kindChanges = 0;
+    ScopedConnection connection = controller.kindChanged.connect([&kindChanges] { ++kindChanges; });
+    NIBBLER_VERIFY(controller.switchTo(ServerKind::Mistral));
+    NIBBLER_VERIFY(controller.switching());
+    NIBBLER_VERIFY(!controller.canStart());
+    NIBBLER_VERIFY(runUntil([&] {
+        return !controller.switching() && controller.status().state == ServerState::Running
+            && controller.kind() == ServerKind::Mistral;
+    }));
+    two.track(controller);
+    NIBBLER_VERIFY(kindChanges >= 2);
+    NIBBLER_COMPARE(controller.switchError(), std::string());
+    NIBBLER_VERIFY(controller.status().pid != qwenPid);
+    NIBBLER_COMPARE(controller.servingPort(), two.nanoPort);
+    NIBBLER_COMPARE(Http::get("http://127.0.0.1:" + std::to_string(two.qwenPort) + "/health").status, 0);
+    NIBBLER_COMPARE(Http::get("http://127.0.0.1:" + std::to_string(two.nanoPort) + "/health").status, 200);
+    const std::string log = two.logOfMistral();
+    NIBBLER_VERIFY(contains(log, "nibbler: checkpoint " + Paths::toNative(two.nanoModel)));
+    NIBBLER_VERIFY(contains(log, "fake: arguments: --port [" + std::to_string(two.nanoPort) + "] --slots [2]"));
+    NIBBLER_VERIFY(contains(log, "--trunk8 --head8 --head-screen --mtp [1] --mtp-hot [32768] --copy [32]"));
+    NIBBLER_VERIFY(contains(log, "--prompt-a8 [2] --prompt-moe4 --kv8 --moe-sparse"));
+    NIBBLER_VERIFY(!contains(log, "--w4-file"));
+    NIBBLER_VERIFY(!controller.restartNeeded());
+
+    // A setting changed: a restart is needed, as for the Qwen server.
+    MistralSettings s = controller.mistralSettings();
+    s.mtp = 2;
+    NIBBLER_VERIFY(controller.saveMistralSettings(s));
+    NIBBLER_VERIFY(controller.restartNeeded());
+
+    // And back to Qwen.
+    NIBBLER_VERIFY(controller.switchTo(ServerKind::Qwen));
+    NIBBLER_VERIFY(runUntil([&] {
+        return !controller.switching() && controller.status().state == ServerState::Running
+            && controller.kind() == ServerKind::Qwen;
+    }));
+    two.track(controller);
+    NIBBLER_COMPARE(controller.servingPort(), two.qwenPort);
+    NIBBLER_COMPARE(Http::get("http://127.0.0.1:" + std::to_string(two.nanoPort) + "/health").status, 0);
+
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+}
+
+NIBBLER_TEST_CASE(aSwitchToAServerWithoutItsModelSaysWhy)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setMistralModelFolder(two.path() + "/gone");
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(controller.switchTo(ServerKind::Mistral));
+    NIBBLER_VERIFY(!controller.switching());
+    NIBBLER_COMPARE(controller.kind(), ServerKind::Mistral);
+    NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
+    NIBBLER_VERIFY(contains(controller.switchError(), "Mistral 5 Nano's model files are not all there"));
+    // A kind that is not installed is no switch at all.
+    NIBBLER_VERIFY(controller.forgetMistral());
+    NIBBLER_VERIFY(!controller.switchTo(ServerKind::Mistral));
+}
+
+NIBBLER_TEST_CASE(aMistralStartThatFailsSaysWhy)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setServerKind("mistral");
+    ServerController controller(two.settings.server());
+    // The checkpoint gone after the check: the server ends at once, with
+    // its own reason.
+    std::filesystem::remove(Paths::toFsPath(two.nanoModel + "/params.json"));
+    writeText(two.nanoModel + "/params.json", "{}");
+    std::filesystem::remove(Paths::toFsPath(two.nanoModel + "/tekken.json"));
+    controller.start();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Failed; }));
+    NIBBLER_VERIFY(contains(controller.status().error, "No Mistral 5 Nano checkpoint"));
+}

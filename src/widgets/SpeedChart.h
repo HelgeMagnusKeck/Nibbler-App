@@ -21,7 +21,8 @@ namespace nibbler {
 //   -----------------------------------------  (the owner's line)
 //
 // The texts keep to the insets (setInsets()): the names and a title
-// between them on the top line, the figures under the names. The lines
+// between them on the top line, the figures under the names, and a
+// subtitle under the title, between the figures. The lines
 // take the whole width, edge to edge, from the top of the band under the
 // figures down; faint dotted rules mark the scale's top and its middle,
 // between the insets. A zero lies on the bottom edge, and the line under
@@ -50,6 +51,10 @@ public:
     // A line centred between the names, in their font and colour.
     void setTitle(const std::string& title);
     const std::string& title() const { return m_title; }
+    // A second line under the title, in its font and colour, between the
+    // figures; elided where it would reach them.
+    void setSubtitle(const std::string& subtitle);
+    const std::string& subtitle() const { return m_subtitle; }
     // The figures, as they are to be read ("52.3"), and their one unit.
     void setValues(const std::string& left, const std::string& right);
     void setUnit(const std::string& unit);
@@ -113,6 +118,7 @@ private:
     Series m_left;
     Series m_right;
     std::string m_title;
+    std::string m_subtitle;
     std::string m_unit;
     double m_floor = 0.0;
     int m_capacity = 0;

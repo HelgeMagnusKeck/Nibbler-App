@@ -1,0 +1,1264 @@
+#define NIBBLER_TEST_SUITE "TestMistralPages"
+// The setup as one wizard for both servers -- the choice of models, the
+// Mistral 5 Nano server's card (its release installed or a folder) and its
+// model's card (downloaded or a folder) beside the Qwen server's, Back,
+// Cancel, the active model -- and the Mistral server's settings page,
+// against the stand-in server (tests/fake_nibbler) in its Nano mode and
+// loopback stand-ins for GitHub and Hugging Face: nothing here starts a
+// model or reaches the network. With NIBBLER_WIZARD_SHOTS set to a folder,
+// one more case draws every step of the wizard into it, as BMP files.
+#include "TwoServers.h"
+
+#include "LoopbackHttpServer.h"
+#include "NibblerTest.h"
+
+#include "app/MainWindow.h"
+#include "app/MistralSettingsPage.h"
+#include "app/HomePage.h"
+#include "app/MistralSetupCards.h"
+#include "app/NibblerApp.h"
+#include "app/ServerController.h"
+#include "app/Services.h"
+#include "app/SetupPage.h"
+#include "core/MainThread.h"
+#include "core/settings/SettingsManager.h"
+#include "core/utils/Sha256.h"
+#include "server/ConsoleProgram.h"
+#include "theme/ThemeManager.h"
+#include "ui/Application.h"
+#include "widgets/CheckBox.h"
+#include "widgets/Label.h"
+#include "widgets/NavigationView.h"
+#include "widgets/PushButton.h"
+#include "widgets/StepIndicator.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <string>
+#include <thread>
+
+#ifdef _WIN32
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "user32.lib")
+#endif
+
+using namespace nibbler;
+using nibbler::test::LoopbackHttpServer;
+using nibbler::test::TwoServers;
+using nibbler::test::runUntil;
+using nibbler::test::writeText;
+
+namespace {
+
+std::unique_ptr<Application> application;
+
+bool contains(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
+
+// GitHub without a release: what the private repository answers.
+LoopbackHttpServer::Handler noRelease()
+{
+    return [](const LoopbackHttpServer::Request&) {
+        LoopbackHttpServer::Reply reply;
+        reply.status = 404;
+        reply.contentType = "application/json";
+        reply.body = R"({"message": "Not Found"})";
+        return reply;
+    };
+}
+
+// What the PC check found, all of it fine.
+std::vector<PcCheckItem> passingPc()
+{
+    PcCheckItem item;
+    item.id = "arm64";
+    item.name = "Windows on Arm";
+    item.status = PcCheckItem::Status::Ok;
+    item.value = "ARM64";
+    return { item };
+}
+
+std::string fileText(const std::string& path)
+{
+    std::string text;
+    Paths::readFile(path, &text);
+    return text;
+}
+
+// A Mistral server package as the release script lays it out: the stand-in
+// as its program, told it is the Nano server by fake-nano beside it, zipped
+// with Windows' tar. The zip's path; empty where tar failed.
+std::string makeMistralPackage(const std::string& dir, const std::string& version)
+{
+    const std::string top = "Nibbler-Mistral-" + version + "-win-arm64";
+    const std::string base = dir + "/package-src";
+    const char* required[] = { "start-nibbler.ps1", "stop-nibbler.ps1", "banner.ps1", "Start Nibbler.cmd",
+                               "Stop Nibbler.cmd", "uninstall.ps1", "Uninstall Nibbler.cmd", "LICENSE",
+                               "THIRD-PARTY-NOTICES.md" };
+    for (const char* name : required)
+        writeText(base + "/" + top + "/" + name, std::string(name) + " of " + version + "\r\n");
+    writeText(base + "/" + top + "/models.json", "{\"format\": 1, \"files\": []}");
+    writeText(base + "/" + top + "/package.json",
+              "{\"name\": \"Nibbler\", \"version\": \"" + version + "\", \"bin\": [\"fake-nano\", \"nibbler.exe\"]}");
+    writeText(base + "/" + top + "/bin/fake-nano", "");
+    std::error_code error;
+    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE),
+                               Paths::toFsPath(base + "/" + top + "/bin/nibbler.exe"), error);
+    if (error)
+        return {};
+    ConsoleProgram::Options options;
+    options.captureErrors = true;
+    options.workingDir = base;
+    const ConsoleProgram::Result tar = ConsoleProgram::run(ConsoleProgram::systemProgram("tar.exe"),
+                                                           { "-a", "-cf", "../package.zip", top }, options);
+    return tar.ok() ? dir + "/package.zip" : std::string();
+}
+
+// GitHub with one Mistral server release: /latest its JSON, /download/...
+// its files. `digest`: the asset's SHA-256 as GitHub gives it ("" for
+// none, and then the release's SHA256SUMS has it).
+struct MistralGitHub {
+    std::string zip;
+    std::string version = "0.5.0";
+    std::string digest;
+    // Set: the package's download waits until it is cleared.
+    std::atomic<bool> held { false };
+    std::unique_ptr<LoopbackHttpServer> server;
+
+    ~MistralGitHub()
+    {
+        held = false;
+        server.reset();
+    }
+
+    MistralGitHub(const std::string& zipPath, std::string sha256, bool withDigest)
+        : zip(fileText(zipPath))
+    {
+        digest = withDigest ? sha256 : std::string();
+        const std::string sums = sha256 + " *Nibbler-Mistral-" + version + "-win-arm64.zip\n";
+        server = std::make_unique<LoopbackHttpServer>([this, sums](const LoopbackHttpServer::Request& request) {
+            LoopbackHttpServer::Reply reply;
+            const std::string name = "Nibbler-Mistral-" + version + "-win-arm64.zip";
+            if (request.path == "/latest") {
+                reply.contentType = "application/json";
+                reply.body = "{\"tag_name\":\"v" + version + "\",\"html_url\":\"" + server->url("/page")
+                           + "\",\"published_at\":\"2026-12-21T10:00:00Z\",\"assets\":[{\"name\":\"" + name
+                           + "\",\"size\":" + std::to_string(zip.size()) + ",\"browser_download_url\":\""
+                           + server->url("/download/" + name) + "\""
+                           + (digest.empty() ? std::string() : ",\"digest\":\"sha256:" + digest + "\"")
+                           + "},{\"name\":\"SHA256SUMS\",\"size\":" + std::to_string(sums.size())
+                           + ",\"browser_download_url\":\"" + server->url("/download/SHA256SUMS") + "\"}]}";
+            } else if (request.path == "/download/SHA256SUMS") {
+                reply.contentType = "text/plain";
+                reply.body = sums;
+            } else if (request.path == "/download/" + name) {
+                while (held)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                reply.contentType = "application/zip";
+                reply.body = zip;
+            } else {
+                reply.status = 404;
+            }
+            return reply;
+        });
+    }
+};
+
+// Hugging Face with a small Mistral checkpoint at /<repo>/resolve/<commit>/<path>,
+// and the manifest of it.
+struct MistralHub {
+    std::map<std::string, std::string> files;
+    ModelManifest manifest;
+    // Set: every file waits until it is cleared.
+    std::atomic<bool> held { false };
+    std::unique_ptr<LoopbackHttpServer> server;
+
+    ~MistralHub()
+    {
+        held = false;
+        server.reset();
+    }
+
+    // `wrongHash`: the manifest's hash of the shard is not its bytes'.
+    explicit MistralHub(bool wrongHash = false)
+    {
+        files["params.json"] = R"({"dim": 4096})";
+        files["tekken.json"] = R"({"config": {}})";
+        files["consolidated-00001-of-00001.safetensors"] = std::string(6000, 'm');
+        manifest.format = 1;
+        for (const auto& [name, bytes] : files) {
+            ModelFile file;
+            file.dir = MistralModel::kDir;
+            file.name = name;
+            file.size = static_cast<int64_t>(bytes.size());
+            file.sha256 = wrongHash && name.find("safetensors") != std::string::npos
+                            ? std::string(64, 'a')
+                            : Sha256::hex(bytes.data(), bytes.size());
+            file.repo = MistralModel::kRepo;
+            file.commit = MistralModel::kCommit;
+            file.path = name;
+            manifest.files.push_back(file);
+        }
+        server = std::make_unique<LoopbackHttpServer>([this](const LoopbackHttpServer::Request& request) {
+            while (held)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            LoopbackHttpServer::Reply reply;
+            const std::string prefix = std::string("/") + MistralModel::kRepo + "/resolve/" + MistralModel::kCommit + "/";
+            const auto found = request.path.rfind(prefix, 0) == 0 ? files.find(request.path.substr(prefix.size()))
+                                                                  : files.end();
+            if (found == files.end()) {
+                reply.status = 404;
+                return reply;
+            }
+            reply.body = found->second;
+            return reply;
+        });
+    }
+
+    void serve(ServerController& controller) const
+    {
+        controller.setMistralManifest(manifest);
+        controller.setMistralModelBaseUrl(server->url(""));
+    }
+};
+
+template <typename T>
+void collect(Widget* root, std::vector<T*>& found)
+{
+    for (Widget* child : root->children()) {
+        if (auto* match = dynamic_cast<T*>(child))
+            found.push_back(match);
+        collect(child, found);
+    }
+}
+
+bool shown(const Widget* widget, const Widget* root)
+{
+    for (const Widget* w = widget; w; w = w->parentWidget()) {
+        if (w->isHidden())
+            return false;
+        if (w == root)
+            return true;
+    }
+    return false;
+}
+
+// The first button saying `text` that is on show under `root`.
+PushButton* shownButton(Widget* root, const std::string& text)
+{
+    std::vector<PushButton*> buttons;
+    collect(root, buttons);
+    for (PushButton* b : buttons)
+        if (b->text() == text && shown(b, root))
+            return b;
+    return nullptr;
+}
+
+bool labelShown(Widget* root, const std::string& part)
+{
+    std::vector<Label*> labels;
+    collect(root, labels);
+    for (Label* label : labels)
+        if (contains(label->text(), part) && shown(label, root))
+            return true;
+    return false;
+}
+
+// A NibblerApp on the two servers' settings, GitHub's releases at loopback
+// stand-ins that have none (Qwen's and Mistral's).
+struct App {
+    MainWindow window;
+    LoopbackHttpServer github { noRelease() };
+    std::unique_ptr<NibblerApp> app;
+
+    explicit App(TwoServers& two)
+    {
+        app = std::make_unique<NibblerApp>(&window, nullptr, two.settings.server());
+        app->controller()->setReleaseUrl(github.url("/qwen"));
+        app->controller()->setMistralReleaseUrl(github.url("/mistral"));
+    }
+    ~App() { app->shutdown(); }
+
+    // The This PC step through: the page's own check left to end, its
+    // answer made up.
+    bool passPc()
+    {
+        ServerController* controller = app->controller();
+        if (!runUntil([controller] { return !controller->pcCheckRunning(); }))
+            return false;
+        controller->setPcCheck(passingPc());
+        return app->setup()->canGoOn();
+    }
+};
+
+// A SetupPage on its own, as Home opens it, on the two servers' settings.
+struct Page {
+    LoopbackHttpServer github { noRelease() };
+    ServerController controller;
+    SetupPage page;
+
+    explicit Page(TwoServers& two)
+        : controller(two.settings.server())
+        , page(&controller, two.settings.server(), nullptr)
+    {
+        controller.setReleaseUrl(github.url("/qwen"));
+        controller.setMistralReleaseUrl(github.url("/mistral"));
+        page.setGeometry(Rect(0, 0, 900, 788));
+    }
+
+    bool passPc()
+    {
+        if (!runUntil([this] { return !controller.pcCheckRunning(); }))
+            return false;
+        controller.setPcCheck(passingPc());
+        return page.canGoOn();
+    }
+};
+
+} // namespace
+
+NIBBLER_INIT_TEST_CASE()
+{
+    MainThread::adopt();
+    Services::instance().initialize();
+    ThemeManager::instance().attachSettings(Services::instance().settings()->personalization());
+    application = std::make_unique<Application>("Nibbler test", Size(1000, 800));
+}
+
+NIBBLER_CLEANUP_TEST_CASE()
+{
+    application.reset();
+    Services::instance().shutdown();
+}
+
+// The first step: a card for each model, those installed ticked (Qwen where
+// none is); none ticked, Next waits and says why; the steps' names follow
+// what is ticked.
+NIBBLER_TEST_CASE(theChooseStepTakesQwenMistralOrBothButNotNone)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ChooseStep);
+    // The Qwen server is there (its model not yet): ticked; Mistral not.
+    NIBBLER_VERIFY(page.ticked(ServerKind::Qwen));
+    NIBBLER_VERIFY(!page.ticked(ServerKind::Mistral));
+    NIBBLER_VERIFY(page.canGoOn());
+    NIBBLER_COMPARE(page.stepNames(),
+                    (std::vector<std::string>{ "Choose models", "This PC", "Server", "Model", "Done" }));
+    // No Back on the first step; no Cancel without an installation to go
+    // back to.
+    NIBBLER_VERIFY(!shownButton(&page, "Back"));
+    NIBBLER_VERIFY(!shownButton(&page, "Cancel"));
+    NIBBLER_VERIFY(!page.canCancel());
+
+    // None: Next waits, and the line beside it says why.
+    page.tick(ServerKind::Qwen, false);
+    NIBBLER_VERIFY(!page.canGoOn());
+    NIBBLER_COMPARE(page.waitingText(), std::string("Tick at least one model to go on."));
+    NIBBLER_VERIFY(labelShown(&page, "Tick at least one model"));
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ChooseStep);
+
+    // Both: the steps carry both.
+    page.tick(ServerKind::Qwen, true);
+    page.tick(ServerKind::Mistral, true);
+    NIBBLER_VERIFY(page.canGoOn());
+    NIBBLER_VERIFY(page.waitingText().empty());
+    NIBBLER_COMPARE(page.stepNames(),
+                    (std::vector<std::string>{ "Choose models", "This PC", "Servers", "Models", "Done" }));
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::PcStep);
+    // This PC: Mistral 5 Nano's own need said too.
+    NIBBLER_VERIFY(fixture.passPc());
+    page.activateLayout();
+    NIBBLER_VERIFY(labelShown(&page, "Mistral 5 Nano needs a 64 GB GPU share"));
+    // Back: the choice again, as ticked.
+    page.clickBack();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ChooseStep);
+    NIBBLER_VERIFY(page.ticked(ServerKind::Mistral));
+    // Nothing kept by the choice itself.
+    NIBBLER_VERIFY(!two.settings.server()->setupDone());
+    NIBBLER_COMPARE(fixture.controller.kind(), ServerKind::Qwen);
+}
+
+// Mistral 5 Nano alone: its server card (no release in public: the folder,
+// checked) and its model card (a folder, checked), each done once it is;
+// the Models step's Next keeps the folders and makes it the active model;
+// Finish loads it.
+NIBBLER_TEST_CASE(theMistralSetupChecksBothFoldersBeforeItKeepsThem)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    MistralSetupCards* mistral = page.mistral();
+    page.tick(ServerKind::Qwen, false);
+    page.tick(ServerKind::Mistral, true);
+    page.clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ServerStep);
+    page.activateLayout();
+    // Its card alone, under the step's own title.
+    NIBBLER_VERIFY(labelShown(&page, "Install the Mistral 5 Nano server"));
+    NIBBLER_VERIFY(!labelShown(&page, "Install location"));
+
+    // No release in public: said so, and the folder offered instead.
+    NIBBLER_VERIFY(runUntil([&] { return fixture.controller.mistralReleaseKnown(); }));
+    NIBBLER_VERIFY(fixture.controller.mistralRelease().none);
+    NIBBLER_VERIFY(contains(mistral->releaseText(), "No public Mistral 5 Nano server release yet"));
+    NIBBLER_COMPARE(mistral->serverSource(), MistralSetupCards::Source::Folder);
+    NIBBLER_VERIFY(mistral->errorText().empty());
+    NIBBLER_VERIFY(!page.canGoOn());
+    NIBBLER_COMPARE(page.waitingText(), std::string("Choose a folder for the Mistral 5 Nano server."));
+
+    // A folder without the server: said so.
+    mistral->useServerFolder(two.path() + "/nothing");
+    NIBBLER_VERIFY(runUntil([&] { return !mistral->probing(); }));
+    NIBBLER_VERIFY(!mistral->serverOk());
+    NIBBLER_VERIFY(contains(mistral->serverText(), "There is no"));
+    NIBBLER_VERIFY(contains(page.waitingText(), "choose another"));
+    // The Qwen server's program is not the Mistral one.
+    mistral->useServerFolder(two.qwenRoot);
+    NIBBLER_VERIFY(runUntil([&] { return !mistral->probing(); }));
+    NIBBLER_VERIFY(!mistral->serverOk());
+    // The stand-in as Nano, in its folder's bin: its version, and the card
+    // done.
+    mistral->useServerFolder(two.nanoFolder);
+    NIBBLER_VERIFY(runUntil([&] { return !mistral->probing(); }));
+    NIBBLER_VERIFY(mistral->serverOk());
+    NIBBLER_VERIFY(contains(mistral->serverText(), "The Mistral 5 Nano server 0.4.8."));
+    NIBBLER_VERIFY(!mistral->serverChoiceOpen());
+    page.activateLayout();
+    NIBBLER_VERIFY(labelShown(&page, "Mistral 5 Nano server 0.4.8 is installed"));
+    NIBBLER_VERIFY(page.canGoOn());
+    // Change opens the choice again; "Keep it as it is" closes it.
+    mistral->changeServer(true);
+    NIBBLER_VERIFY(mistral->serverChoiceOpen());
+    NIBBLER_VERIFY(page.canGoOn());
+    mistral->changeServer(false);
+    NIBBLER_VERIFY(!mistral->serverChoiceOpen());
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ModelStep);
+
+    // The download where it can be had, to begin with; a folder without
+    // the files, then the one with them.
+    NIBBLER_COMPARE(mistral->modelSource(), MistralSetupCards::Source::Download);
+    NIBBLER_VERIFY(contains(page.waitingText(), "Download Mistral 5 Nano's model"));
+    mistral->useModelFolder(two.path() + "/empty");
+    NIBBLER_VERIFY(!mistral->modelOk());
+    NIBBLER_VERIFY(!page.canGoOn());
+    mistral->useModelFolder(two.nanoModel);
+    NIBBLER_VERIFY(mistral->modelOk());
+    NIBBLER_VERIFY(contains(mistral->modelText(), "1 file"));
+    NIBBLER_VERIFY(!mistral->modelChoiceOpen());
+    NIBBLER_VERIFY(page.canGoOn());
+
+    // Next: kept where they are, the setup marked done; the Qwen server has
+    // no model here, so Mistral 5 Nano is the active model already.
+    int kept = 0;
+    ScopedConnection keptConnection = page.progressKept.connect([&kept] { ++kept; });
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::DoneStep);
+    NIBBLER_COMPARE(kept, 1);
+    NIBBLER_VERIFY(two.settings.server()->setupDone());
+    NIBBLER_COMPARE(two.settings.server()->mistralServerFolder(), two.nanoFolder);
+    NIBBLER_COMPARE(two.settings.server()->mistralModelFolder(), two.nanoModel);
+    NIBBLER_COMPARE(fixture.controller.kind(), ServerKind::Mistral);
+    // Done: no choice of active model (the Qwen model is not there), what
+    // Mistral 5 Nano takes of the memory said instead of a check.
+    page.activateLayout();
+    NIBBLER_VERIFY(!page.activeModelShown());
+    NIBBLER_VERIFY(labelShown(&page, "Mistral 5 Nano takes about 55 to 61 GB"));
+
+    bool loadNow = false;
+    int finished = 0;
+    ScopedConnection connection = page.finished.connect([&](bool load) {
+        ++finished;
+        loadNow = load;
+    });
+    page.clickNext();
+    NIBBLER_COMPARE(finished, 1);
+    NIBBLER_VERIFY(loadNow);
+    NIBBLER_COMPARE(fixture.controller.kind(), ServerKind::Mistral);
+    NIBBLER_VERIFY(fixture.controller.installation().isMistral());
+    NIBBLER_VERIFY(fixture.controller.installation().ready());
+    NIBBLER_COMPARE(fixture.controller.status().state, ServerState::Stopped);
+}
+
+NIBBLER_TEST_CASE(theMistralServersReleaseIsInstalledBesideTheQwenServer)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    const std::string zip = makeMistralPackage(two.path(), "0.5.0");
+    NIBBLER_VERIFY(!zip.empty());
+    const std::string bytes = fileText(zip);
+    const std::string sha = Sha256::hex(bytes.data(), bytes.size());
+    // No digest on the asset: the SHA-256 from the release's SHA256SUMS.
+    MistralGitHub github(zip, sha, false);
+    ServerController controller(two.settings.server());
+    controller.setMistralReleaseUrl(github.server->url("/latest"));
+    // The cards' widgets outlive the cards, as on the setup page.
+    Widget parent;
+    MistralSetupCards cards(&controller, two.settings.server(), nullptr);
+    cards.buildServerCard(&parent);
+    cards.reset();
+    cards.enterServers();
+    // The download is the choice to begin with.
+    NIBBLER_COMPARE(cards.serverSource(), MistralSetupCards::Source::Download);
+    NIBBLER_VERIFY(runUntil([&] { return controller.mistralReleaseKnown(); }));
+    NIBBLER_VERIFY(controller.mistralRelease().release.has_value());
+    NIBBLER_COMPARE(controller.mistralRelease().release->zipSha256, sha);
+    NIBBLER_VERIFY(contains(cards.releaseText(), "Version 0.5.0"));
+    NIBBLER_VERIFY(contains(cards.serverWaiting(), "Install the Mistral 5 Nano server"));
+    NIBBLER_VERIFY(!cards.serverReady());
+
+    int finished = 0;
+    bool ok = false;
+    ScopedConnection connection = controller.mistralInstallFinished.connect([&](const PackageResult& result) {
+        ++finished;
+        ok = result.ok;
+    });
+    cards.installServer();
+    NIBBLER_VERIFY(runUntil([&] { return finished == 1; }));
+    NIBBLER_VERIFY(ok);
+    // Beside the Qwen server's folder, its program probed as the Nano one.
+    const std::string root = controller.mistralRoot();
+    NIBBLER_COMPARE(root, ModelFolder::normalized(two.path() + "/Nibbler-Mistral"));
+    NIBBLER_VERIFY(Paths::isFile(root + "/bin/nibbler.exe"));
+    NIBBLER_COMPARE(two.settings.server()->mistralServerFolder(), root);
+    NIBBLER_VERIFY(runUntil([&] { return !cards.probing(); }));
+    NIBBLER_VERIFY(cards.serverOk());
+    NIBBLER_VERIFY(cards.serverReady());
+    NIBBLER_VERIFY(!cards.serverChoiceOpen());
+    // The Qwen server is untouched, and still the one that runs.
+    NIBBLER_COMPARE(controller.kind(), ServerKind::Qwen);
+    NIBBLER_VERIFY(Paths::isFile(two.qwenRoot + "/bin/nibbler.exe"));
+}
+
+NIBBLER_TEST_CASE(aReleaseWhosePackageFailsItsChecksumInstallsNothing)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    const std::string zip = makeMistralPackage(two.path(), "0.5.0");
+    NIBBLER_VERIFY(!zip.empty());
+    MistralGitHub github(zip, std::string(64, 'a'), true);
+    ServerController controller(two.settings.server());
+    controller.setMistralReleaseUrl(github.server->url("/latest"));
+    // The cards' widgets outlive the cards, as on the setup page.
+    Widget parent;
+    MistralSetupCards cards(&controller, two.settings.server(), nullptr);
+    cards.buildServerCard(&parent);
+    cards.reset();
+    cards.enterServers();
+    NIBBLER_VERIFY(runUntil([&] { return controller.mistralReleaseKnown(); }));
+    NIBBLER_VERIFY(controller.mistralRelease().release.has_value());
+    int finished = 0;
+    ScopedConnection connection = controller.mistralInstallFinished.connect([&](const PackageResult&) { ++finished; });
+    cards.installServer();
+    NIBBLER_VERIFY(runUntil([&] { return finished == 1; }));
+    NIBBLER_VERIFY(!cards.errorText().empty());
+    NIBBLER_VERIFY(!cards.serverOk());
+    NIBBLER_VERIFY(!cards.serverReady());
+    NIBBLER_VERIFY(!Paths::isFile(controller.mistralRoot() + "/bin/nibbler.exe"));
+    NIBBLER_VERIFY(two.settings.server()->mistralServerFolder().empty());
+}
+
+NIBBLER_TEST_CASE(theMistralModelIsDownloadedIntoAFolderOfItsOwn)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    MistralHub hub;
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    LoopbackHttpServer github(noRelease());
+    controller.setMistralReleaseUrl(github.url("/latest"));
+    // The cards' widgets outlive the cards, as on the setup page.
+    Widget parent;
+    MistralSetupCards cards(&controller, two.settings.server(), nullptr);
+    cards.buildModelCard(&parent);
+    cards.reset();
+    NIBBLER_COMPARE(cards.modelSource(), MistralSetupCards::Source::Download);
+    NIBBLER_VERIFY(contains(cards.downloadText(), MistralModel::kRepo));
+    NIBBLER_VERIFY(contains(cards.downloadText(), "3 files"));
+    NIBBLER_VERIFY(!cards.modelReady());
+
+    // A folder picked for it: a folder of the repository's name in it.
+    cards.useDownloadFolder(two.path() + "/Models");
+    const std::string target = ModelFolder::normalized(two.path() + "/Models/" + MistralModel::kFolderName);
+    NIBBLER_COMPARE(cards.downloadTarget(), target);
+    int finished = 0;
+    bool ok = false;
+    ScopedConnection connection = controller.mistralModelFinished.connect([&](const ModelInstallResult& result) {
+        ++finished;
+        ok = result.ok;
+    });
+    cards.downloadModel();
+    NIBBLER_VERIFY(runUntil([&] { return finished == 1; }));
+    NIBBLER_VERIFY(ok);
+    NIBBLER_COMPARE(fileText(target + "/params.json"), hub.files["params.json"]);
+    NIBBLER_COMPARE(two.settings.server()->mistralModelFolder(), target);
+    NIBBLER_VERIFY(cards.modelOk());
+    NIBBLER_VERIFY(cards.modelReady());
+    NIBBLER_VERIFY(!cards.modelChoiceOpen());
+    NIBBLER_VERIFY(controller.inspectMistralModel(target).complete());
+    // That folder picked again: the folder itself, the files in it.
+    NIBBLER_COMPARE(controller.mistralModelFolderFor(target), target);
+}
+
+NIBBLER_TEST_CASE(aDownloadedShardWithTheWrongHashIsNotKept)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    MistralHub hub(true);
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    // The cards' widgets outlive the cards, as on the setup page.
+    Widget parent;
+    MistralSetupCards cards(&controller, two.settings.server(), nullptr);
+    cards.buildModelCard(&parent);
+    cards.reset();
+    int finished = 0;
+    ScopedConnection connection = controller.mistralModelFinished.connect([&](const ModelInstallResult&) { ++finished; });
+    cards.downloadModel();
+    NIBBLER_VERIFY(runUntil([&] { return finished == 1; }));
+    NIBBLER_VERIFY(!cards.errorText().empty());
+    NIBBLER_VERIFY(!cards.modelOk());
+    NIBBLER_VERIFY(!cards.modelReady());
+    NIBBLER_VERIFY(two.settings.server()->mistralModelFolder().empty());
+}
+
+// One job at a time: a download asked for while another job runs waits
+// for it and starts by itself -- the Mistral model's behind the Mistral
+// server's install, the Qwen model's behind the Mistral model's download.
+NIBBLER_TEST_CASE(aSecondJobWaitsForTheFirstAndStartsByItself)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    const std::string zip = makeMistralPackage(two.path(), "0.5.0");
+    NIBBLER_VERIFY(!zip.empty());
+    const std::string bytes = fileText(zip);
+    MistralGitHub github(zip, Sha256::hex(bytes.data(), bytes.size()), true);
+    MistralHub hub;
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    ServerController& controller = fixture.controller;
+    controller.setMistralReleaseUrl(github.server->url("/latest"));
+    hub.serve(controller);
+    MistralSetupCards* mistral = page.mistral();
+    page.tick(ServerKind::Mistral, true);
+    page.clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ServerStep);
+    NIBBLER_VERIFY(runUntil([&] { return controller.mistralReleaseKnown(); }));
+
+    // The server's package held at GitHub: its model's download waits.
+    github.held = true;
+    mistral->installServer();
+    NIBBLER_VERIFY(controller.mistralInstallRunning());
+    mistral->downloadModel();
+    NIBBLER_VERIFY(mistral->downloadQueued());
+    NIBBLER_VERIFY(!controller.mistralModelInstallRunning());
+    github.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return !mistral->downloadQueued() && !controller.installing(); }));
+    NIBBLER_VERIFY(mistral->serverOk() || runUntil([&] { return mistral->serverOk(); }));
+    NIBBLER_VERIFY(runUntil([&] { return mistral->modelOk(); }));
+
+    // Again with the model's files held at Hugging Face, and the Qwen
+    // model's folder asked for meanwhile: it waits, then goes in.
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ModelStep);
+    mistral->changeModel(true);
+    mistral->useDownloadFolder(two.path() + "/Other");
+    hub.held = true;
+    mistral->downloadModel();
+    NIBBLER_VERIFY(controller.mistralModelInstallRunning());
+    page.useModelFolder(two.path() + "/source");
+    NIBBLER_VERIFY(runUntil([&] { return !controller.modelSourceScanning(); }));
+    page.activateLayout();
+    PushButton* use = shownButton(&page, "Use these files");
+    if (!use)
+        use = shownButton(&page, "Use this folder");
+    NIBBLER_VERIFY(use != nullptr);
+    use->clicked.emit();
+    NIBBLER_VERIFY(contains(page.waitingText(), "Qwen4-35B-A3B's download starts once the other one is done"));
+    NIBBLER_VERIFY(!controller.installation().modelsComplete());
+    hub.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return controller.installation().modelsComplete() && !controller.installing(); }));
+    NIBBLER_VERIFY(mistral->modelOk());
+    NIBBLER_VERIFY(page.canGoOn());
+}
+
+// Both: every step carries both models' cards, each step through once both
+// are; Back walks every step back to the choice; the Done step asks for the
+// active model, and Finish makes it the one that starts.
+NIBBLER_TEST_CASE(bothModelsShareEveryStepAndDoneAsksForTheActiveModel)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    App fixture(two);
+    NibblerApp& app = *fixture.app;
+    SetupPage* setup = app.setup();
+    ServerController* controller = app.controller();
+    app.start();
+    // A first start: the setup, on the choice.
+    NIBBLER_VERIFY(!setup->isHidden());
+    NIBBLER_COMPARE(setup->currentStep(), SetupPage::ChooseStep);
+    setup->tick(ServerKind::Mistral, true);
+    setup->clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    setup->clickNext();
+
+    // Servers: the Qwen server (there) and the Mistral server's card, each
+    // under its name; Next waits for the Mistral one.
+    NIBBLER_COMPARE(setup->currentStep(), SetupPage::ServerStep);
+    setup->activateLayout();
+    NIBBLER_VERIFY(labelShown(setup, "Install the servers"));
+    NIBBLER_VERIFY(labelShown(setup, "Nibbler server 0.4.10 is installed"));
+    NIBBLER_VERIFY(runUntil([&] { return controller->mistralReleaseKnown(); }));
+    setup->activateLayout();
+    NIBBLER_VERIFY(labelShown(setup, "No public Mistral 5 Nano server release yet"));
+    NIBBLER_VERIFY(!setup->canGoOn());
+    NIBBLER_VERIFY(contains(setup->waitingText(), "Mistral 5 Nano server"));
+    setup->mistral()->useServerFolder(two.nanoFolder);
+    NIBBLER_VERIFY(runUntil([&] { return setup->mistral()->serverReady(); }));
+    NIBBLER_VERIFY(setup->canGoOn());
+    setup->clickNext();
+
+    // Models: both cards; Next once both are in place.
+    NIBBLER_COMPARE(setup->currentStep(), SetupPage::ModelStep);
+    setup->activateLayout();
+    NIBBLER_VERIFY(labelShown(setup, "Get the models"));
+    NIBBLER_VERIFY(contains(setup->waitingText(), "Qwen4-35B-A3B"));
+    NIBBLER_VERIFY(two.installQwenModel(*controller));
+    NIBBLER_VERIFY(contains(setup->waitingText(), "Mistral 5 Nano"));
+    setup->mistral()->useModelFolder(two.nanoModel);
+    NIBBLER_VERIFY(setup->canGoOn());
+    setup->clickNext();
+
+    // Done: the active model asked for, Qwen to begin with; kept already.
+    NIBBLER_COMPARE(setup->currentStep(), SetupPage::DoneStep);
+    NIBBLER_VERIFY(two.settings.server()->setupDone());
+    NIBBLER_COMPARE(two.settings.server()->mistralServerFolder(), two.nanoFolder);
+    NIBBLER_VERIFY(setup->activeModelShown());
+    NIBBLER_COMPARE(setup->activeModel(), ServerKind::Qwen);
+    NIBBLER_COMPARE(controller->kind(), ServerKind::Qwen);
+
+    // Back through every step to the choice, and on again.
+    for (const SetupPage::Step step : { SetupPage::ModelStep, SetupPage::ServerStep, SetupPage::PcStep,
+                                        SetupPage::ChooseStep }) {
+        setup->clickBack();
+        NIBBLER_COMPARE(setup->currentStep(), step);
+    }
+    NIBBLER_VERIFY(setup->ticked(ServerKind::Qwen) && setup->ticked(ServerKind::Mistral));
+    for (int i = 0; i < 4; ++i) {
+        NIBBLER_VERIFY(setup->canGoOn());
+        setup->clickNext();
+    }
+    NIBBLER_COMPARE(setup->currentStep(), SetupPage::DoneStep);
+
+    // Mistral as the active model, nothing loaded now: it is the one that
+    // starts, now and at the next start, and nothing runs.
+    setup->setActiveModel(ServerKind::Mistral);
+    setup->loadNowBox()->setChecked(false);
+    NIBBLER_VERIFY(setup->canGoOn());
+    setup->clickNext();
+    NIBBLER_VERIFY(setup->isHidden());
+    NIBBLER_VERIFY(!app.navigation()->isHidden());
+    NIBBLER_COMPARE(controller->kind(), ServerKind::Mistral);
+    NIBBLER_VERIFY(controller->bothInstalled());
+    NIBBLER_COMPARE(controller->status().state, ServerState::Stopped);
+    ServerController next(two.settings.server());
+    NIBBLER_COMPARE(next.kind(), ServerKind::Mistral);
+}
+
+// Qwen alone: its steps as before (one card a step), and the setup kept
+// only at its Models step's Next.
+NIBBLER_TEST_CASE(qwenAloneRunsItsStepsAsBefore)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    App fixture(two);
+    NibblerApp& app = *fixture.app;
+    SetupPage* setup = app.setup();
+    app.start();
+    NIBBLER_VERIFY(setup->withQwen() && !setup->withMistral());
+    setup->clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    setup->clickNext();
+    setup->activateLayout();
+    NIBBLER_VERIFY(labelShown(setup, "Install the Nibbler server"));
+    NIBBLER_VERIFY(!labelShown(setup, "Mistral 5 Nano"));
+    setup->clickNext();
+    NIBBLER_COMPARE(setup->currentStep(), SetupPage::ModelStep);
+    NIBBLER_COMPARE(setup->waitingText(), std::string("Download the model, or use model files you already have."));
+    NIBBLER_VERIFY(!two.settings.server()->setupDone());
+    NIBBLER_VERIFY(two.installQwenModel(*app.controller()));
+    setup->clickNext();
+    NIBBLER_COMPARE(setup->currentStep(), SetupPage::DoneStep);
+    NIBBLER_VERIFY(two.settings.server()->setupDone());
+    NIBBLER_VERIFY(!setup->activeModelShown());
+    setup->loadNowBox()->setChecked(false);
+    setup->clickNext();
+    NIBBLER_VERIFY(setup->isHidden());
+    NIBBLER_COMPARE(app.controller()->kind(), ServerKind::Qwen);
+}
+
+// Stopped at Done: what is through is kept -- the next start opens on Home
+// -- and Cancel, there once the setup is kept, goes back to Home.
+NIBBLER_TEST_CASE(aCancelKeepsWhatIsThrough)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    {
+        App fixture(two);
+        NibblerApp& app = *fixture.app;
+        app.start();
+        SetupPage* setup = app.setup();
+        setup->tick(ServerKind::Mistral, true);
+        // Nothing set up yet: no Cancel.
+        NIBBLER_VERIFY(!setup->canCancel());
+        setup->clickNext();
+        NIBBLER_VERIFY(fixture.passPc());
+        setup->clickNext();
+        setup->mistral()->useServerFolder(two.nanoFolder);
+        NIBBLER_VERIFY(runUntil([&] { return setup->mistral()->serverReady(); }));
+        setup->clickNext();
+        NIBBLER_VERIFY(two.installQwenModel(*app.controller()));
+        setup->mistral()->useModelFolder(two.nanoModel);
+        setup->clickNext();
+        NIBBLER_COMPARE(setup->currentStep(), SetupPage::DoneStep);
+        // Kept: Cancel now, Home on the Qwen server, Mistral there beside it.
+        NIBBLER_VERIFY(setup->canCancel());
+        setup->clickCancel();
+        NIBBLER_VERIFY(setup->isHidden());
+        NIBBLER_VERIFY(!app.navigation()->isHidden());
+        NIBBLER_VERIFY(two.settings.server()->setupDone());
+        NIBBLER_COMPARE(app.controller()->kind(), ServerKind::Qwen);
+        NIBBLER_VERIFY(app.controller()->installation().ready());
+        NIBBLER_VERIFY(app.controller()->kindInstalled(ServerKind::Mistral));
+    }
+    // The next start opens normally: no setup (and no model loaded here,
+    // which would leave the stand-in running).
+    two.settings.server()->setStartOnLaunch(false);
+    App again(two);
+    again.app->start();
+    NIBBLER_VERIFY(again.app->setup()->isHidden());
+    NIBBLER_VERIFY(!again.app->navigation()->isHidden());
+}
+
+NIBBLER_TEST_CASE(anExistingInstallationOpensOnHome)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    App fixture(two);
+    fixture.app->start();
+    NIBBLER_VERIFY(fixture.app->setup()->isHidden());
+    NIBBLER_VERIFY(!fixture.app->navigation()->isHidden());
+}
+
+// A returning user with Qwen set up: Home's "Add" opens the same wizard on
+// the choice, both ticked, Qwen marked installed; each step's Qwen cards
+// say they are done, and only Mistral's ask for something.
+NIBBLER_TEST_CASE(homesAddOpensTheWizardWithMistralTickedBesideTheInstalledQwen)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    App fixture(two);
+    NibblerApp& app = *fixture.app;
+    NIBBLER_VERIFY(two.installQwenModel(*app.controller()));
+    app.start();
+    NIBBLER_VERIFY(app.setup()->isHidden());
+    app.home()->addMistralRequested.emit();
+    SetupPage* setup = app.setup();
+    NIBBLER_VERIFY(!setup->isHidden());
+    NIBBLER_COMPARE(setup->currentStep(), SetupPage::ChooseStep);
+    NIBBLER_VERIFY(setup->ticked(ServerKind::Qwen));
+    NIBBLER_VERIFY(setup->ticked(ServerKind::Mistral));
+    setup->activateLayout();
+    NIBBLER_VERIFY(labelShown(setup, "Installed"));
+    // An installation to go back to: Cancel from the start.
+    NIBBLER_VERIFY(setup->canCancel());
+    setup->clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    setup->clickNext();
+    // Servers: Qwen's done; the line beside Next is Mistral's.
+    NIBBLER_VERIFY(runUntil([&] { return app.controller()->mistralReleaseKnown(); }));
+    NIBBLER_VERIFY(contains(setup->waitingText(), "Mistral 5 Nano"));
+    setup->mistral()->useServerFolder(two.nanoFolder);
+    NIBBLER_VERIFY(runUntil([&] { return setup->mistral()->serverReady(); }));
+    setup->clickNext();
+    // Models: Qwen's in place; Mistral's asks.
+    setup->activateLayout();
+    NIBBLER_VERIFY(labelShown(setup, "The model is in place"));
+    NIBBLER_VERIFY(contains(setup->waitingText(), "Mistral 5 Nano"));
+    // Cancel: Home, nothing of Mistral kept (its model was not there).
+    setup->clickCancel();
+    NIBBLER_VERIFY(setup->isHidden());
+    NIBBLER_VERIFY(two.settings.server()->mistralModelFolder().empty());
+    NIBBLER_COMPARE(app.controller()->kind(), ServerKind::Qwen);
+}
+
+// Mistral 5 Nano the active model and Qwen ticked: the setup looks at the
+// Qwen installation for its length, and Cancel makes Mistral the active
+// model again.
+NIBBLER_TEST_CASE(theSetupWorksOnQwenAndCancelPutsTheActiveModelBack)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    {
+        ServerController controller(two.settings.server());
+        NIBBLER_VERIFY(two.installQwenModel(controller));
+    }
+    two.settings.server()->setServerKind("mistral");
+    App fixture(two);
+    NibblerApp& app = *fixture.app;
+    app.start();
+    NIBBLER_COMPARE(app.controller()->kind(), ServerKind::Mistral);
+    app.home()->setupRequested.emit();
+    SetupPage* setup = app.setup();
+    // Both there: both ticked.
+    NIBBLER_VERIFY(setup->ticked(ServerKind::Qwen));
+    NIBBLER_VERIFY(setup->ticked(ServerKind::Mistral));
+    setup->clickNext();
+    NIBBLER_COMPARE(app.controller()->kind(), ServerKind::Qwen);
+    NIBBLER_VERIFY(!app.controller()->installation().isMistral());
+    NIBBLER_VERIFY(fixture.passPc());
+    setup->clickNext();
+    // Both servers there: Next at once.
+    NIBBLER_VERIFY(runUntil([&] { return setup->canGoOn(); }));
+    setup->clickCancel();
+    NIBBLER_VERIFY(setup->isHidden());
+    NIBBLER_COMPARE(app.controller()->kind(), ServerKind::Mistral);
+}
+
+// The fixed window: the Servers and Models steps with both models and
+// nothing there yet -- their tallest -- fit the setup's window (900 x 820
+// under a 32 px title bar).
+NIBBLER_TEST_CASE(bothModelsStepsFitTheSetupsWindow)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    page.tick(ServerKind::Mistral, true);
+    page.clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    page.activateLayout();
+    std::cout << "   This PC with the Mistral note: " << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32);
+    page.clickNext();
+    NIBBLER_VERIFY(runUntil([&] { return fixture.controller.mistralReleaseKnown(); }));
+    page.activateLayout();
+    std::cout << "   Servers with both: " << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32);
+    page.mistral()->useServerFolder(two.nanoFolder);
+    NIBBLER_VERIFY(runUntil([&] { return page.mistral()->serverReady(); }));
+    page.clickNext();
+    page.activateLayout();
+    std::cout << "   Models with both: " << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32);
+    page.mistral()->useModelFolder(two.path() + "/empty");
+    page.activateLayout();
+    std::cout << "   and a folder refused: " << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32);
+    NIBBLER_VERIFY(two.installQwenModel(fixture.controller));
+    page.mistral()->useModelFolder(two.nanoModel);
+    page.clickNext();
+    page.activateLayout();
+    std::cout << "   Done with the active model: " << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32);
+}
+
+#ifdef _WIN32
+namespace {
+
+// The window's client area as the screen shows it, to a 32-bit BMP.
+bool captureWindow(Window& window, const std::string& path)
+{
+    const auto hwnd = static_cast<HWND>(window.platformHandleRaw());
+    if (!hwnd)
+        return false;
+    RECT client = {};
+    GetClientRect(hwnd, &client);
+    const int width = client.right - client.left;
+    const int height = client.bottom - client.top;
+    if (width <= 0 || height <= 0)
+        return false;
+    HDC screen = GetDC(nullptr);
+    HDC memory = CreateCompatibleDC(screen);
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old = SelectObject(memory, bitmap);
+    // PW_CLIENTONLY | PW_RENDERFULLCONTENT: what DWM shows of a flip-model
+    // swap chain.
+    const BOOL printed = PrintWindow(hwnd, memory, 0x1 | 0x2);
+    bool ok = false;
+    if (printed && bits) {
+        BITMAPFILEHEADER file = {};
+        file.bfType = 0x4D42;
+        file.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+        const DWORD size = static_cast<DWORD>(width) * static_cast<DWORD>(height) * 4;
+        file.bfSize = file.bfOffBits + size;
+        std::ofstream out(Paths::toFsPath(path), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(&file), sizeof(file));
+        out.write(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(BITMAPINFOHEADER));
+        out.write(static_cast<const char*>(bits), size);
+        ok = static_cast<bool>(out);
+    }
+    SelectObject(memory, old);
+    DeleteObject(bitmap);
+    DeleteDC(memory);
+    ReleaseDC(nullptr, screen);
+    return ok;
+}
+
+// Frames drawn and the queue run for `ms`, so that what is on show settles.
+void settle(int ms = 600)
+{
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < end) {
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        MainThread::drain();
+        Application::instance().requestFrame();
+        Application::instance().renderFrame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+}
+
+} // namespace
+#endif
+
+// Not a test: with NIBBLER_WIZARD_SHOTS set to a folder, every step of the
+// wizard for Qwen alone, Mistral 5 Nano alone, both, and Mistral added
+// beside an installed Qwen, drawn in the setup's window and saved there as
+// BMP files (<case>-<n>-<step>.bmp). Skipped otherwise.
+NIBBLER_TEST_CASE(wizardScreenshots)
+{
+#ifndef _WIN32
+    NIBBLER_SKIP("Windows only");
+#else
+    const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
+    if (!folder || !*folder)
+        NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
+    const std::string out = folder;
+    Paths::makePath(out);
+
+    enum class Case { Qwen, Mistral, Both, Add };
+    for (const Case which : { Case::Qwen, Case::Mistral, Case::Both, Case::Add }) {
+        const std::string name = which == Case::Qwen ? "qwen" : which == Case::Mistral ? "mistral"
+                               : which == Case::Both ? "both"
+                                                     : "add";
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        // Both: a Mistral server release to install (the others: none in
+        // public, as today).
+        const std::string zip = makeMistralPackage(two.path(), "0.5.0");
+        const std::string bytes = fileText(zip);
+        MistralGitHub github(zip, Sha256::hex(bytes.data(), bytes.size()), true);
+        MistralHub hub;
+        if (which == Case::Add) {
+            two.settings.server()->setSetupDone(true);
+            two.settings.server()->setStartOnLaunch(false);
+        }
+        App fixture(two);
+        NibblerApp& app = *fixture.app;
+        SetupPage* setup = app.setup();
+        ServerController* controller = app.controller();
+        hub.serve(*controller);
+        // Qwen's server release as in public: the version installed.
+        LoopbackHttpServer qwenRelease([](const LoopbackHttpServer::Request&) {
+            LoopbackHttpServer::Reply reply;
+            reply.contentType = "application/json";
+            reply.body = "{\"tag_name\":\"v0.4.10\",\"name\":\"Nibbler 0.4.10\",\"html_url\":\"https://example.com/\","
+                         "\"published_at\":\"2026-12-21T10:00:00Z\",\"assets\":[{\"name\":"
+                         "\"Nibbler-0.4.10-win-arm64.zip\",\"size\":1000,\"browser_download_url\":"
+                         "\"https://example.com/none.zip\",\"digest\":\"sha256:"
+                       + std::string(64, 'a') + "\"}]}";
+            return reply;
+        });
+        controller->setReleaseUrl(qwenRelease.url("/latest"));
+        if (which == Case::Both)
+            controller->setMistralReleaseUrl(github.server->url("/latest"));
+        if (which == Case::Add)
+            NIBBLER_VERIFY(two.installQwenModel(*controller));
+        app.start();
+        if (which == Case::Add)
+            app.home()->addMistralRequested.emit();
+        int n = 0;
+        const auto shot = [&](const std::string& step) {
+            settle();
+            const std::string path = out + "/" + name + "-" + std::to_string(++n) + "-" + step + ".bmp";
+            const bool ok = captureWindow(fixture.window, path);
+            std::cout << "   " << (ok ? "saved " : "FAILED ") << path << '\n';
+            NIBBLER_VERIFY(ok);
+        };
+
+        setup->tick(ServerKind::Qwen, which != Case::Mistral);
+        setup->tick(ServerKind::Mistral, which != Case::Qwen);
+        shot("choose");
+        setup->clickNext();
+        // This PC: the machine's own check.
+        NIBBLER_VERIFY(runUntil([&] { return !controller->pcCheckRunning(); }));
+        shot("pc");
+        if (!setup->canGoOn())
+            controller->setPcCheck(passingPc());
+        setup->clickNext();
+        NIBBLER_VERIFY(runUntil([&] {
+            return !controller->releaseFetching() && (which == Case::Qwen || controller->mistralReleaseKnown());
+        }));
+        shot("servers");
+        if (which != Case::Qwen) {
+            if (which == Case::Both) {
+                setup->mistral()->installServer();
+                NIBBLER_VERIFY(runUntil([&] { return setup->mistral()->serverReady(); }));
+            } else {
+                setup->mistral()->useServerFolder(two.nanoFolder);
+                NIBBLER_VERIFY(runUntil([&] { return setup->mistral()->serverReady(); }));
+            }
+            shot("servers-done");
+        }
+        setup->clickNext();
+        shot("models");
+        if (which != Case::Mistral && !controller->installation().ready())
+            NIBBLER_VERIFY(two.installQwenModel(*controller));
+        if (which != Case::Qwen)
+            setup->mistral()->useModelFolder(two.nanoModel);
+        shot("models-done");
+        setup->clickNext();
+        NIBBLER_VERIFY(runUntil([&] { return !controller->memoryCheckRunning(); }));
+        shot("done");
+        setup->loadNowBox()->setChecked(false);
+        setup->clickNext();
+    }
+#endif
+}
+
+NIBBLER_TEST_CASE(theSwitchMakesTheOtherTheDefaultForTheNextStart)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setSetupDone(true);
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(two.installQwenModel(controller));
+    NIBBLER_COMPARE(controller.kind(), ServerKind::Qwen);
+    // Home's and the tray's switch: Mistral starts (the stand-in), and is
+    // the default the next start goes by.
+    NIBBLER_VERIFY(controller.switchTo(ServerKind::Mistral));
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    NIBBLER_COMPARE(ServerController(two.settings.server()).kind(), ServerKind::Mistral);
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    NIBBLER_COMPARE(ServerController(two.settings.server()).kind(), ServerKind::Mistral);
+}
+
+NIBBLER_TEST_CASE(theSettingsPageChecksAndSavesTheStartOptions)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setServerKind("mistral");
+    ServerController controller(two.settings.server());
+    MistralSettingsPage page(&controller);
+    NIBBLER_COMPARE(page.form(), controller.mistralSettings());
+    NIBBLER_VERIFY(!page.canSave());
+
+    // The Qwen server's port: refused, said under the row.
+    page.typeInto("port", std::to_string(two.qwenPort));
+    NIBBLER_VERIFY(!page.canSave());
+    NIBBLER_VERIFY(page.rowInvalid("port"));
+    NIBBLER_VERIFY(contains(page.rowLine("port"), "the Qwen server's"));
+    // Not a number: refused.
+    page.typeInto("port", "80x");
+    NIBBLER_VERIFY(page.rowInvalid("port"));
+    NIBBLER_COMPARE(page.rowLine("port"), std::string("A whole number."));
+    page.typeInto("port", std::to_string(two.nanoPort));
+    NIBBLER_VERIFY(!page.rowInvalid("port"));
+
+    // A row that only acts with another follows it.
+    NIBBLER_VERIFY(page.rowEnabled("headScreen"));
+    page.switchTo("head8", false);
+    NIBBLER_VERIFY(!page.rowEnabled("headScreen"));
+    NIBBLER_VERIFY(!page.rowEnabled("trunk4File"));
+    page.switchTo("trunk4", true);
+    NIBBLER_VERIFY(page.rowEnabled("trunk4File"));
+    page.switchTo("trunk4", false);
+    page.typeInto("mtp", "2");
+
+    NIBBLER_VERIFY(page.canSave());
+    NIBBLER_VERIFY(page.save());
+    const MistralSettings kept = controller.mistralSettings();
+    NIBBLER_VERIFY(!kept.head8);
+    NIBBLER_COMPARE(kept.mtp, 2);
+    NIBBLER_COMPARE(kept.port, two.nanoPort);
+    NIBBLER_VERIFY(contains(page.stateText(), "Saved"));
+
+    // Reset to defaults keeps the network; Discard takes the saved back.
+    page.resetToDefaults();
+    NIBBLER_VERIFY(page.form().head8);
+    NIBBLER_COMPARE(page.form().port, two.nanoPort);
+    page.discard();
+    NIBBLER_VERIFY(!page.form().head8);
+}
+
+NIBBLER_TEST_CASE(theApplicationShowsTheMistralPagesForTheMistralServer)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setSetupDone(true);
+    MainWindow window;
+    NibblerApp app(&window, nullptr, two.settings.server());
+    ServerController* controller = app.controller();
+    NavigationView* nav = app.navigation();
+    const int count = nav->count();
+
+    // The Qwen server: every item there.
+    for (int i = 0; i < count; ++i)
+        NIBBLER_VERIFY(!nav->isItemHidden(i));
+
+    // The Mistral server: the W4 side file and the Model view leave the
+    // navigation, and the first settings section is its page.
+    NIBBLER_VERIFY(controller->setKind(ServerKind::Mistral));
+    NIBBLER_VERIFY(nav->isItemHidden(2));
+    NIBBLER_VERIFY(nav->isItemHidden(count - 1));
+    nav->setSelectedIndex(1);
+    NIBBLER_VERIFY(!app.mistralSettings()->isHidden());
+
+    // Back to Qwen: all there again, its own settings page.
+    NIBBLER_VERIFY(controller->setKind(ServerKind::Qwen));
+    for (int i = 0; i < count; ++i)
+        NIBBLER_VERIFY(!nav->isItemHidden(i));
+    NIBBLER_VERIFY(app.mistralSettings()->isHidden());
+    app.shutdown();
+}

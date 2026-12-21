@@ -4,11 +4,13 @@
 
 #include "NibblerTest.h"
 #include "TempDir.h"
+#include "TwoServers.h"
 
 #include "app/FlyoutView.h"
 #include "app/RoutesFeed.h"
 #include "app/ServerController.h"
 #include "core/MainThread.h"
+#include "net/HttpClient.h"
 #include "core/settings/SettingsManager.h"
 #include "core/settings/UiInterfaceSettings.h"
 #include "theme/PlatformStyle.h"
@@ -23,6 +25,9 @@
 #include "widgets/SpeedChart.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,6 +35,13 @@
 using namespace nibbler;
 using nibbler::test::LoopbackHttpServer;
 using nibbler::test::TempDir;
+using nibbler::test::TwoServers;
+using nibbler::test::runUntil;
+
+static bool contains(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
 
 // What the tray icon's flyout holds, framed as Windows' Quick Settings:
 // the speeds as one chart above, and a footer with the glyph tile that
@@ -407,4 +419,195 @@ NIBBLER_TEST_CASE(theGraphChosenIsKept)
         settings.uiInterface()->setFlyoutGraph(7);
         NIBBLER_COMPARE(settings.uiInterface()->flyoutGraph(), UiInterfaceSettings::FlyoutGraphSpeeds);
     }
+}
+
+NIBBLER_TEST_CASE(theActiveModelShowsUnderTheTitle)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    ServerController controller(two.settings.server());
+    FlyoutView view(&controller);
+    view.setSetupDone(true);
+
+    // The Qwen server alone: its model under the title.
+    NIBBLER_COMPARE(view.footerShown().model, std::string("Qwen4-35B-A3B"));
+    NIBBLER_COMPARE(view.speedChart()->title(), std::string("Nibbler ") + APP_VERSION);
+
+    // The Mistral server added: still the active model only, no switch and
+    // no push button anywhere outside the info bar.
+    two.setUpMistral();
+    controller.reinspect();
+    NIBBLER_COMPARE(view.footerShown().model, std::string("Qwen4-35B-A3B"));
+    std::vector<PushButton*> own;
+    collect(&view, own, /*outsideInfoBars=*/true);
+    NIBBLER_COMPARE(own.size(), size_t(0));
+
+    // Not before the setup is through.
+    view.setSetupDone(false);
+    NIBBLER_COMPARE(view.footerShown().model, std::string());
+    view.setSetupDone(true);
+
+    // Forgotten again: Qwen's.
+    NIBBLER_VERIFY(controller.forgetMistral());
+    NIBBLER_COMPARE(view.footerShown().model, std::string("Qwen4-35B-A3B"));
+    NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
+}
+
+NIBBLER_TEST_CASE(theSwitchStopsOneServerAndStartsTheOther)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(two.installQwenModel(controller));
+    FlyoutView view(&controller);
+    view.setSetupDone(true);
+    // The experts' grid chosen, as for the Qwen server.
+    view.setGraph(FlyoutView::Graph::Experts);
+
+    controller.start();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+
+    // A switch (from Settings or Home): the line under the title says what
+    // comes, the progress bar runs.
+    controller.switchTo(ServerKind::Mistral);
+    NIBBLER_VERIFY(controller.switching());
+    FlyoutView::FooterShown footer = view.footerShown();
+    NIBBLER_COMPARE(footer.model, std::string("Switching to Mistral 5 Nano"));
+    NIBBLER_VERIFY(!view.progressBar()->isHidden());
+    NIBBLER_VERIFY(runUntil([&] {
+        return !controller.switching() && controller.status().state == ServerState::Running
+            && controller.kind() == ServerKind::Mistral;
+    }));
+    two.track(controller);
+    footer = view.footerShown();
+    NIBBLER_COMPARE(footer.model, std::string("Mistral 5 Nano"));
+    NIBBLER_COMPARE(footer.addressText, "http://127.0.0.1:" + std::to_string(two.nanoPort));
+    // The Mistral server has no routes: the speeds are shown, and the
+    // choice made for the Qwen server is kept for it.
+    NIBBLER_VERIFY(view.expertGrid()->isHidden() || !view.expertGrid()->isVisible());
+    NIBBLER_VERIFY(!view.isPollingRoutes());
+    NIBBLER_COMPARE(view.graph(), FlyoutView::Graph::Experts);
+
+    // And back.
+    controller.switchTo(ServerKind::Qwen);
+    NIBBLER_VERIFY(runUntil([&] {
+        return !controller.switching() && controller.status().state == ServerState::Running
+            && controller.kind() == ServerKind::Qwen;
+    }));
+    two.track(controller);
+    NIBBLER_COMPARE(view.footerShown().model, std::string("Qwen4-35B-A3B"));
+
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+}
+
+NIBBLER_TEST_CASE(aSwitchThatCannotStartSaysWhy)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setMistralModelFolder(two.path() + "/gone");
+    ServerController controller(two.settings.server());
+    FlyoutView view(&controller);
+    view.setSetupDone(true);
+
+    controller.switchTo(ServerKind::Mistral);
+    NIBBLER_COMPARE(controller.kind(), ServerKind::Mistral);
+    NIBBLER_COMPARE(view.footerShown().model, std::string("Mistral 5 Nano"));
+    std::vector<InfoBar*> bars;
+    collect(&view, bars, /*outsideInfoBars=*/false);
+    NIBBLER_COMPARE(bars.size(), size_t(1));
+    NIBBLER_VERIFY(!bars[0]->isHidden());
+    NIBBLER_COMPARE(bars[0]->title(), std::string("Could not switch"));
+    NIBBLER_VERIFY(bars[0]->message().find("model files are not all there") != std::string::npos);
+    NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
+}
+
+// The real Mistral 5 Nano server, by hand only: skipped unless
+// NIBBLER_E2E_MISTRAL_SERVER (its folder) and NIBBLER_E2E_MISTRAL_MODEL
+// (its checkpoint) are set; NIBBLER_E2E_MISTRAL_TRUNK4 (the calibrated side
+// file) turns the 4-bit trunk on, as -Best has it. It loads the model on
+// the GPU: run this program through the GPU lock, never with the suite.
+NIBBLER_TEST_CASE(endToEndTheTraySwitchesBetweenTheRealMistralServerAndQwen)
+{
+    const char* serverFolder = std::getenv("NIBBLER_E2E_MISTRAL_SERVER");
+    const char* modelFolder = std::getenv("NIBBLER_E2E_MISTRAL_MODEL");
+    if (!serverFolder || !modelFolder || !*serverFolder || !*modelFolder)
+        NIBBLER_SKIP("NIBBLER_E2E_MISTRAL_SERVER and NIBBLER_E2E_MISTRAL_MODEL not set");
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.settings.server()->setMistralServerFolder(serverFolder);
+    two.settings.server()->setMistralModelFolder(modelFolder);
+    MistralSettings options;
+    options.port = two.nanoPort;
+    if (const char* trunk4 = std::getenv("NIBBLER_E2E_MISTRAL_TRUNK4"); trunk4 && *trunk4) {
+        options.trunk4 = true;
+        options.trunk4File = trunk4;
+    }
+    two.settings.server()->setMistralOptions(options.toJson());
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(two.installQwenModel(controller));
+    NIBBLER_VERIFY(controller.bothInstalled());
+    FlyoutView view(&controller);
+    view.setSetupDone(true);
+
+    // Qwen (the stand-in) first, then the switch to the real one.
+    controller.start();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    NIBBLER_COMPARE(view.footerShown().model, std::string("Qwen4-35B-A3B"));
+    const auto t0 = std::chrono::steady_clock::now();
+    controller.switchTo(ServerKind::Mistral);
+    NIBBLER_VERIFY(controller.switching());
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Starting; }, 30000));
+    two.track(controller);
+    std::printf("e2e: loading the Mistral server (PID %d) on port %d\n", controller.status().pid, two.nanoPort);
+    std::fflush(stdout);
+    const bool up = runUntil(
+        [&] {
+            const ServerState s = controller.status().state;
+            return s == ServerState::Running || s == ServerState::Failed || s == ServerState::Stopped;
+        },
+        (MistralLimits::kStartTimeoutSeconds + 30) * 1000);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("e2e: after %.0f s: %s %s\n", seconds, controller.status().state == ServerState::Running ? "running" : "not running",
+                controller.status().error.c_str());
+    std::fflush(stdout);
+    NIBBLER_VERIFY(up);
+    NIBBLER_COMPARE(controller.status().state, ServerState::Running);
+    NIBBLER_COMPARE(controller.kind(), ServerKind::Mistral);
+    NIBBLER_VERIFY(contains(controller.installation().server.version, "0.4"));
+    const Http::Response health = Http::get("http://127.0.0.1:" + std::to_string(two.nanoPort) + "/health");
+    NIBBLER_COMPARE(health.status, 200);
+    std::printf("e2e: /health %s\n", health.body.substr(0, 300).c_str());
+    NIBBLER_COMPARE(Http::get("http://127.0.0.1:" + std::to_string(two.qwenPort) + "/health").status, 0);
+    // A short answer, to see it writes.
+    std::string answer;
+    Http::StreamOptions stream;
+    stream.onData = [&answer](const char* data, size_t size) { answer.append(data, size); };
+    const Http::Response chat = Http::postStream(
+        "http://127.0.0.1:" + std::to_string(two.nanoPort) + "/v1/chat/completions",
+        R"({"messages":[{"role":"user","content":"Say hello in five words."}],"max_tokens":32})", stream);
+    std::printf("e2e: chat %d %s\n", chat.status, answer.substr(0, 400).c_str());
+    NIBBLER_COMPARE(chat.status, 200);
+    NIBBLER_VERIFY(runUntil([&] { return controller.stats().reachable; }, 5000));
+    FlyoutView::FooterShown footer = view.footerShown();
+    NIBBLER_COMPARE(footer.model, std::string("Mistral 5 Nano"));
+    const int mistralPid = controller.status().pid;
+
+    // And back: the real one stopped, Qwen up again.
+    controller.switchTo(ServerKind::Qwen);
+    NIBBLER_VERIFY(runUntil(
+        [&] {
+            return !controller.switching() && controller.status().state == ServerState::Running
+                && controller.kind() == ServerKind::Qwen;
+        },
+        120000));
+    two.track(controller);
+    NIBBLER_COMPARE(Http::get("http://127.0.0.1:" + std::to_string(two.nanoPort) + "/health").status, 0);
+    std::printf("e2e: Mistral server PID %d stopped, Qwen back on port %d\n", mistralPid, two.qwenPort);
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
 }

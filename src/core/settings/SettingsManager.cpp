@@ -105,6 +105,20 @@ void SettingsManager::loadAll(const std::string& databasePath)
           [&server](const Variant& v) { server.setServerOptionsOf(toString(v)); } },
         { "Settings/Server/startOnLaunch", "bool", true,
           [&server](const Variant& v) { server.setStartOnLaunch(toInt(v, 1) != 0); } },
+        { "Settings/Server/kind", "string", "qwen",
+          [&server](const Variant& v) { server.setServerKind(toString(v)); } },
+        { "Settings/Mistral/serverFolder", "string", "",
+          [&server](const Variant& v) { server.setMistralServerFolder(toString(v)); } },
+        { "Settings/Mistral/modelFolder", "string", "",
+          [&server](const Variant& v) { server.setMistralModelFolder(toString(v)); } },
+        { "Settings/Mistral/options", "string", "",
+          [&server](const Variant& v) { server.setMistralOptions(toString(v)); } },
+        { "Settings/Mistral/serverOptions", "string", "",
+          [&server](const Variant& v) { server.setMistralServerOptions(toString(v)); } },
+        { "Settings/Mistral/serverOptionsOf", "string", "",
+          [&server](const Variant& v) { server.setMistralServerOptionsOf(toString(v)); } },
+        { "Settings/Mistral/loadMilliseconds", "int", 0,
+          [&server](const Variant& v) { server.setMistralLoadMilliseconds(toInt(v)); } },
     };
 
     m_loading = true;

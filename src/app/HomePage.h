@@ -59,10 +59,21 @@ class UiInterfaceSettings;
 //   |   Port, Local network, API key, Allowed host names, Trusted web  |
 //   |   pages                        [Restart now] [Discard] [Save]    |
 //   +------------------------------------------------------------------+
+//   +- Models ---------------------------------------------------------+
+//   | Active model Qwen4-35B-A3B           [Switch to Mistral 5 Nano] |
+//   |           (the switch while both are there)                      |
+//   | Mistral 5 Nano  its folder, or what it is          [Add] [Remove] |
+//   +------------------------------------------------------------------+
 //   +- Setup ----------------------------------------------------------+
 //   | Load the model whenever Nibbler starts                   Off [o] |
 //   | Repair, update or move                   [Run the setup again]   |
 //   +------------------------------------------------------------------+
+//
+// With the Mistral 5 Nano server the one that runs, the Server card shows
+// its version, address and folder; the Qwen server's own rows -- its
+// release's update, the side file, the W4 file and the Network part, which
+// writes the Qwen server's settings.json -- are left out (the Mistral
+// server's network is on its settings page).
 class HomePage : public Widget
 {
 public:
@@ -83,6 +94,8 @@ public:
     // "Open the W4 settings" beside the note that settings.json's W4 file
     // is not the side file: the settings' W4 side file section.
     Signal<> w4FileRequested;
+    // "Add" beside Mistral 5 Nano: its setup, beside the Qwen server.
+    Signal<> addMistralRequested;
 
 protected:
     void showEvent() override;
@@ -92,6 +105,9 @@ private:
     void refresh(const ServerStatus& status);
     void refreshCache();
     void refreshApp();
+    // The Models card: which runs, the switch, the Mistral server added or
+    // not.
+    void refreshModels();
     // The Server card's Network part: settings.json's network keys, saved
     // from here (the settings page leaves them as the file has them).
     void buildNetwork(class CardBuilder& card);
@@ -140,6 +156,13 @@ private:
     CardPart* m_w4WrongPart = nullptr;
     Label* m_location;
     ToggleSwitch* m_loadOnStart;
+    // Models.
+    Label* m_running = nullptr;
+    PushButton* m_switch = nullptr;
+    Label* m_mistralLine = nullptr;
+    PushButton* m_mistralAdd = nullptr;
+    PushButton* m_mistralRemove = nullptr;
+    std::string m_modelsError;
     // Network: what is saved, what is typed; the rows' controls and the
     // lines under their names (a problem replaces a line's note).
     SettingsForm m_netSaved;

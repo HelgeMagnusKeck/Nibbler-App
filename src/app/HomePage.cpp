@@ -190,6 +190,25 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         cards->layout()->addWidget(card.finish());
     }
 
+    // Models: the default one -- the one that runs, and starts with
+    // Nibbler -- the switch to the other, which makes it the default, and
+    // the Mistral 5 Nano server added or taken away again.
+    {
+        CardBuilder card(cards);
+        card.setCollapsible(true);
+        card.header("Models");
+        m_switch = new PushButton("", PushButton::Kind::Standard);
+        m_running = card.detailRow("Active model", m_switch, true);
+        Widget* buttons = PageKit::row(m_page, 8);
+        m_mistralAdd = new PushButton("Add", PushButton::Kind::Standard, buttons);
+        m_mistralAdd->setIcon(":/nibbler/icons/folder.svg");
+        m_mistralRemove = new PushButton("Remove", PushButton::Kind::Standard, buttons);
+        buttons->layout()->addWidget(m_mistralAdd);
+        buttons->layout()->addWidget(m_mistralRemove);
+        m_mistralLine = card.detailRow(ServerKinds::modelName(ServerKind::Mistral), buttons, true);
+        cards->layout()->addWidget(card.finish());
+    }
+
     // Setup: how the application starts, and the setup again.
     PushButton* setup = nullptr;
     {
@@ -244,7 +263,23 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
             m_controller->fetchRelease();
     });
     m_dashboard->clicked.connect(this, [this] { ShellOpen::openUrl(m_controller->dashboardUrl()); });
-    openFolder->clicked.connect(this, [this] { ShellOpen::openFolder(m_controller->installFolder()); });
+    openFolder->clicked.connect(this, [this] { ShellOpen::openFolder(m_controller->serverFolder()); });
+    m_switch->clicked.connect(this, [this] {
+        m_modelsError.clear();
+        m_controller->switchTo(ServerKinds::other(m_controller->kind()));
+        refresh();
+    });
+    m_mistralAdd->clicked.connect(this, [this] {
+        m_modelsError.clear();
+        addMistralRequested.emit();
+    });
+    m_mistralRemove->clicked.connect(this, [this] {
+        // Its folders are left as they are: only Nibbler forgets them.
+        std::string error;
+        m_modelsError = m_controller->forgetMistral(&error) ? std::string() : error;
+        refresh();
+    });
+    m_controller->kindChanged.connect(this, [this] { refresh(); });
     m_loadOnStart->toggled.connect(this, [this](bool on) {
         if (m_settings)
             m_settings->setStartOnLaunch(on);
@@ -560,12 +595,66 @@ void HomePage::refresh(const ServerStatus& status)
         m_checkUpdates->setIcon(IconSpec {});
     m_address->setText(DisplayText::serverAddress(port));
     m_dashboard->setEnabled(running);
-    m_location->setText(Paths::toNative(m_controller->installFolder()));
-    const bool sideFileOff = installed.ready() && m_controller->sideFileOff();
-    static_cast<ExpanderHeader*>(m_serverHeader)->setPartShown(m_sideFilePart, sideFileOff);
-    static_cast<ExpanderHeader*>(m_serverHeader)
-        ->setPartShown(m_w4WrongPart, installed.ready() && !sideFileOff && installed.w4FileWrong());
+    m_location->setText(Paths::toNative(m_controller->serverFolder()));
+    const bool mistral = installed.isMistral();
+    // The Mistral server has no release to check here: the button goes.
+    m_checkUpdates->setVisible(!mistral);
+    const bool sideFileOff = !mistral && installed.ready() && m_controller->sideFileOff();
+    auto* serverHeader = static_cast<ExpanderHeader*>(m_serverHeader);
+    serverHeader->setPartShown(m_sideFilePart, sideFileOff);
+    serverHeader->setPartShown(m_w4WrongPart,
+                               !mistral && installed.ready() && !sideFileOff && installed.w4FileWrong());
+    // The Network part writes the Qwen server's settings.json.
+    if (mistral && m_netHead->isOpen())
+        m_netHead->setOpen(false);
+    serverHeader->setPartShown(m_netHead, !mistral);
     refreshCache();
+    refreshModels();
+}
+
+void HomePage::refreshModels()
+{
+    const ServerKind kind = m_controller->kind();
+    const ServerKind other = ServerKinds::other(kind);
+    const bool both = m_controller->bothInstalled();
+    if (m_controller->switching()) {
+        m_running->setText(std::string("Switching to ") + ServerKinds::modelName(m_controller->switchTarget()) + ".");
+        m_running->setTextRole(TextRole::Secondary);
+    } else if (!m_controller->switchError().empty()) {
+        m_running->setText(std::string(ServerKinds::modelName(kind)) + ". Could not switch: "
+                           + m_controller->switchError());
+        m_running->setTextRole(TextRole::Caution);
+    } else {
+        m_running->setText(std::string(ServerKinds::modelName(kind))
+                           + (both ? ": the one Nibbler loads. One runs at a time: a switch unloads it, loads "
+                                     "the other and makes that the default."
+                                   : "."));
+        m_running->setTextRole(TextRole::Secondary);
+    }
+    m_switch->setText(std::string("Switch to ") + ServerKinds::modelName(other));
+    m_switch->setVisible(both);
+    m_switch->setEnabled(m_controller->canSwitchTo(other));
+
+    const bool mistralThere = m_controller->kindInstalled(ServerKind::Mistral);
+    const bool mistralRuns = kind == ServerKind::Mistral && m_controller->serverActive();
+    m_mistralAdd->setVisible(!mistralThere);
+    m_mistralRemove->setVisible(mistralThere);
+    // Not the one that runs, and not the only one there: Nibbler would be
+    // left with no server.
+    m_mistralRemove->setEnabled(!mistralRuns && !m_controller->switching()
+                                && (kind == ServerKind::Qwen || m_controller->kindInstalled(ServerKind::Qwen)));
+    if (!m_modelsError.empty()) {
+        m_mistralLine->setText(m_modelsError);
+        m_mistralLine->setTextRole(TextRole::Critical);
+    } else if (mistralThere) {
+        m_mistralLine->setText(Paths::toNative(m_settings ? m_settings->mistralServerFolder() : std::string())
+                               + (mistralRuns ? "\nUnload it to remove it." : ""));
+        m_mistralLine->setTextRole(TextRole::Secondary);
+    } else {
+        m_mistralLine->setText("Mistral 5 Nano beside this one: its server and model installed, or folders "
+                               "you already have, used where they are.");
+        m_mistralLine->setTextRole(TextRole::Secondary);
+    }
 }
 
 void HomePage::refreshCache()

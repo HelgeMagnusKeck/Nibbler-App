@@ -49,6 +49,13 @@ struct PackageProgress;
 // the page's column order -- the RoutesFeed's, shared with the page -- and
 // the routes are asked for only while the flyout is up with the grid on
 // show; a server without the route leaves the grid empty, unsaid.
+//
+// Under the title the chart names the active model -- the Qwen server's or
+// the Mistral 5 Nano server's -- or, while the application switches between
+// them (in Settings or on Home; ServerController::switchTo()), the one that
+// is coming, the footer's progress bar showing it; a switch that could not
+// start the other says why in the info bar. The Mistral server has no
+// routes: its graph is the speeds'.
 class FlyoutView : public Widget
 {
 public:
@@ -87,6 +94,7 @@ public:
         std::string state;        // what the model is doing
         bool address = false;     // the server's address, while it answers
         std::string addressText;
+        std::string model;        // under the chart's title: the active model
     };
     FooterShown footerShown() const;
     // The gear clicked, as a click inside it would. For the tests.
@@ -117,6 +125,8 @@ private:
     class FooterTile;
 
     void refresh();
+    // The active model under the chart's title.
+    void refreshModel();
     // Which of the info bar and the chart show, and the room round them.
     void arrange(bool infoShown, bool chartShown);
     void showInstallProgress(const std::string& what, double fraction);

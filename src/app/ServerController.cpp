@@ -132,6 +132,8 @@ ServerController::~ServerController()
     m_optionsTask.stop();
     m_memoryTask.stop();
     m_pcPlanTask.stop();
+    m_mistralProbeTask.stop();
+    m_mistralReleaseTask.stop();
 }
 
 // ---------------------------------------------------------------------
@@ -264,6 +266,15 @@ int64_t ServerController::Installation::sideFileBytes() const
 
 void ServerController::reinspect()
 {
+    if (kind() == ServerKind::Mistral) {
+        Installation found;
+        inspectMistral(found);
+        m_installation = std::move(found);
+        configureProcess();
+        detectServerOptions();
+        installationChanged.emit();
+        return;
+    }
     const ServerLayout where = layout();
     Installation found;
     found.server = ServerInstallation::inspect(where);
@@ -281,8 +292,21 @@ void ServerController::reinspect()
 void ServerController::detectServerOptions()
 {
     const ServerLayout where = layout();
-    const std::string key =
-        m_installation.server.present ? programKey(where, m_installation.server) : std::string();
+    const bool mistral = m_installation.isMistral();
+    std::string key;
+    if (mistral && m_installation.server.present) {
+        // Its folder is the user's: the program's path, size and time, with
+        // the kind, so that neither list is taken for the other's.
+        std::error_code error;
+        const std::filesystem::path exe = Paths::toFsPath(m_installation.mistral.exe);
+        const auto size = std::filesystem::file_size(exe, error);
+        const auto time = error ? std::filesystem::file_time_type() : std::filesystem::last_write_time(exe, error);
+        key = error ? std::string()
+                    : "mistral|" + m_installation.mistral.exe + "|" + std::to_string(size) + "|"
+                          + std::to_string(time.time_since_epoch().count());
+    } else if (!mistral && m_installation.server.present) {
+        key = programKey(where, m_installation.server);
+    }
     // Known, or being asked, for this program already.
     if (!key.empty() && key == m_serverOptionsOf)
         return;
@@ -294,6 +318,13 @@ void ServerController::detectServerOptions()
             return;
         m_serverOptions = options;
         m_process.setServerOptions(options);
+        if (m_installation.isMistral()) {
+            // Its command line leaves out what it does not take.
+            if (!serverActive())
+                configureProcess();
+            serverOptionsChanged.emit();
+            return;
+        }
         // Of the other generation after all: what a key left out of
         // settings.json means is another thing.
         if (serverHasNewDefaults() != m_installation.settings.newDefaults) {
@@ -309,6 +340,47 @@ void ServerController::detectServerOptions()
     };
     if (key.empty()) {
         apply(ServerOptions());
+        return;
+    }
+    if (mistral) {
+        // Kept as "<version>\t<options>".
+        if (m_settings && m_settings->mistralServerOptionsOf() == key) {
+            const std::string& text = m_settings->mistralServerOptions();
+            const size_t tab = text.find('\t');
+            const ServerOptions kept =
+                ServerOptions::fromText(tab == std::string::npos ? text : text.substr(tab + 1));
+            if (kept.known) {
+                m_mistralVersion = tab == std::string::npos ? std::string() : text.substr(0, tab);
+                m_installation.server.version = m_mistralVersion;
+                apply(kept);
+                return;
+            }
+        }
+        apply(ServerOptions());
+        const std::string exe = m_installation.mistral.exe;
+        m_optionsTask.start([this, exe, key, apply](const std::atomic<bool>& cancelled) {
+            const MistralCheck::ServerProbe found = MistralCheck::probe(exe);
+            if (cancelled.load())
+                return;
+            postSelf([this, key, found, apply] {
+                if (key != m_serverOptionsOf)
+                    return;
+                if (!found.options.known) {
+                    logWarning(lcServer) << "the Mistral server's options could not be read:" << found.problem;
+                    m_serverOptionsOf.clear();
+                    return;
+                }
+                logInfo(lcServer) << "the Mistral server" << found.version << "takes" << found.options.toText();
+                m_mistralVersion = found.version;
+                m_installation.server.version = found.version;
+                if (m_settings) {
+                    m_settings->setMistralServerOptions(found.version + "\t" + found.options.toText());
+                    m_settings->setMistralServerOptionsOf(key);
+                }
+                apply(found.options);
+                installationChanged.emit();
+            });
+        });
         return;
     }
     if (m_settings && m_settings->serverOptionsOf() == key) {
@@ -347,6 +419,11 @@ void ServerController::detectServerOptions()
 
 bool ServerController::saveSettings(const ServerSettings& settings, std::string* error)
 {
+    if (m_installation.isMistral()) {
+        if (error)
+            *error = "The Mistral 5 Nano server keeps its settings in Nibbler's own.";
+        return false;
+    }
     const ServerLayout where = layout();
     const bool sideFileWas = m_installation.settings.w4;
     if (!ServerInstallation::writeSettings(where, settings, error))
@@ -377,6 +454,8 @@ bool ServerController::restartNeeded() const
 {
     if (!serverActive())
         return false;
+    if (m_installation.isMistral())
+        return m_mistralRunning != m_installation.mistral.settings;
     // Which generation the settings were read for is no setting: the
     // server learned to be newer is running what it ran.
     ServerSettings running = m_process.settings();
@@ -410,8 +489,22 @@ std::string ServerController::servingApiKey() const
 
 void ServerController::configureProcess()
 {
+    if (m_installation.isMistral()) {
+        // No layout of the Qwen server's: the program as the settings make
+        // its line.
+        m_process.setLayout(ServerLayout());
+        m_process.setSettings(m_installation.settings);
+        m_process.setProgram(mistralProgram());
+        m_mistralRunning = m_installation.mistral.settings;
+        m_process.setExpectedLoadBytes(m_installation.mistral.model.bytes);
+        if (m_settings)
+            m_process.setPreviousLoadSeconds(m_settings->mistralLoadMilliseconds() / 1000.0);
+        m_monitor.setEndpoint(m_installation.settings.port, m_installation.settings.apiKey);
+        return;
+    }
     m_process.setLayout(layout());
     m_process.setSettings(m_installation.settings);
+    m_process.setProgram(std::nullopt);
     m_process.setExpectedLoadBytes(m_installation.manifest ? m_installation.models.bytesTotal : 0);
     if (m_settings)
         m_process.setPreviousLoadSeconds(m_settings->loadMilliseconds() / 1000.0);
@@ -456,7 +549,7 @@ void ServerController::finishPcCheck(std::vector<PcCheckItem> items)
 #endif
     const bool hasRow = std::any_of(items.begin(), items.end(),
                                     [](const PcCheckItem& item) { return item.id == kMemoryRow; });
-    if (!PcCheck::sixtyFourGb(items) || !hasRow || !m_installation.ready() || busy() || !canPlanBesideServer()
+    if (m_installation.isMistral() || !PcCheck::sixtyFourGb(items) || !hasRow || !m_installation.ready() || busy() || !canPlanBesideServer()
         || !m_serverOptions.supports("--plan") || !m_serverOptions.supports("--tables-gpu")) {
         m_pcCheck = std::move(items);
         m_pcCheckRunning = false;
@@ -511,7 +604,10 @@ void ServerController::checkMemory()
 {
     if (m_memoryChecking)
         return;
-    if (!m_installation.ready() || busy() || !canPlanBesideServer() || !m_serverOptions.supports("--plan")) {
+    // The Mistral 5 Nano server has no memory plan: its --plan says so, and
+    // its engine fits the context to the free GPU memory as it starts.
+    if (m_installation.isMistral() || !m_installation.ready() || busy() || !canPlanBesideServer()
+        || !m_serverOptions.supports("--plan")) {
         if (m_memoryPlan) {
             m_memoryPlan.reset();
             memoryChecked.emit();
@@ -587,7 +683,8 @@ void ServerController::fetchRelease()
 
 bool ServerController::updateAvailable() const
 {
-    if (!m_release || !m_installation.serverPresent())
+    // The releases are the Qwen server's.
+    if (m_installation.isMistral() || !m_release || !m_installation.serverPresent())
         return false;
     // A server that does not say its version is taken as older.
     if (m_installation.server.version.empty())
@@ -601,7 +698,7 @@ bool ServerController::updateAvailable() const
 
 bool ServerController::installServer()
 {
-    if (!m_release || busy() || serverActive())
+    if (m_installation.isMistral() || !m_release || busy() || serverActive())
         return false;
     m_packageInstaller = std::make_unique<ServerPackageInstaller>(*m_release, layout());
     m_packageInstaller->progress.connect(this, [this](const PackageProgress& progress) {
@@ -778,7 +875,7 @@ bool ServerController::writeModelFolder(const std::string& folder, std::string* 
 bool ServerController::installModels(const std::string& sourceFolder, const std::string& checkpoint,
                                      const std::optional<std::string>& modelFolder)
 {
-    if (!m_installation.manifest || busy() || serverActive())
+    if (m_installation.isMistral() || !m_installation.manifest || busy() || serverActive())
         return false;
     const std::string chosen = checkpoint.empty() ? m_installation.checkpoint : checkpoint;
     {
@@ -896,7 +993,7 @@ bool ServerController::canPlanBesideServer() const
 
 bool ServerController::canStart() const
 {
-    return m_installation.ready() && !busy();
+    return m_installation.ready() && !busy() && !m_switching;
 }
 
 void ServerController::start()
@@ -946,9 +1043,13 @@ void ServerController::onStatusChanged(const ServerStatus& status)
     if (status.state != m_lastState) {
         if (status.state == ServerState::Running) {
             // What this start took, for the next one's progress.
-            if (status.startedHere && status.loadSeconds > 0 && m_settings)
-                m_settings->setLoadMilliseconds(
-                    static_cast<int>(std::lround(status.loadSeconds * 1000.0)));
+            if (status.startedHere && status.loadSeconds > 0 && m_settings) {
+                const int ms = static_cast<int>(std::lround(status.loadSeconds * 1000.0));
+                if (m_installation.isMistral())
+                    m_settings->setMistralLoadMilliseconds(ms);
+                else
+                    m_settings->setLoadMilliseconds(ms);
+            }
             // What the server was started with, which the file may no
             // longer say.
             m_monitor.setEndpoint(m_process.settings().port, m_process.settings().apiKey);
@@ -966,6 +1067,13 @@ void ServerController::onStatusChanged(const ServerStatus& status)
         if (status.state == ServerState::Stopped)
             postSelf([this] { start(); });
     }
+    // A switch's old server gone: the new one's turn, from the queue as
+    // the restart's.
+    if (m_switching && (status.state == ServerState::Stopped || status.state == ServerState::Failed))
+        postSelf([this] {
+            if (m_switching && !serverActive())
+                finishSwitch();
+        });
     statusChanged.emit(status);
 }
 
@@ -976,7 +1084,10 @@ void ServerController::shutdown()
     m_optionsTask.cancel();
     m_memoryTask.cancel();
     m_pcPlanTask.cancel();
+    m_mistralProbeTask.cancel();
+    m_mistralReleaseTask.cancel();
     m_restartPending = false;
+    m_switching = false;
     if (m_packageInstaller)
         m_packageInstaller->cancel();
     if (m_modelInstaller)
@@ -990,6 +1101,390 @@ void ServerController::shutdown()
     const ServerStatus& now = status();
     if (now.state == ServerState::Starting || now.state == ServerState::Running)
         logInfo(lcServer) << "leaving the server running (PID" << now.pid << ")";
+}
+
+// ---------------------------------------------------------------------
+// Which server
+// ---------------------------------------------------------------------
+
+ServerKind ServerController::kind() const
+{
+    return m_settings ? ServerKinds::fromKey(m_settings->serverKind()) : ServerKind::Qwen;
+}
+
+bool ServerController::kindInstalled(ServerKind which) const
+{
+    if (which == ServerKind::Mistral)
+        return m_settings && !m_settings->mistralServerFolder().empty()
+            && !MistralCheck::findExe(m_settings->mistralServerFolder()).empty();
+    return ServerInstallation::inspect(ServerLayout(installFolder())).present;
+}
+
+void ServerController::storeKind(ServerKind which)
+{
+    if (m_settings)
+        m_settings->setServerKind(ServerKinds::key(which));
+}
+
+bool ServerController::setKind(ServerKind which)
+{
+    if (which == kind())
+        return true;
+    if (busy() || serverActive() || m_switching)
+        return false;
+    logInfo(lcServer) << "the server is now" << ServerKinds::modelName(which) << "'s";
+    storeKind(which);
+    m_memoryPlan.reset();
+    reinspect();
+    kindChanged.emit();
+    return true;
+}
+
+bool ServerController::canSwitchTo(ServerKind which) const
+{
+    return !m_switching && !busy() && kindInstalled(which);
+}
+
+bool ServerController::switchTo(ServerKind which)
+{
+    if (!canSwitchTo(which))
+        return false;
+    if (which == kind() && serverActive())
+        return true;
+    logInfo(lcServer) << "switching to" << ServerKinds::modelName(which);
+    m_switching = true;
+    m_switchTarget = which;
+    m_switchError.clear();
+    m_restartPending = false;
+    kindChanged.emit();
+    if (serverActive()) {
+        // Its end brings the rest (onStatusChanged).
+        if (status().state != ServerState::Stopping)
+            stop();
+        return true;
+    }
+    finishSwitch();
+    return true;
+}
+
+void ServerController::finishSwitch()
+{
+    const ServerKind target = m_switchTarget;
+    if (target != kind()) {
+        storeKind(target);
+        m_memoryPlan.reset();
+        reinspect();
+    }
+    m_switching = false;
+    if (!canStart()) {
+        m_switchError = std::string(ServerKinds::modelName(target))
+                      + (m_installation.serverPresent() ? "'s model files are not all there."
+                                                        : "'s server is not there.");
+        logWarning(lcServer) << "switch: not starting:" << m_switchError;
+    } else {
+        start();
+    }
+    kindChanged.emit();
+}
+
+// ---------------------------------------------------------------------
+// The Mistral 5 Nano server
+// ---------------------------------------------------------------------
+
+void ServerController::inspectMistral(Installation& found)
+{
+    found.kind = ServerKind::Mistral;
+    Installation::Mistral& m = found.mistral;
+    if (m_settings) {
+        m.serverFolder = m_settings->mistralServerFolder();
+        m.modelFolder = m_settings->mistralModelFolder();
+        m.settings = MistralSettings::fromJson(m_settings->mistralOptions(), &m.settingsWarning);
+        if (!m.settingsWarning.empty())
+            logWarning(lcServer) << "the Mistral server's settings:" << m.settingsWarning;
+    }
+    m.exe = MistralCheck::findExe(m.serverFolder);
+    found.server.present = !m.exe.empty();
+    found.server.version = m_mistralVersion;
+    if (!m.modelFolder.empty())
+        m.model = MistralCheck::checkModel(m.modelFolder);
+    else
+        m.model.problem = "No model folder is chosen.";
+    // What the polls, the stop and the pages go by.
+    found.settings.port = m.settings.port;
+    found.settings.listen = m.settings.listen;
+    found.settings.apiKey = m.settings.apiKey;
+    found.settings.ctx = m.settings.ctx;
+    found.settings.slots = m.settings.slots;
+}
+
+std::optional<ServerProgram> ServerController::mistralProgram() const
+{
+    const Installation::Mistral& m = m_installation.mistral;
+    if (m.exe.empty())
+        return std::nullopt;
+    ServerProgram program;
+    program.exe = m.exe;
+    program.workingDir = Paths::parentDir(m.exe);
+    const std::string models = m.model.folder.empty() ? m.modelFolder : m.model.folder;
+    program.arguments = MistralCommand::arguments(m.settings, models, m_serverOptions);
+    program.commandForLog = MistralCommand::commandLine(m.exe, m.settings, models, m_serverOptions, true);
+    // The application's own logs: the server's folder is the user's.
+    program.logFile = Paths::appData() + "/logs/mistral-" + std::to_string(m.settings.port) + ".log";
+    program.startTimeoutSeconds = MistralLimits::kStartTimeoutSeconds;
+    return program;
+}
+
+bool ServerController::setMistralFolders(const std::string& serverFolder, const std::string& modelFolder,
+                                         std::string* error)
+{
+    if (m_installation.isMistral() && serverActive()) {
+        if (error)
+            *error = "The Mistral server is running: unload it first.";
+        return false;
+    }
+    if (!m_settings)
+        return false;
+    m_settings->setMistralServerFolder(ModelFolder::normalized(serverFolder));
+    m_settings->setMistralModelFolder(ModelFolder::normalized(modelFolder));
+    logInfo(lcServer) << "the Mistral server's folder:" << loggablePath(serverFolder) << "- its model:"
+                      << loggablePath(modelFolder);
+    if (m_installation.isMistral())
+        reinspect();
+    else
+        installationChanged.emit();
+    return true;
+}
+
+bool ServerController::forgetMistral(std::string* error)
+{
+    if (m_installation.isMistral() && (serverActive() || m_switching)) {
+        if (error)
+            *error = "The Mistral server is running: unload it first.";
+        return false;
+    }
+    if (!m_settings)
+        return false;
+    m_settings->setMistralServerFolder({});
+    m_settings->setMistralModelFolder({});
+    m_settings->setMistralOptions({});
+    m_settings->setMistralServerOptions({});
+    m_settings->setMistralServerOptionsOf({});
+    logInfo(lcServer) << "the Mistral server is forgotten; its folders are left as they are";
+    if (kind() == ServerKind::Mistral) {
+        storeKind(ServerKind::Qwen);
+        reinspect();
+        kindChanged.emit();
+    } else {
+        installationChanged.emit();
+    }
+    return true;
+}
+
+MistralSettings ServerController::mistralSettings() const
+{
+    if (m_installation.isMistral())
+        return m_installation.mistral.settings;
+    return m_settings ? MistralSettings::fromJson(m_settings->mistralOptions()) : MistralSettings();
+}
+
+bool ServerController::saveMistralSettings(const MistralSettings& settings, std::string* error)
+{
+    if (!m_settings) {
+        if (error)
+            *error = "There are no settings to save to.";
+        return false;
+    }
+    const std::vector<MistralProblem> problems = mistralProblems(settings, qwenPort());
+    if (!problems.empty()) {
+        if (error)
+            *error = problems.front().message;
+        return false;
+    }
+    m_settings->setMistralOptions(settings.toJson());
+    if (m_installation.isMistral()) {
+        m_installation.mistral.settings = settings;
+        m_installation.mistral.settingsWarning.clear();
+        m_installation.settings.port = settings.port;
+        m_installation.settings.listen = settings.listen;
+        m_installation.settings.apiKey = settings.apiKey;
+        m_installation.settings.ctx = settings.ctx;
+        m_installation.settings.slots = settings.slots;
+        // A server that is up goes on with what it was started with.
+        if (!serverActive())
+            configureProcess();
+        installationChanged.emit();
+    }
+    return true;
+}
+
+void ServerController::probeMistralServer(const std::string& folder)
+{
+    m_mistralProbing = true;
+    m_mistralProbeTask.start([this, folder](const std::atomic<bool>& cancelled) {
+        const std::string exe = MistralCheck::findExe(folder);
+        MistralCheck::ServerProbe probe = MistralCheck::probe(exe);
+        // No program: say what the folder holds instead, since the model's
+        // folder and the side file's are the ones people pick here.
+        if (exe.empty()) {
+            if (Paths::isFile(folder + "/params.json") && Paths::isFile(folder + "/tekken.json"))
+                probe.problem = "This folder holds the Mistral 5 Nano model files: they go in the next step, Models. "
+                                "Here, choose the folder with the Mistral 5 Nano server program (nibbler.exe).";
+            else if (Paths::isFile(folder + "/trunk-nvfp4.safetensors"))
+                probe.problem = "This folder holds a 4-bit side file, not the server. Choose the folder with the "
+                                "Mistral 5 Nano server program (nibbler.exe).";
+        }
+        if (cancelled.load())
+            return;
+        postSelf([this, folder, probe = std::move(probe)] {
+            m_mistralProbing = false;
+            mistralServerProbed.emit(folder, probe);
+        });
+    });
+}
+
+int ServerController::qwenPort() const
+{
+    if (!m_installation.isMistral())
+        return m_installation.settings.port;
+    return ServerInstallation::readSettings(ServerLayout(installFolder())).port;
+}
+
+std::string ServerController::serverFolder() const
+{
+    return m_installation.isMistral() ? m_installation.mistral.serverFolder : installFolder();
+}
+
+// ---------------------------------------------------------------------
+// The Mistral 5 Nano server's package and model
+// ---------------------------------------------------------------------
+
+std::string ServerController::mistralRoot() const
+{
+    const std::string qwen = ModelFolder::normalized(installFolder());
+    const std::string parent = Paths::parentDir(qwen);
+    return (parent.empty() ? qwen : parent) + "/Nibbler-Mistral";
+}
+
+void ServerController::fetchMistralRelease()
+{
+    if (m_mistralReleaseFetching)
+        return;
+    m_mistralReleaseFetching = true;
+    mistralReleaseChanged.emit();
+    m_mistralReleaseTask.start([this, url = m_mistralReleaseUrl](const std::atomic<bool>& cancelled) {
+        MistralRelease::Lookup found = MistralRelease::fetchLatest(url);
+        if (cancelled.load())
+            return;
+        postSelf([this, found = std::move(found)] {
+            m_mistralReleaseFetching = false;
+            m_mistralReleaseKnown = true;
+            m_mistralRelease = found;
+            if (found.release)
+                logInfo(lcServer) << "the Mistral server's latest release is" << found.release->tag;
+            else
+                logInfo(lcServer) << "no Mistral server release to install:" << found.error;
+            mistralReleaseChanged.emit();
+        });
+    });
+}
+
+bool ServerController::installMistralServer()
+{
+    if (!m_mistralRelease.release || busy() || (m_installation.isMistral() && serverActive()))
+        return false;
+    const std::string root = mistralRoot();
+    m_mistralPackage = true;
+    m_packageInstaller = std::make_unique<ServerPackageInstaller>(*m_mistralRelease.release, ServerLayout(root));
+    m_packageInstaller->progress.connect(this, [this](const PackageProgress& progress) {
+        mistralInstallProgress.emit(progress);
+    });
+    m_packageInstaller->finished.connect(this, [this, root](const PackageResult& result) {
+        m_mistralPackage = false;
+        if (result.ok) {
+            logInfo(lcServer) << "the Mistral server" << result.version << "installed in" << loggablePath(root);
+            if (m_settings)
+                m_settings->setMistralServerFolder(root);
+            if (m_installation.isMistral())
+                reinspect();
+            else
+                installationChanged.emit();
+        } else if (!result.cancelled) {
+            logWarning(lcServer) << "the Mistral server could not be installed:" << result.error;
+        }
+        mistralInstallFinished.emit(result);
+    });
+    m_packageInstaller->start();
+    return true;
+}
+
+std::string ServerController::mistralOwnModelFolder() const
+{
+    return mistralRoot() + "/models/" + MistralModel::kDir;
+}
+
+std::string ServerController::mistralModelFolderFor(const std::string& picked) const
+{
+    const std::string folder = ModelFolder::normalized(picked);
+    if (folder.empty() || ModelFolder::same(folder, mistralOwnModelFolder()))
+        return {};
+    for (const ModelFile& file : m_mistralManifest.files) {
+        const std::string path = folder + "/" + file.name;
+        std::error_code error;
+        if (std::filesystem::exists(Paths::toFsPath(path), error)
+            || std::filesystem::exists(Paths::toFsPath(path + ".part"), error))
+            return folder;
+    }
+    return folder + "/" + MistralModel::kFolderName;
+}
+
+ModelInstaller::Status ServerController::inspectMistralModel(const std::string& folder) const
+{
+    ModelFolder place;
+    if (!folder.empty()) {
+        place.dir = MistralModel::kDir;
+        place.folder = ModelFolder::normalized(folder);
+    }
+    return ModelInstaller::inspect(ServerLayout(mistralRoot()), m_mistralManifest, place);
+}
+
+bool ServerController::installMistralModel(const std::string& folder)
+{
+    if (busy())
+        return false;
+    ModelInstallOptions options;
+    options.layout = ServerLayout(mistralRoot());
+    options.manifest = m_mistralManifest;
+    options.baseUrl = m_mistralModelBaseUrl;
+    const std::string target = ModelFolder::normalized(folder);
+    if (!target.empty() && !ModelFolder::same(target, mistralOwnModelFolder())) {
+        options.modelFolder.dir = MistralModel::kDir;
+        options.modelFolder.folder = target;
+    }
+    const std::string where = options.modelFolder.isSet() ? target : mistralOwnModelFolder();
+    logInfo(lcServer) << "the Mistral model's files: to" << loggablePath(where);
+    m_mistralModelJob = true;
+    m_modelInstaller = std::make_unique<ModelInstaller>(std::move(options));
+    m_modelInstaller->progress.connect(this, [this](const ModelInstallProgress& progress) {
+        mistralModelProgress.emit(progress);
+    });
+    m_modelInstaller->finished.connect(this, [this, where](const ModelInstallResult& result) {
+        m_mistralModelJob = false;
+        if (result.ok) {
+            logInfo(lcServer) << "the Mistral model's files are in place:" << result.kept << "kept,"
+                              << result.downloaded << "downloaded";
+            if (m_settings)
+                m_settings->setMistralModelFolder(where);
+            if (m_installation.isMistral())
+                reinspect();
+            else
+                installationChanged.emit();
+        } else if (!result.cancelled) {
+            logWarning(lcServer) << "the Mistral model's files could not be put in place:" << result.error;
+        }
+        mistralModelFinished.emit(result);
+    });
+    m_modelInstaller->start();
+    return true;
 }
 
 } // namespace nibbler

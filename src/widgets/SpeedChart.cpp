@@ -136,6 +136,14 @@ void SpeedChart::setTitle(const std::string& title)
     update();
 }
 
+void SpeedChart::setSubtitle(const std::string& subtitle)
+{
+    if (subtitle == m_subtitle)
+        return;
+    m_subtitle = subtitle;
+    update();
+}
+
 void SpeedChart::setValues(const std::string& left, const std::string& right)
 {
     if (left == m_left.value && right == m_right.value)
@@ -368,6 +376,7 @@ void SpeedChart::paintEvent(Painter& painter)
         painter.drawText(RectF(textLeft, nameTop, textRight - textLeft, nameHeight),
                          AlignHCenter | AlignVCenter, m_title);
     }
+    float blockEdge[2] = { textLeft, textRight };
     for (int i = 0; i < 2; ++i) {
         const Series& s = *series[i];
         const bool right = i == 1;
@@ -383,6 +392,7 @@ void SpeedChart::paintEvent(Painter& painter)
 
         const float valueWidth = figureMetrics.horizontalAdvanceF(s.value);
         const float blockLeft = right ? textRight - (valueWidth + unitGap + unitWidth) : textLeft;
+        blockEdge[i] = right ? blockLeft : blockLeft + valueWidth + unitGap + unitWidth;
         painter.setFont(figure);
         painter.setPen(t.primaryForegroundColor);
         painter.drawText(RectF(blockLeft, base - figureMetrics.renderAscent(), valueWidth + 1.0f,
@@ -394,6 +404,20 @@ void SpeedChart::paintEvent(Painter& painter)
             painter.drawText(RectF(blockLeft + valueWidth + unitGap, base - unitMetrics.renderAscent(),
                                    unitWidth + 1.0f, unitMetrics.renderHeight()),
                              AlignLeft | AlignTop, m_unit);
+        }
+    }
+
+    // The subtitle under the title, centred like it, kept a name's gap
+    // clear of the figures on either side.
+    if (!m_subtitle.empty()) {
+        const float gap = 2.0f * static_cast<float>(style.unitGap);
+        const float half = std::min(w / 2.0f - (blockEdge[0] + gap), (blockEdge[1] - gap) - w / 2.0f);
+        if (half > 0.0f) {
+            const std::string text = captionMetrics.elidedText(m_subtitle, static_cast<int>(2.0f * half));
+            painter.setFont(caption);
+            painter.setPen(t.secondaryForegroundColor);
+            painter.drawText(RectF(w / 2.0f - half, nameTop + nameHeight + kNameGap, 2.0f * half, nameHeight),
+                             AlignHCenter | AlignVCenter, text);
         }
     }
 

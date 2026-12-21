@@ -1,5 +1,6 @@
 #pragma once
 
+#include "server/MistralServer.h"
 #include "server/ModelInstaller.h"
 #include "ui/Widget.h"
 
@@ -14,6 +15,7 @@ class Card;
 class CheckBox;
 class InfoBar;
 class Label;
+class MistralSetupCards;
 class ProgressBar;
 class ProgressRing;
 class PushButton;
@@ -25,17 +27,33 @@ class StatusGlyph;
 class StepIndicator;
 class Window;
 
-// The setup, as a wizard in the main window: four steps, each with a
-// heading and a line under it, Back and Next at the foot.
+// The setup, as a wizard in the main window: five steps, each with a
+// heading and a line under it, Back and Next at the foot -- and, where
+// Next waits, a line beside it that says what for. One wizard for both
+// servers, the Qwen server's and the Mistral 5 Nano server's: each step
+// carries a card (or a group of cards) for every model ticked, and is
+// through once each of them is.
 //
+//   0. Choose models -- Qwen4-35B-A3B and Mistral 5 Nano, a card each with
+//                  a line on what it is; those installed ticked to begin
+//                  with and marked so, Qwen where nothing is. At least one.
+//                  The Qwen part works on ServerController::installation(),
+//                  which follows the active model: Next makes Qwen the
+//                  active model for the setup's length where it is ticked
+//                  (Cancel puts the one before back).
 //   1. This PC  -- what the server needs, checked (PcCheck): Windows on
 //                  Arm, the NVIDIA GPU and its driver, the memory, the
 //                  GPU's share of it and what that leaves Windows, the
 //                  disk. Next once nothing fails; a warning -- a setting
 //                  to change before the model loads -- lets the user on.
-//   2. Server   -- where it goes, and the server's program from its latest
-//                  release on GitHub, downloaded and installed with a bar.
-//   3. Model    -- the model's files, downloaded from Hugging Face with a
+//                  With Mistral 5 Nano ticked, a line on what it needs
+//                  besides (a 64 GB GPU share).
+//   2. Servers  -- Qwen: where it goes, and the server's program from its
+//                  latest release on GitHub, downloaded and installed with
+//                  a bar. Mistral 5 Nano: its card (MistralSetupCards), its
+//                  release or a server folder the user has.
+//   3. Models   -- Mistral 5 Nano: its card, downloaded or a folder. Qwen:
+//                  the model's files, downloaded from Hugging Face with a
 //                  bar -- to Nibbler's own folder, or to one the user
 //                  picks -- or a folder of files the user already has:
 //                  used where they are (the model folder; the server is
@@ -55,28 +73,40 @@ class Window;
 //                  click): off, it is neither downloaded nor needed, and
 //                  a file there stays; on again, the step offers its
 //                  download.
-//   4. Done     -- where Nibbler lives now, whether the model fits this
-//                  PC's memory as it is (the server's dry run, where it
-//                  has one; the PC check's word otherwise), and whether to
-//                  load it. On a PC with 64 GB the setup saves the
-//                  server's settings for it as soon as the server is
-//                  installed (unless the user has settings of their own),
-//                  and this step says so.
+//                  One download at a time: the second one asked for waits
+//                  for the first and starts by itself.
+//                  Next keeps what is through (the Mistral server's
+//                  folders; the setup marked done), so that a stop at Done
+//                  keeps it.
+//   4. Done     -- where Nibbler lives now, with both models there the
+//                  active model (the one that starts; one runs at a time),
+//                  whether the model fits this PC's memory as it is (the
+//                  server's dry run, where it has one; the PC check's word
+//                  otherwise; for Mistral 5 Nano, which has none, what it
+//                  takes), and whether to load it. On a PC with 64 GB the
+//                  setup saves the Qwen server's settings for it as soon as
+//                  the server is installed (unless the user has settings of
+//                  their own), and this step says so.
 //
 // The jobs run in ServerController; this page shows them and follows
 // them. A step that is done already -- the server installed, the model in
-// place -- says so and lets the user on.
+// place -- says so and lets the user on. Cancel, where there is an
+// installation to go back to, keeps what is done.
 class SetupPage : public Widget
 {
 public:
-    enum Step { PcStep, ServerStep, ModelStep, DoneStep, StepCount };
+    enum Step { ChooseStep, PcStep, ServerStep, ModelStep, DoneStep, StepCount };
 
     SetupPage(ServerController* controller, ServerAppSettings* settings, Window* owner,
               Widget* parent = nullptr);
     ~SetupPage() override;
 
-    // Starts over at the first step.
+    // Starts over at the first step, the models installed ticked (Qwen
+    // where none is).
     void restart();
+    // Starts over at the first step with these ticked: Home's "Add" ticks
+    // Mistral 5 Nano.
+    void restart(bool qwen, bool mistral);
     // Home's "Update to <version>": the Server step, and the update started
     // at once. A loaded model is unloaded first (Windows does not let a
     // running server's files be replaced) and loaded again afterwards;
@@ -98,11 +128,46 @@ public:
     // folder again.
     void useDownloadFolder(const std::string& folder);
 
+    // The Choose step's ticks, as clicks on its cards make them.
+    void tick(ServerKind kind, bool on);
+    bool ticked(ServerKind kind) const;
+    CheckBox* choiceBox(ServerKind kind) const;
+    bool withQwen() const { return ticked(ServerKind::Qwen); }
+    bool withMistral() const { return ticked(ServerKind::Mistral); }
+    // The Mistral 5 Nano server's and model's cards.
+    MistralSetupCards* mistral() const { return m_mistral.get(); }
+    // The steps' names, as the indicator shows them now.
+    const std::vector<std::string>& stepNames() const;
+    // The Done step's choice of active model, where both models are there:
+    // the server that starts with Nibbler and on Load
+    // (ServerController::kind()).
+    void setActiveModel(ServerKind kind);
+    ServerKind activeModel() const;
+    bool activeModelShown() const;
+    // Whether Next and Back can be clicked now, and the clicks: for the
+    // tests, as the footer's buttons.
+    bool canGoOn() const;
+    void clickNext() { next(); }
+    void clickBack() { back(); }
+    // Why Next waits, as the line beside it says; "" where it does not.
+    std::string waitingText() const;
+    // Cancel: where there is an installation to go back to, and nothing
+    // runs. What is through is kept.
+    bool canCancel() const;
+    void clickCancel() { cancel(); }
+    // The Done step's "Load the model now".
+    CheckBox* loadNowBox() const { return m_loadNow; }
+
     // Finish: the setup is through. `loadNow`: the model is to be loaded.
     Signal<bool> finished;
     // The update updateServer() began is installed. `reload`: the model was
     // loaded before it and is to be loaded again.
     Signal<bool> serverUpdated;
+    // The Models step's Next kept what is through: the setup is marked
+    // done, so that a stop from here on keeps it.
+    Signal<> progressKept;
+    // Cancel: back to Home, what is through kept.
+    Signal<> cancelled;
 
 protected:
     void resizeEvent(const Size& oldSize, const Size& newSize) override;
@@ -116,6 +181,7 @@ private:
         Label* fix = nullptr;
     };
 
+    void buildChooseStep(Widget* page);
     void buildPcStep(Widget* page);
     void buildServerStep(Widget* page);
     void buildModelStep(Widget* page);
@@ -123,8 +189,29 @@ private:
 
     void next();
     void back();
+    void cancel();
+    // The Models step's Next: the Mistral server's folders kept, the setup
+    // marked done. False where the folders could not be kept.
+    bool keepProgress();
+    // Finish: the active model made the one that runs, the setup done.
+    void finish();
+    // The Qwen model's job that waited for a Mistral one: started once no
+    // job runs.
+    void runQueuedModelJob();
+    // The Qwen server's and model's own jobs (the controller runs the
+    // Mistral server's with the same installers).
+    bool qwenServerInstalling() const;
+    bool qwenModelRunning() const;
+    // The Qwen part works on the controller's installation: true where it
+    // is the Qwen server's (the Choose step's Next makes it so).
+    bool qwenInstallation() const;
+    // Qwen's server and model there, as far as can be told.
+    bool qwenThere() const;
+    // The step's title and line for what is ticked.
+    void applyStepText();
     // Brings the step on show, and the footer, up to date.
     void refresh();
+    void refreshChoose();
     void refreshPc();
     void refreshServer();
     void refreshModel();
@@ -179,15 +266,37 @@ private:
     ServerController* m_controller;
     ServerAppSettings* m_settings;
     Window* m_owner;
-    Step m_step = PcStep;
+    Step m_step = ChooseStep;
+    std::unique_ptr<MistralSetupCards> m_mistral;
 
     StepIndicator* m_steps;
     Label* m_title;
     Label* m_subtitle;
     Widget* m_pages[StepCount] = {};
+    PushButton* m_cancel;
     PushButton* m_aside;
+    // Why Next waits, beside it.
+    Label* m_waiting;
     PushButton* m_back;
     PushButton* m_next;
+
+    // Choose models.
+    struct Choice {
+        Card* card = nullptr;
+        CheckBox* box = nullptr;
+        Label* badge = nullptr;
+        // What it is, and the words for it while it is not there.
+        Label* line = nullptr;
+        const char* text = "";
+        const char* thereText = "";
+    };
+    Choice m_qwenChoice;
+    Choice m_mistralChoice;
+    Label* m_choiceNote;
+    // The active model as the setup began, put back by Cancel; and whether
+    // there was an installation to go back to.
+    ServerKind m_kindAtStart = ServerKind::Qwen;
+    bool m_cancelable = false;
 
     // This PC.
     Card* m_checkCard;
@@ -195,6 +304,25 @@ private:
     std::vector<CheckRow> m_checkRows;
     Widget* m_checking;
     InfoBar* m_pcInfo;
+    Widget* m_mistralPcNote;
+
+    // Servers and Models: each model's group under its name, where both
+    // are ticked.
+    Label* m_qwenServerHeading;
+    Widget* m_qwenServer;
+    // Room between Qwen's group and Mistral's, so each button reads as
+    // its own model's.
+    // Whether the Qwen model was in place when the setup made Mistral 5
+    // Nano the one looked at (unset: not looked at in this run).
+    std::optional<bool> m_qwenSeenReady;
+    Widget* m_mistralServerGap;
+    Label* m_mistralServerHeading;
+    Card* m_mistralServerCard;
+    Label* m_qwenModelHeading;
+    Widget* m_qwenModel;
+    Widget* m_mistralModelGap;
+    Label* m_mistralModelHeading;
+    Card* m_mistralModelCard;
 
     // Server.
     Label* m_folder;
@@ -304,6 +432,9 @@ private:
     // The model is being unloaded for the job the user asked for, which
     // starts once the server has stopped.
     bool m_modelJobAfterUnload = false;
+    // The job asked for while the Mistral model's download runs: it starts
+    // once that is through.
+    bool m_modelJobQueued = false;
 
     // Done.
     Card* m_memoryCard;
@@ -317,6 +448,14 @@ private:
     std::string m_sixtyFourGbError;
     CheckBox* m_loadNow;
     CheckBox* m_loadOnStart;
+    // What the Done step's card says, and the active model where both
+    // models are there; whether the user picked it (else it follows what
+    // is ticked).
+    Label* m_readyDetail;
+    Card* m_activeCard;
+    std::unique_ptr<RadioGroup> m_active;
+    bool m_activePicked = false;
+    bool m_syncingActive = false;
     // The plan's verdict last shown, so a plan that says no unticks "Load
     // the model now" once, not at every refresh.
     int m_memoryVerdict = 0;

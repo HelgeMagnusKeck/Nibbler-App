@@ -5,6 +5,7 @@
 #include "FlyoutView.h"
 #include "HomePage.h"
 #include "MainWindow.h"
+#include "MistralSettingsPage.h"
 #include "ModelViewPage.h"
 #include "RoutesFeed.h"
 #include "ServerController.h"
@@ -64,12 +65,15 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
     m_home = new HomePage(m_controller.get(), m_settings, m_updater.get(), m_ui, pages);
     m_settingsPage = new SettingsPage(m_controller.get(), m_window, pages);
     m_settingsPage->hide();
+    m_mistralSettings = new MistralSettingsPage(m_controller.get(), pages);
+    m_mistralSettings->hide();
     m_benchmark = new BenchmarkPage(m_controller.get(), pages);
     m_benchmark->hide();
     m_modelView = new ModelViewPage(m_controller.get(), pages, m_routes);
     m_modelView->hide();
     pages->layout()->addWidget(m_home, 1);
     pages->layout()->addWidget(m_settingsPage, 1);
+    pages->layout()->addWidget(m_mistralSettings, 1);
     pages->layout()->addWidget(m_benchmark, 1);
     pages->layout()->addWidget(m_modelView, 1);
     m_nav->addItem("Home", ":/nibbler/icons/home.svg");
@@ -79,6 +83,7 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
     m_nav->addItem(ModelViewPage::kTitle, ":/nibbler/icons/model-view.svg");
     m_nav->selectionChanged.connect(this, [this](int index) { showPage(index); });
     m_nav->setSelectedIndex(0);
+    applyKind();
 
     m_setup->finished.connect(this, [this](bool loadNow) {
         m_flyoutView->setSetupDone(true);
@@ -86,7 +91,23 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
         if (loadNow)
             m_controller->start();
     });
+    // What the setup has through is kept from its Models step on: the
+    // flyout follows.
+    m_setup->progressKept.connect(this, [this] { m_flyoutView->setSetupDone(true); });
+    m_setup->cancelled.connect(this, [this] {
+        m_flyoutView->setSetupDone(m_settings && m_settings->setupDone());
+        showHome();
+    });
     m_home->setupRequested.connect(this, [this] { showSetup(); });
+    // Mistral 5 Nano added, or its setup again: the same wizard, Mistral
+    // ticked, Qwen too where it is there (its cards then say it is done).
+    const auto setUpMistral = [this] {
+        showSetup(m_controller->kindInstalled(ServerKind::Qwen), true);
+    };
+    m_home->addMistralRequested.connect(this, setUpMistral);
+    m_mistralSettings->setupRequested.connect(this, setUpMistral);
+    m_controller->kindChanged.connect(this, [this] { applyKind(); });
+    m_controller->installationChanged.connect(this, [this] { applyKind(); });
     // The side file off: the setup's Model step, where it is turned on and
     // downloaded.
     const auto showSideFile = [this] {
@@ -200,11 +221,32 @@ void NibblerApp::shutdown()
 
 void NibblerApp::showSetup()
 {
+    // Every setup starts with the choice of models (the user's wish), also
+    // when it is opened again from Home: those installed ticked, Qwen where
+    // none is.
     m_nav->hide();
     m_setup->show();
     m_setup->restart();
     m_window->setFixedWindowSize(kSetupWindowSize);
     m_window->present();
+}
+
+void NibblerApp::showSetup(bool qwen, bool mistral)
+{
+    m_nav->hide();
+    m_setup->show();
+    m_setup->restart(qwen, mistral);
+    m_window->setFixedWindowSize(kSetupWindowSize);
+    m_window->present();
+}
+
+void NibblerApp::applyKind()
+{
+    const bool mistral = m_controller->installation().isMistral();
+    const int sections = m_settingsPage->sectionCount();
+    m_nav->setItemHidden(1 + m_settingsPage->sideFileSection(), mistral);
+    m_nav->setItemHidden(sections + 2, mistral);
+    showPage(m_nav->selectedIndex());
 }
 
 void NibblerApp::showHome()
@@ -233,12 +275,16 @@ void NibblerApp::showPage(int index)
     // Home, the settings' sections, then the benchmark and the Model view.
     const int sections = m_settingsPage->sectionCount();
     const bool settings = index >= 1 && index <= sections;
+    // The Mistral server's settings are a page of their own, in the first
+    // section's place (the W4 side file's is out of the navigation then).
+    const bool mistral = m_controller->installation().isMistral();
     m_home->setVisible(index <= 0);
     m_benchmark->setVisible(index == sections + 1);
-    m_modelView->setVisible(index == sections + 2);
-    if (settings)
+    m_modelView->setVisible(index == sections + 2 && !mistral);
+    if (settings && !mistral)
         m_settingsPage->setSection(index - 1);
-    m_settingsPage->setVisible(settings);
+    m_settingsPage->setVisible(settings && !mistral);
+    m_mistralSettings->setVisible(settings && mistral);
 }
 
 void NibblerApp::toggleFlyout()

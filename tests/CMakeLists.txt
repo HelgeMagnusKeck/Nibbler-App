@@ -18,6 +18,8 @@ set(NIBBLER_TESTS
     tst_logging
     tst_mainwindow
     tst_memorypreview
+    tst_mistralpages
+    tst_mistralserver
     tst_modelview
     tst_packageinstaller
     tst_pccheck
@@ -64,6 +66,7 @@ set(NIBBLER_TESTS
     tst_linuxdesktop
     tst_logging
     tst_memorypreview
+    tst_mistralserver
     tst_modelinstaller
     tst_modelmanifest
     tst_packageinstallerlinux
@@ -113,7 +116,7 @@ if(NOT WIN32)
     # of the application's code.
     add_executable(fake_nibbler fake_nibbler/main.cpp)
     target_link_libraries(fake_nibbler PRIVATE Threads::Threads)
-    foreach(test IN ITEMS tst_serverprocess tst_servercommand tst_servermemory)
+    foreach(test IN ITEMS tst_serverprocess tst_servercommand tst_servermemory tst_mistralserver)
         add_dependencies(${test} fake_nibbler)
         target_compile_definitions(${test} PRIVATE FAKE_NIBBLER_EXE="$<TARGET_FILE:fake_nibbler>")
     endforeach()
@@ -141,7 +144,8 @@ set_property(TARGET fake_nibbler PROPERTY
 # the application asks the installed server; tst_servermemory,
 # tst_servercontroller and tst_homepage ask it for its dry run (--plan).
 foreach(test IN ITEMS tst_serverprocess tst_servercommand tst_settingspage tst_servermemory
-                     tst_servercontroller tst_homepage)
+                     tst_servercontroller tst_homepage tst_mistralserver tst_flyoutview
+                     tst_mistralpages)
     add_dependencies(${test} fake_nibbler)
     target_compile_definitions(${test} PRIVATE FAKE_NIBBLER_EXE="$<TARGET_FILE:fake_nibbler>")
 endforeach()

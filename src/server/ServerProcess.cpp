@@ -6,6 +6,7 @@
 #include "core/utils/StringUtils.h"
 #include "core/utils/WideString.h"
 #include "net/HttpClient.h"
+#include "server/ConsoleProgram.h"
 #include "server/ServerCommand.h"
 #include "server/ServerMemory.h"
 
@@ -814,14 +815,17 @@ struct Launched {
 // Starts the server without a window, its output and errors both in its
 // log, emptied first as the server's start script does per start.
 #ifdef _WIN32
-Launched launch(const ServerLayout& layout, const ServerSettings& settings,
-                const ServerOptions& options)
+// `exePath` with the whole command line `commandLine` (the program first),
+// in `folder`, its output in `logPath`; `environment` a block for
+// CreateProcessW, or empty for the application's own.
+Launched launchProgram(const std::string& exePath, const std::string& workingDir,
+                       const std::string& commandLine, const std::string& logPath,
+                       std::wstring environment)
 {
     Launched out;
     SECURITY_ATTRIBUTES inheritable = { sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
 
-    const std::string logPath = layout.logFile(settings.port);
-    Paths::makePath(layout.logsDir());
+    Paths::makePath(Paths::parentDir(logPath));
     // Shared for reading, so the log's tail can be read while the server
     // writes it.
     Handle log(CreateFileW(toWide(Paths::toNative(logPath)).c_str(), GENERIC_WRITE,
@@ -865,10 +869,9 @@ Launched launch(const ServerLayout& layout, const ServerSettings& settings,
     startup.StartupInfo.hStdError = log.h;
     startup.lpAttributeList = attributes;
 
-    const std::wstring exe = toWide(Paths::toNative(layout.exe()));
-    const std::wstring folder = toWide(Paths::toNative(layout.binDir()));
-    std::wstring line = toWide(ServerCommand::commandLine(layout, settings, options, false));
-    std::wstring environment = environmentFor(settings);
+    const std::wstring exe = toWide(Paths::toNative(exePath));
+    const std::wstring folder = toWide(Paths::toNative(workingDir));
+    std::wstring line = toWide(commandLine);
     void* environmentBlock = environment.empty() ? nullptr : environment.data();
     const DWORD flags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT
                       | (environment.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT);
@@ -894,18 +897,34 @@ Launched launch(const ServerLayout& layout, const ServerSettings& settings,
     out.pid = info.dwProcessId;
     return out;
 }
+
+Launched launch(const ServerLayout& layout, const ServerSettings& settings,
+                const ServerOptions& options)
+{
+    return launchProgram(layout.exe(), layout.binDir(), ServerCommand::commandLine(layout, settings, options, false),
+                         layout.logFile(settings.port), environmentFor(settings));
+}
+
+// Another server program (ServerProgram): its arguments as given, the
+// application's environment as it is.
+Launched launch(const ServerProgram& program)
+{
+    std::string line = "\"" + Paths::toNative(program.exe) + "\"";
+    for (const std::string& argument : program.arguments)
+        line += " " + ConsoleProgram::quoteArgument(argument);
+    return launchProgram(program.exe, program.workingDir, line, program.logFile, std::wstring());
+}
 #else
 // Starts the server in a session of its own -- it outlives the
 // application, and a terminal's hang-up or Ctrl+C does not reach it --
 // with its output and errors both in its log, emptied first as the
 // server's start script does per start, and none of the application's
-// other open files.
-Launched launch(const ServerLayout& layout, const ServerSettings& settings,
-                const ServerOptions& options)
+// other open files: `exe` with `arguments` (the program first) in `folder`.
+Launched launchProgram(const std::string& exe, const std::string& folder, std::vector<std::string> arguments,
+                       const std::string& logPath, std::vector<std::string> environment)
 {
     Launched out;
-    const std::string logPath = layout.logFile(settings.port);
-    Paths::makePath(layout.logsDir());
+    Paths::makePath(Paths::parentDir(logPath));
     int log = open(logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (log < 0) {
         logWarning(lcServer) << "the server's log could not be written:" << loggablePath(logPath)
@@ -917,14 +936,10 @@ Launched launch(const ServerLayout& layout, const ServerSettings& settings,
         return out;
     }
 
-    const std::string exe = layout.exe();
-    std::vector<std::string> arguments = ServerCommand::arguments(layout, settings, options, false);
-    arguments.insert(arguments.begin(), exe);
     std::vector<char*> argv;
     for (std::string& argument : arguments)
         argv.push_back(argument.data());
     argv.push_back(nullptr);
-    std::vector<std::string> environment = environmentFor(settings);
     std::vector<char*> envp;
     for (std::string& entry : environment)
         envp.push_back(entry.data());
@@ -935,7 +950,6 @@ Launched launch(const ServerLayout& layout, const ServerSettings& settings,
     posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_adddup2(&actions, log, 1);
     posix_spawn_file_actions_adddup2(&actions, log, 2);
-    const std::string folder = layout.binDir();
     posix_spawn_file_actions_addchdir_np(&actions, folder.c_str());
     posix_spawn_file_actions_addclosefrom_np(&actions, 3);
 
@@ -971,6 +985,26 @@ Launched launch(const ServerLayout& layout, const ServerSettings& settings,
     out.process = Handle(ProcessRef(static_cast<int>(fd), pid, true));
     out.pid = pid;
     return out;
+}
+
+Launched launch(const ServerLayout& layout, const ServerSettings& settings,
+                const ServerOptions& options)
+{
+    std::vector<std::string> arguments = ServerCommand::arguments(layout, settings, options, false);
+    arguments.insert(arguments.begin(), layout.exe());
+    return launchProgram(layout.exe(), layout.binDir(), std::move(arguments), layout.logFile(settings.port),
+                         environmentFor(settings));
+}
+
+// Another server program (ServerProgram): its arguments as given, the
+// application's environment as it is (no prompt path set: an empty
+// settings' environment is the application's).
+Launched launch(const ServerProgram& program)
+{
+    std::vector<std::string> arguments = program.arguments;
+    arguments.insert(arguments.begin(), program.exe);
+    return launchProgram(program.exe, program.workingDir, std::move(arguments), program.logFile,
+                         environmentFor(ServerSettings()));
 }
 #endif
 
@@ -1136,8 +1170,20 @@ struct Command {
     ServerLayout layout;
     ServerSettings settings;
     ServerOptions options;
+    // Another server program, started as it says rather than from the
+    // layout and the settings (ServerProcess::setProgram()).
+    std::optional<ServerProgram> program;
     int64_t expectedBytes = 0;
     double previousSeconds = 0;
+
+    // The server's log for `port`.
+    std::string logFile(int port) const { return program ? program->logFile : layout.logFile(port); }
+    // How long a start may take.
+    int startTimeoutSeconds() const
+    {
+        return program && program->startTimeoutSeconds > 0 ? program->startTimeoutSeconds
+                                                            : ServerProcess::kStartTimeoutSeconds;
+    }
 };
 
 } // namespace
@@ -1239,10 +1285,12 @@ private:
     void startServer(const Command& c)
     {
         const int port = c.settings.port;
-        if (c.layout.root.empty() || !Paths::isFile(c.layout.exe())) {
-            logWarning(lcServer) << "no server to start:" << loggablePath(c.layout.exe()) << "is missing";
+        const std::string exe = c.program ? c.program->exe : c.layout.exe();
+        if ((!c.program && c.layout.root.empty()) || exe.empty() || !Paths::isFile(exe)) {
+            logWarning(lcServer) << "no server to start:" << loggablePath(exe) << "is missing";
             fail(c.id, format("The Nibbler server is not installed: there is no %s in %s.",
-                              imageName(c.layout.exe()).c_str(), Paths::toNative(c.layout.binDir()).c_str()));
+                              imageName(exe.empty() ? std::string(kServerExeName) : exe).c_str(),
+                              Paths::toNative(c.program ? Paths::parentDir(exe) : c.layout.binDir()).c_str()));
             return;
         }
         forgetChildIfEnded();
@@ -1266,9 +1314,13 @@ private:
             return;
         }
 #ifndef _WIN32
-        if (startThroughService(c))
+        if (!c.program && startThroughService(c))
             return;
 #endif
+        if (c.program) {
+            launchChild(c, launch(*c.program), c.program->commandForLog);
+            return;
+        }
 
         if (c.settings.w4 && !c.settings.w4File.empty() && !Paths::isFile(c.settings.w4File))
             logWarning(lcServer) << "the W4 file settings.json names is missing:" << loggablePath(c.settings.w4File)
@@ -1306,7 +1358,17 @@ private:
         logInfo(lcServer) << "starting"
                           << loggablePath(ServerCommand::commandLine(c.layout, settings, options, true))
                           << (promptK8.empty() ? std::string() : "with NIBBLER_PROMPT_K8=" + promptK8);
-        Launched launched = launch(c.layout, settings, options);
+        launchChild(c, launch(c.layout, settings, options), std::string());
+    }
+
+    // The launch's outcome taken on: this object's child from now on,
+    // awaited until it answers. `line` the command line, where not logged
+    // yet.
+    void launchChild(const Command& c, Launched launched, const std::string& line)
+    {
+        const int port = c.settings.port;
+        if (!line.empty())
+            logInfo(lcServer) << "starting" << loggablePath(line);
         if (!launched.process) {
             logWarning(lcServer) << launched.error;
             fail(c.id, launched.error);
@@ -1322,7 +1384,7 @@ private:
         m_childLaunched = Clock::now();
         logInfo(lcServer) << format("the server is starting (PID %lu), its log in",
                                     static_cast<unsigned long>(m_childPid))
-                          << loggablePath(c.layout.logFile(port));
+                          << loggablePath(c.logFile(port));
         awaitReady(c, true);
     }
 
@@ -1356,7 +1418,7 @@ private:
     {
         const int port = m_childPort;
         const Pid pid = m_childPid;
-        const std::string logPath = c.layout.logFile(port);
+        const std::string logPath = c.logFile(port);
         const std::string host = localHost(m_childListen);
         LoadProgress progress(c.expectedBytes, c.previousSeconds);
         double shown = -1;
@@ -1385,9 +1447,9 @@ private:
                                           logPath));
                 return;
             }
-            if (seconds >= kStartTimeoutSeconds) {
+            if (seconds >= c.startTimeoutSeconds()) {
                 // Whatever it is doing, it holds the GPU's memory.
-                logWarning(lcServer) << "the server did not answer within" << kStartTimeoutSeconds
+                logWarning(lcServer) << "the server did not answer within" << c.startTimeoutSeconds()
                                      << "s; ending it";
 #ifndef _WIN32
                 // The service's server through systemd, which would start it
@@ -1399,7 +1461,7 @@ private:
                 m_child.reset();
                 m_childPid = 0;
                 fail(c.id, withLogTailOf(format("The server did not answer within %d s, and has been stopped.",
-                                                kStartTimeoutSeconds),
+                                                c.startTimeoutSeconds()),
                                          logPath));
                 return;
             }
@@ -1546,11 +1608,11 @@ private:
             const std::string how = codeKnown ? " (" + exitCodeText(code) + ")" : std::string();
             logWarning(lcServer) << format("the server on port %d ended by itself%s", port, how.c_str());
 #ifdef _WIN32
-            fail(c.id, withLogTail("The server stopped unexpectedly" + how + ".", c.layout.logFile(port)));
+            fail(c.id, withLogTail("The server stopped unexpectedly" + how + ".", c.logFile(port)));
 #else
             const std::string what = "The server stopped unexpectedly" + how + ".";
             fail(c.id, service ? withTail(what, UserService::journalTail(m_childSince, 8))
-                               : withLogTail(what, c.layout.logFile(port)));
+                               : withLogTail(what, c.logFile(port)));
 #endif
             return;
         }
@@ -1899,6 +1961,11 @@ void ServerProcess::setServerOptions(const ServerOptions& options)
     m_options = options;
 }
 
+void ServerProcess::setProgram(std::optional<ServerProgram> program)
+{
+    m_program = std::move(program);
+}
+
 void ServerProcess::setExpectedLoadBytes(int64_t bytes)
 {
     m_expectedBytes = bytes;
@@ -1917,6 +1984,7 @@ void ServerProcess::issue(Task task)
     command.layout = m_layout;
     command.settings = m_settings;
     command.options = m_options;
+    command.program = m_program;
     command.expectedBytes = m_expectedBytes;
     command.previousSeconds = m_previousSeconds;
     // Made with the first task: an object that is never asked for one has

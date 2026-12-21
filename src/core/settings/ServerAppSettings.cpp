@@ -53,4 +53,61 @@ void ServerAppSettings::setServerOptionsOf(const std::string& value)
     settingChanged.emit("Settings/Server/serverOptionsOf", value);
 }
 
+void ServerAppSettings::setServerKind(const std::string& value)
+{
+    if (m_serverKind == value)
+        return;
+    m_serverKind = value;
+    settingChanged.emit("Settings/Server/kind", value);
+}
+
+void ServerAppSettings::setMistralServerFolder(const std::string& value)
+{
+    if (m_mistralServerFolder == value)
+        return;
+    m_mistralServerFolder = value;
+    settingChanged.emit("Settings/Mistral/serverFolder", value);
+}
+
+void ServerAppSettings::setMistralModelFolder(const std::string& value)
+{
+    if (m_mistralModelFolder == value)
+        return;
+    m_mistralModelFolder = value;
+    settingChanged.emit("Settings/Mistral/modelFolder", value);
+}
+
+void ServerAppSettings::setMistralOptions(const std::string& value)
+{
+    if (m_mistralOptions == value)
+        return;
+    m_mistralOptions = value;
+    settingChanged.emit("Settings/Mistral/options", value);
+}
+
+void ServerAppSettings::setMistralServerOptions(const std::string& value)
+{
+    if (m_mistralServerOptions == value)
+        return;
+    m_mistralServerOptions = value;
+    settingChanged.emit("Settings/Mistral/serverOptions", value);
+}
+
+void ServerAppSettings::setMistralServerOptionsOf(const std::string& value)
+{
+    if (m_mistralServerOptionsOf == value)
+        return;
+    m_mistralServerOptionsOf = value;
+    settingChanged.emit("Settings/Mistral/serverOptionsOf", value);
+}
+
+void ServerAppSettings::setMistralLoadMilliseconds(int value)
+{
+    value = std::clamp(value, 0, MaxLoadMilliseconds);
+    if (m_mistralLoadMilliseconds == value)
+        return;
+    m_mistralLoadMilliseconds = value;
+    settingChanged.emit("Settings/Mistral/loadMilliseconds", value);
+}
+
 } // namespace nibbler

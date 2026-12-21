@@ -30,6 +30,11 @@ struct ServerReleaseInfo {
     // does not give one, as releases from before GitHub kept digests do
     // not.
     std::string zipSha256;
+    // The Mistral 5 Nano server's package: the program, its licenses,
+    // INSTALL.txt and package.json, without the Qwen server's scripts and
+    // models.json (the application starts that server itself, and its
+    // model files come from Mistral's repository).
+    bool programOnly = false;
 };
 
 namespace ServerRelease {
