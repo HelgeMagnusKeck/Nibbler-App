@@ -1,25 +1,34 @@
 <!-- The mark comes from the Nibbler server repo's docs/readme (mark.py): copy it again when it changes. -->
 <h1><img src="docs/readme/mark.svg" height="26" alt=""> Nibbler App</h1>
 
-**The remote control for Nibbler, the NVFP4 inference engine for NVIDIA Blackwell.**
+**The remote control for Nibbler, the NVFP4 inference engine for NVIDIA Blackwell, with both of its models:
+Qwen4-35B-A3B and Mistral 5 Nano.**
 
 Nibbler App is a small, native app for Windows 11 on Arm and for Linux (DGX OS / Ubuntu 24.04 on arm64). It sets up
-the **[Nibbler server](https://github.com/HelgeMagnusKeck/Nibbler)** and the models you choose for you, loads and
-unloads a model with one click, switches between models, shows how fast it runs, and lets you change every setting
-without ever opening a config file.
-The app runs no AI itself. The server does the work, entirely on your own computer: an RTX Spark laptop under
+the Nibbler servers and the models you choose for you: **[Nibbler](https://github.com/HelgeMagnusKeck/Nibbler)** for
+Qwen4-35B-A3B, **[Nibbler for Mistral 5 Nano](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano)** for
+Mistral 5 Nano, or both. It loads and unloads a model with one click, switches between the two, shows how fast each
+runs, and lets you change every setting without ever opening a config file.
+The app runs no AI itself. The servers do the work, entirely on your own computer: an RTX Spark laptop under
 Windows or a DGX Spark under Linux.
 
-Nibbler is made for coding agents. On the Surface Laptop Ultra it writes new code at up to about 250 tokens a second
-(a token is a piece of a word) and rewrites a file at up to 1,305, depending on the model
-([Against other engines](#against-other-engines)). The
-app itself is light: the Windows installer is under 5 MB, the Linux archive about 3 MB, and there is no browser inside.
+Nibbler is made for coding agents. On the Surface Laptop Ultra, Qwen4-35B-A3B writes new code at up to about 250
+tokens a second (a token is a piece of a word) and rewrites a file at up to 1,305; Mistral 5 Nano, a larger model
+(95B weights, 7B active per token, a preview), writes new code at about 80 and rewrites a file at up to 318
+([Speed](#speed)). The app itself is light: the Windows installer is under 5 MB, the Linux archive about 3 MB, and there is no browser inside.
 
 **To start,** check [What you need](#what-you-need), then follow [Getting started](#getting-started).
 
-<!-- The image comes from the Nibbler server repo's docs/readme (stats.py writes stats.svg): copy it again when it changes. -->
+<!-- The images come from the servers' repos: docs/readme/stats.svg of Nibbler (its stats.py) and, as
+     stats-mistral.svg, of Nibbler for Mistral 5 Nano (its stats.py). Copy them again when they change. -->
+<p align="center"><b>Qwen4-35B-A3B</b> · <a href="https://github.com/HelgeMagnusKeck/Nibbler">Nibbler</a></p>
 <p align="center">
   <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,305 tok/s rewriting a C++ file, 589 tok/s editing a file, 264 tok/s writing new code, 620 tok/s with 8 requests at once, 9,170 tok/s prefill at its peak, 423 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
+</p>
+
+<p align="center"><b>Mistral 5 Nano</b> (preview) · <a href="https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano">Nibbler for Mistral 5 Nano</a></p>
+<p align="center">
+  <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, work in progress, the best of server 0.4.8 with its fastest options and server 0.4.11 with the Nibbler App's options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 318 tok/s, editing a file 180, new code with one request 107, 8 requests at once 332 in total, prefill 5,587 tok/s at 8K tokens (4,501 at 128K), mean of 15 writing tests 138 (prose 119). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 143,360 tokens for each of 8 slots." width="100%">
 </p>
 
 ## Contents
@@ -28,7 +37,8 @@ app itself is light: the Windows installer is under 5 MB, the Linux archive abou
 - [What you need](#what-you-need)
 - [Getting started](#getting-started)
 - [Good to know](#good-to-know)
-- [Against other engines](#against-other-engines)
+- [Speed](#speed): [Qwen4-35B-A3B against other engines](#qwen4-35b-a3b-against-other-engines) ·
+  [Mistral 5 Nano](#mistral-5-nano)
 - [Fast without shrinking the model](#fast-without-shrinking-the-model)
 - [For developers](#for-developers) · [Contributing](#contributing) · [License](#license)
 
@@ -36,7 +46,7 @@ app itself is light: the Windows installer is under 5 MB, the Linux archive abou
 
 - **You choose the models.** The first page of the setup asks which to set up: Qwen4-35B-A3B
   (a 35B coding model, new code at about 250 tokens a second), Mistral 5 Nano (95B, 7B active,
-  new code at about 100, rewrites at 200-290), or both. With both, you pick the *active model*, the one that starts; Home
+  new code at about 80, rewrites at 180-318), or both. With both, you pick the *active model*, the one that starts; Home
   changes it later, and *Add* / *Remove* there sets up or forgets the second one at any time.
 - **Sets everything up for you.** For each model you chose, a short setup checks your PC, installs
   its Nibbler server and fetches the model: Qwen4-35B-A3B about 45 GB, Mistral 5 Nano about 63 GB
@@ -49,8 +59,9 @@ app itself is light: the Windows installer is under 5 MB, the Linux archive abou
   installation still has the other model files that earlier versions offered, the setup
   downloads NVIDIA's in their place.
 - **Loads and unloads the model with one click.** Loading takes about ten seconds. While the
-  model is loaded, the server holds about 29 GB of GPU memory (about 31 GB with pictures on);
-  unload it and that memory is free again for games or other work.
+  model is loaded, its server holds GPU memory: about 29 GB for Qwen4-35B-A3B (about 31 GB with
+  pictures on), 55-61 GB for Mistral 5 Nano. Unload it and that memory is free again for games or
+  other work.
 - **Switches between the two models.** Only one server runs at a time, since each needs most of the
   GPU's memory: *Switch to ...* on Home stops one and starts the other, and says why if the other
   cannot start. The tray panel names the active model under its title.
@@ -66,7 +77,8 @@ app itself is light: the Windows installer is under 5 MB, the Linux archive abou
   *Reset order* starts the learning again. It needs Nibbler server 0.3.0 or newer, and is
   there for Qwen4-35B-A3B only.
 - **Puts every setting in a plain form.** Port, access from your local network, an API key, how
-  long a conversation can be (up to 1M tokens, 192K by default), how many requests run at once,
+  long a conversation can be (Qwen4-35B-A3B: up to 1M tokens, 192K by default; Mistral 5 Nano: as
+  much as fits its GPU memory, about 143K tokens in a 64 GB share), how many requests run at once,
   pictures and videos, thinking and the server's speed options: each with a short explanation.
   Mistakes are pointed out as you type, and *Reset to defaults* puts every setting back to its
   default. Each model has its own settings page with the options its server knows. For
@@ -185,12 +197,15 @@ If the model still does not load, Home shows the server's own reason. The detail
   before the other loads; a request to the stopped one fails until you switch back.
 - **The server works without the app too.** The app just makes it easier. Both use the same
   folder, so either one can update or repair what the other installed.
-- **Where things are kept:** the server and the model in `%LOCALAPPDATA%\Nibbler` on Windows and
-  `~/.local/share/nibbler` on Linux (unless you picked another folder in the setup); the app's own
+- **Where things are kept:** the Qwen4-35B-A3B server and its model in `%LOCALAPPDATA%\Nibbler` on Windows and
+  `~/.local/share/nibbler` on Linux, the Mistral 5 Nano server beside it in `Nibbler-Mistral` (unless you picked
+  other folders in the setup); the app's own
   settings, its log and the Model view's learned order in `%APPDATA%\Nibbler` on Windows and
   `~/.config/nibbler` on Linux. The *App* card on Home opens the app's folders.
 
-## Against other engines
+## Speed
+
+### Qwen4-35B-A3B against other engines
 
 The same coding tests, the same 4-bit model and the same laptop (the Surface Laptop Ultra), in tokens per second.
 Nibbler RTX Spark's figures are the best of the user's runs of server 0.4.2 (with its speed options), 0.4.3 (with
@@ -216,9 +231,32 @@ Nibbler writes faster than both in every test, prose too. In prefill (reading th
 8 to 33 % up to 512K tokens, and half again as fast at 1M tokens. Every number, the longer reads up to 1M tokens and charts for every test
 are on the server's [Benchmarks](https://github.com/HelgeMagnusKeck/Nibbler/blob/HEAD/BENCHMARKS.md) page.
 
+### Mistral 5 Nano
+
+The same tests on the same laptop with a 64 GB GPU share, in tokens per second: server 0.4.11 with the options the app
+sets, and the best of that run and the server's fastest options (`start-nano.ps1 -Best` of server 0.4.8, whose 4-bit
+trunk needs a side file that is not published, so the app cannot set it up). No other engine has been measured with
+this model yet.
+
+| Test (C++ / C# / JS) | Server 0.4.11, the app's options | Best of both |
+| --- | ---: | ---: |
+| Write new code | 79-81 | 100-107 |
+| Rewrite a whole file | 180-318 | 318 (C++) |
+| Edit a file as an agent does | 103-177 | 180 |
+| Mean of the 15 writing tests | 123 | 138 |
+| Write prose, mean of 6 | 95 | 119 |
+| Prefill: read a 4K to 128K-token prompt | 4,274-4,815 | 5,587 (8K) |
+| 1 / 2 / 4 / 8 requests at once, all together | 81 / 138 / 224 / 332 | 332 with 8 |
+
+In a 64 GB GPU share the server fits the context to about 143K tokens, so longer prompts are refused. Mistral 5 Nano
+is a preview model and its server a preview too; the details are in
+[its README](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano).
+
 ## Fast without shrinking the model
 
-This part is about the server the app controls, and it is more technical than the rest of this page.
+This part is about the Qwen4-35B-A3B server, and it is more technical than the rest of this page. The Mistral 5
+Nano server is a preview; with the app's options it keeps its large layers in 8 bits, closer to the original model
+than its fastest options (KL divergence 0.0098 against the BF16 reference with those, on its banner).
 
 **How other engines often get their numbers.** Some other engines reach their speed records for this model by making
 it smaller than its makers shipped it: experts re-quantized to about 3 bits, whole layers in FP8, attention that reads
