@@ -1231,6 +1231,52 @@ NIBBLER_TEST_CASE(theSettingsPageChecksAndSavesTheStartOptions)
     NIBBLER_VERIFY(!page.form().head8);
 }
 
+// The TMA prompt tiles' switch: on by default, greyed where it does not
+// act (no 8-bit trunk, prompt rows not a scale per 32 values) and where
+// the server does not take --no-k8-tma (the stand-in as 0.4.8; fake-nano
+// saying k8tma: as the build of 2026-12-21).
+NIBBLER_TEST_CASE(theTmaSwitchFollowsThePromptRowsAndTheServer)
+{
+    for (const bool newer : { false, true }) {
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        two.setUpMistral();
+        if (newer)
+            writeText(two.nanoFolder + "/bin/fake-nano", "k8tma");
+        two.settings.server()->setServerKind("mistral");
+        ServerController controller(two.settings.server());
+        MistralSettingsPage page(&controller);
+        NIBBLER_VERIFY(page.form().k8Tma);
+        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+        if (!newer) {
+            NIBBLER_VERIFY(!page.rowEnabled("k8Tma"));
+            NIBBLER_COMPARE(page.rowLine("k8Tma"), std::string("This server does not take --no-k8-tma."));
+            continue;
+        }
+        NIBBLER_VERIFY(page.rowEnabled("k8Tma"));
+        NIBBLER_VERIFY(contains(page.rowLine("k8Tma"), "reads 2-3 % slower"));
+        page.typeInto("promptA8", "1");
+        NIBBLER_VERIFY(!page.rowEnabled("k8Tma"));
+        page.typeInto("promptA8", "2");
+        NIBBLER_VERIFY(page.rowEnabled("k8Tma"));
+        page.switchTo("trunk8", false);
+        NIBBLER_VERIFY(!page.rowEnabled("k8Tma"));
+        page.switchTo("trunk8", true);
+        NIBBLER_VERIFY(page.rowEnabled("k8Tma"));
+
+        // Off, saved: kept in the application's settings (the command
+        // line: tst_mistralserver).
+        page.switchTo("k8Tma", false);
+        NIBBLER_VERIFY(page.canSave());
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(!controller.mistralSettings().k8Tma);
+        NIBBLER_VERIFY(contains(two.settings.server()->mistralOptions(), "\"k8Tma\":false"));
+        // Reset to defaults: on again.
+        page.resetToDefaults();
+        NIBBLER_VERIFY(page.form().k8Tma);
+    }
+}
+
 NIBBLER_TEST_CASE(theApplicationShowsTheMistralPagesForTheMistralServer)
 {
     TwoServers two;

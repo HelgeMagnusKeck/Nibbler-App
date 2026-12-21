@@ -137,6 +137,21 @@ bool isNetworkField(SettingsField field)
         || field == SettingsField::AllowedHosts || field == SettingsField::TrustedOrigins;
 }
 
+// The kernel forms' switches (2026-12-21), which only a server with them
+// takes (the fake's FAKE_NIBBLER_HELP=kernelforms).
+const std::vector<SettingsField>& kernelForms()
+{
+    static const std::vector<SettingsField> fields = { SettingsField::K8Tma, SettingsField::Qfuse,
+                                                       SettingsField::Hc2Level, SettingsField::Sel8,
+                                                       SettingsField::PickParts };
+    return fields;
+}
+
+bool isKernelForm(SettingsField field)
+{
+    return std::find(kernelForms().begin(), kernelForms().end(), field) != kernelForms().end();
+}
+
 // The fields this page has a row for, in its order.
 std::vector<SettingsField> pageFields()
 {
@@ -383,9 +398,14 @@ NIBBLER_TEST_CASE(untilTheServerHasAnswered_itsOwnRowsWait)
     for (const SettingsField field : pageFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         // All on but the faster hyper-connections, which wait for the
-        // 16-bit streams, off by default; nothing said under any row.
-        NIBBLER_COMPARE(page.row(field)->isEnabled(), field != SettingsField::PromptHc2);
-        NIBBLER_COMPARE(page.rowMessage(field), std::string());
+        // 16-bit streams, off by default; nothing said under any row --
+        // but the kernel forms', which this server (0.4.8's options) does
+        // not take.
+        NIBBLER_COMPARE(page.row(field)->isEnabled(), field != SettingsField::PromptHc2 && !isKernelForm(field));
+        NIBBLER_COMPARE(page.rowMessage(field),
+                        isKernelForm(field)
+                            ? std::string("The server installed does not take this setting; a newer one does.")
+                            : std::string());
     }
     NIBBLER_VERIFY(page.infoBar()->isHidden());
 }
@@ -409,7 +429,8 @@ NIBBLER_TEST_CASE(anOldServersMissingSettingsAreOff)
                                        SettingsField::HostCacheGib, SettingsField::QsaKey16,
                                        SettingsField::PromptSliceMs,
                                        SettingsField::Snapshots, SettingsField::TablesGpu,
-                                       SettingsField::NgramSsd }) {
+                                       SettingsField::NgramSsd, SettingsField::K8Tma, SettingsField::Qfuse,
+                                       SettingsField::Hc2Level, SettingsField::Sel8, SettingsField::PickParts }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field), newer);
@@ -610,11 +631,25 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
     // file; left out while neither is so -- then the rows.
     speedHead->setOpen(true);
     {
+        // Last, under a header of their own in the card, closed: the
+        // kernel forms' switches.
         const std::vector<Widget*>& parts = page.card("Performance")->children();
-        NIBBLER_COMPARE(parts.size(), performance.size() + 3);
+        NIBBLER_COMPARE(parts.size(), performance.size() + 3 + 1 + kernelForms().size());
         for (size_t i = 0; i < performance.size() && i + 3 < parts.size(); ++i) {
             NIBBLER_DATA_ROW("Performance " + std::to_string(i));
             NIBBLER_VERIFY(parts[i + 3] == page.row(performance[i]));
+        }
+        const size_t head = performance.size() + 3;
+        NIBBLER_VERIFY(page.kernelsHeader() != nullptr);
+        NIBBLER_VERIFY(head < parts.size() && parts[head] == page.kernelsHeader());
+        NIBBLER_VERIFY(page.kernelsHeader()->owner() == speedHead);
+        NIBBLER_VERIFY(!page.kernelsHeader()->isOpen());
+        NIBBLER_COMPARE(page.kernelsHeader()->corners(), static_cast<int>(RoundBottom));
+        for (size_t i = 0; i < kernelForms().size() && head + 1 + i < parts.size(); ++i) {
+            NIBBLER_DATA_ROW("kernels " + std::to_string(i));
+            NIBBLER_VERIFY(parts[head + 1 + i] == page.row(kernelForms()[i]));
+            NIBBLER_VERIFY(page.row(kernelForms()[i])->owner() == page.kernelsHeader());
+            NIBBLER_VERIFY(page.row(kernelForms()[i])->isHidden());
         }
         NIBBLER_VERIFY(!page.sideFileOffShown());
         NIBBLER_VERIFY(!page.w4FileWrongShown());
@@ -2712,4 +2747,183 @@ NIBBLER_TEST_CASE(aServerWithTheNewerDefaultsShowsThemOn)
     NIBBLER_VERIFY(page.save());
     NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "copyWide"));
     NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "tablesGpu"));
+}
+
+// ---------------------------------------------------------------------
+// The kernel forms of 2026-12-21
+// ---------------------------------------------------------------------
+
+// A server with them: five switches on, under the Performance card's own
+// header "Advanced: new kernels", closed until opened. Each off is saved
+// as its key's way back ("k8Tma": false, "hc2Level": 2, "sel8": "v1", ...),
+// on takes the key out again; the presets neither set nor look at them.
+NIBBLER_TEST_CASE(theKernelFormsAreSwitchesUnderTheirOwnHeader)
+{
+    Fixture f(R"({"mine": "kept"})", "kernelforms");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+    MainThread::drain();
+    showModelSection(page);
+    ExpanderHeader* head = page.kernelsHeader();
+    NIBBLER_VERIFY(head != nullptr);
+    if (!head)
+        return;
+    // Hidden with the card, and with their own header closed.
+    for (const SettingsField field : kernelForms()) {
+        NIBBLER_DATA_ROW("closed " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!shown(page.row(field)));
+    }
+    const auto* speedHead = dynamic_cast<ExpanderHeader*>(page.card("Performance")->children().front());
+    NIBBLER_VERIFY(speedHead != nullptr);
+    if (!speedHead)
+        return;
+    const_cast<ExpanderHeader*>(speedHead)->setOpen(true);
+    NIBBLER_VERIFY(shown(head));
+    for (const SettingsField field : kernelForms()) {
+        NIBBLER_DATA_ROW("card open " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!shown(page.row(field)));
+    }
+    head->setOpen(true);
+    for (const SettingsField field : kernelForms()) {
+        NIBBLER_DATA_ROW("open " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(shown(page.row(field)));
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(field), std::string());
+        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
+        NIBBLER_VERIFY(page.form().isDefault(field));
+    }
+    // The last row rounds the card's bottom.
+    NIBBLER_COMPARE(page.row(SettingsField::PickParts)->corners(), static_cast<int>(RoundBottom));
+    NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
+    NIBBLER_VERIFY(!page.resetAllButton()->isEnabled());
+
+    // Every one off: saved as the start scripts read it, the preset still
+    // the switches' own.
+    for (const SettingsField field : kernelForms())
+        page.toggleSwitch(field)->setOn(false);
+    NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
+    NIBBLER_VERIFY(page.resetAllButton()->isEnabled());
+    NIBBLER_VERIFY(page.saveButton()->isEnabled());
+    NIBBLER_VERIFY(page.save());
+    const std::string file = readFile(f.settingsFile());
+    for (const char* key : { "\"k8Tma\": false", "\"qfuse\": false", "\"hc2Level\": 2", "\"sel8\": \"v1\"",
+                             "\"pickParts\": false", "\"mine\": \"kept\"" }) {
+        NIBBLER_DATA_ROW(key);
+        NIBBLER_VERIFY(contains(file, key));
+    }
+    {
+        const ServerSettings& saved = f.controller->installation().settings;
+        NIBBLER_VERIFY(!saved.k8Tma && !saved.qfuse && !saved.pickParts);
+        NIBBLER_COMPARE(saved.hc2Level, 2);
+        NIBBLER_COMPARE(saved.sel8, std::string("v1"));
+    }
+    // What the server is started with (ServerCommand::arguments).
+    {
+        const std::vector<std::string> args = ServerCommand::arguments(
+            f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
+        for (const char* flag : { "--no-k8-tma", "--no-qfuse", "--hc2-level", "--sel8", "--no-pick-parts" }) {
+            NIBBLER_DATA_ROW(std::string("passed ") + flag);
+            NIBBLER_COMPARE(std::count(args.begin(), args.end(), std::string(flag)), std::ptrdiff_t(1));
+        }
+    }
+    // A preset picked leaves them off.
+    page.presetBox()->activated.emit(4);
+    for (const SettingsField field : kernelForms()) {
+        NIBBLER_DATA_ROW("preset " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!page.toggleSwitch(field)->isOn());
+    }
+    page.discardChanges();
+
+    // Reset to defaults: all on, saved, the keys out of the file.
+    page.resetToDefaults();
+    for (const SettingsField field : kernelForms()) {
+        NIBBLER_DATA_ROW("reset " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
+    }
+    NIBBLER_VERIFY(page.save());
+    for (const char* key : { "k8Tma", "qfuse", "hc2Level", "sel8", "pickParts" }) {
+        NIBBLER_DATA_ROW(std::string("on again ") + key);
+        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), key));
+    }
+    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"mine\": \"kept\""));
+
+    // A file's ways back show off.
+    writeFile(f.settingsFile(), R"({"qfuse": false, "sel8": "v1"})");
+    f.controller->reinspect();
+    MainThread::drain();
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Qfuse)->isOn());
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Sel8)->isOn());
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::K8Tma)->isOn());
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Hc2Level)->isOn());
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PickParts)->isOn());
+}
+
+// The hyper-connection kernels' level acts only with the faster
+// hyper-connections, which need the 16-bit streams: its row is off, its
+// switch as it was, and says why, while either is off.
+NIBBLER_TEST_CASE(theHyperConnectionLevelNeedsTheFasterHyperConnections)
+{
+    Fixture f({}, "kernelforms");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+    MainThread::drain();
+    NIBBLER_VERIFY(page.row(SettingsField::Hc2Level)->isEnabled());
+    page.toggleSwitch(SettingsField::Hc2Level)->setOn(false);
+    for (const SettingsField off : { SettingsField::PromptHc2, SettingsField::PromptR16 }) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(off)));
+        page.toggleSwitch(off)->setOn(false);
+        NIBBLER_VERIFY(!page.row(SettingsField::Hc2Level)->isEnabled());
+        NIBBLER_VERIFY(contains(page.rowMessage(SettingsField::Hc2Level), "faster hyper-connections"));
+        NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Hc2Level)->isOn());
+        // The others act without them.
+        for (const SettingsField field : { SettingsField::K8Tma, SettingsField::Qfuse, SettingsField::Sel8,
+                                           SettingsField::PickParts })
+            NIBBLER_VERIFY(page.row(field)->isEnabled());
+        page.toggleSwitch(off)->setOn(true);
+        NIBBLER_VERIFY(page.row(SettingsField::Hc2Level)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::Hc2Level), std::string());
+    }
+    // Saved while off, the level is kept for when they come back.
+    page.toggleSwitch(SettingsField::PromptHc2)->setOn(false);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"hc2Level\": 2"));
+    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"promptHc2\": false"));
+}
+
+// The four on the 8-bit prompt path need the side file, as the prompt
+// options do: off, saying why, while it is not there; pick partitions
+// (writing) act without it.
+NIBBLER_TEST_CASE(theKernelFormsOnThePromptPathNeedTheSideFile)
+{
+    Fixture f({}, "kernelforms");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+    MainThread::drain();
+    listSideFile(f);
+    const std::vector<SettingsField> promptPath = { SettingsField::K8Tma, SettingsField::Qfuse,
+                                                    SettingsField::Hc2Level, SettingsField::Sel8 };
+    for (const SettingsField field : promptPath) {
+        NIBBLER_DATA_ROW("missing " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!page.row(field)->isEnabled());
+        NIBBLER_VERIFY(contains(page.rowMessage(field), "No effect until the 4-bit side file is downloaded"));
+        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
+    }
+    NIBBLER_VERIFY(page.row(SettingsField::PickParts)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::PickParts), std::string());
+    putSideFile(f, kSideFileBody);
+    for (const SettingsField field : promptPath) {
+        NIBBLER_DATA_ROW("present " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(field), std::string());
+    }
+    page.toggleSwitch(SettingsField::W4)->setOn(false);
+    for (const SettingsField field : promptPath) {
+        NIBBLER_DATA_ROW("off " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!page.row(field)->isEnabled());
+        NIBBLER_VERIFY(contains(page.rowMessage(field), "No effect while the 4-bit side file is off"));
+    }
+    NIBBLER_VERIFY(page.row(SettingsField::PickParts)->isEnabled());
 }

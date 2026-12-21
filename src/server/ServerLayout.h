@@ -245,6 +245,28 @@ struct ServerSettings {
     // only with ngramSsd); empty for the server's own
     // (ServerLimits::kNgramCacheMibDefault).
     std::optional<int> ngramCacheMib;
+    // The kernel forms of 2026-12-21 (servers from that day on): five newer
+    // kernels, on by default, each with a way back to the form before it
+    // -- the same tokens, reads 1-3 % slower -- for a machine where one
+    // misbehaves. Left out of settings.json while on (k8Tma, qfuse and
+    // pickParts written only as false, hc2Level only as 2, sel8 only as
+    // "v1"); passed only where off (--no-k8-tma, --no-qfuse, --hc2-level
+    // 2, --sel8 v1, --no-pick-parts) and the server takes it.
+    // Long prompts' 8-bit dense products on the TMA-fed tiles (k8Tma).
+    bool k8Tma = true;
+    // Long prompts' GDN scan and attention write their 8-bit rows
+    // themselves rather than through a quantization pass (qfuse).
+    bool qfuse = true;
+    // The level the faster hyper-connection kernels (promptHc2) run at
+    // (hc2Level): 3, or 2, the kernels before the tensor copies. The
+    // server does nothing with it without them.
+    int hc2Level = 3;
+    // Long prompts' 8-bit attention kernel (sel8): "v3", or "v1", the one
+    // before it.
+    std::string sel8 = "v3";
+    // Writing beyond 256K tokens of context picks the attended groups in
+    // several blocks per row rather than one (pickParts).
+    bool pickParts = true;
 
     // Settings.json with none of the keys, for a server of that generation
     // (newDefaults) and with or without the tables in the GPU share.

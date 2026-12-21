@@ -61,6 +61,11 @@ enum class SettingsField {
     HostCacheGib,
     QsaKey16,
     PromptSliceMs,
+    K8Tma,
+    Qfuse,
+    Hc2Level,
+    Sel8,
+    PickParts,
     Images,
     ImageFetch,
     ImageMaxPixels,
@@ -153,6 +158,16 @@ struct SettingsForm {
     // `listen` is kept while `lan` does (0 where it had none).
     bool promptSlices = false;
     int promptSliceMs = 0;
+    // The kernel forms of 2026-12-21, each on by default; off goes back
+    // to the kernel before it (the same tokens, a little slower): k8Tma,
+    // qfuse, hc2Level 3 (off: 2), sel8 "v3" (off: "v1") and pickParts.
+    // Not the presets': a way back for a machine where one misbehaves,
+    // not a speed to choose.
+    bool k8Tma = true;
+    bool qfuse = true;
+    bool hc2Level3 = true;
+    bool sel8V3 = true;
+    bool pickParts = true;
     // ---- pictures ----
     bool images = true;
     bool imageFetch = true;

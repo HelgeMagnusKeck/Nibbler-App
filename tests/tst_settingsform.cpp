@@ -5,6 +5,8 @@
 #include "core/utils/Paths.h"
 #include "server/ServerMemory.h"
 
+#include <algorithm>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -113,6 +115,12 @@ ServerSettings everythingSet()
     s.w4 = false;
     s.ngramSsd = true;
     s.ngramCacheMib = 2048;
+    // The kernel forms, on by default: away from them is the forms before.
+    s.k8Tma = false;
+    s.qfuse = false;
+    s.hc2Level = 2;
+    s.sel8 = "v1";
+    s.pickParts = false;
     return s;
 }
 
@@ -160,6 +168,8 @@ NIBBLER_TEST_CASE(theDefaultsAreTheServers)
     NIBBLER_COMPARE(form.promptSliceMs, 0);
     // The n-gram table in memory, its page cache the server's own.
     NIBBLER_VERIFY(!form.ngramSsd);
+    // The kernel forms of 2026-12-21 all on.
+    NIBBLER_VERIFY(form.k8Tma && form.qfuse && form.hc2Level3 && form.sel8V3 && form.pickParts);
     for (const std::string* text :
          { &form.apiKey, &form.allowedHosts, &form.trustedOrigins, &form.w4File, &form.promptK8,
            &form.imageMaxPixels, &form.imageCacheMib, &form.thinkingLoop, &form.answerRoom,
@@ -658,6 +668,7 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_VERIFY(!form.w4);
     NIBBLER_VERIFY(form.ngramSsd);
     NIBBLER_COMPARE(form.ngramCacheMib, std::string("2048"));
+    NIBBLER_VERIFY(!form.k8Tma && !form.qfuse && !form.hc2Level3 && !form.sel8V3 && !form.pickParts);
     NIBBLER_VERIFY(form.valid());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -1077,6 +1088,83 @@ NIBBLER_TEST_CASE(theSideFileIsASwitchThatIsOnByDefault)
     }
 }
 
+// The kernel forms of 2026-12-21: five switches, each on by default, for
+// every server generation and with the tables anywhere; off is the form
+// before (hc2Level 2, sel8 "v1"); nothing to type wrong; no preset touches
+// them, and the presets do not look at them.
+NIBBLER_TEST_CASE(theKernelFormsAreSwitchesThatAreOnByDefault)
+{
+    const std::vector<SettingsField> fields = { SettingsField::K8Tma, SettingsField::Qfuse, SettingsField::Hc2Level,
+                                                SettingsField::Sel8, SettingsField::PickParts };
+    for (const bool newer : { false, true }) {
+        for (const bool tables : { false, true }) {
+            const SettingsForm d = SettingsForm::defaults(newer, tables);
+            NIBBLER_VERIFY(d.k8Tma && d.qfuse && d.hc2Level3 && d.sel8V3 && d.pickParts);
+            const ServerSettings s = d.toSettings(ServerSettings::defaultsFor(newer, tables));
+            NIBBLER_VERIFY(s.k8Tma && s.qfuse && s.pickParts);
+            NIBBLER_COMPARE(s.hc2Level, 3);
+            NIBBLER_COMPARE(s.sel8, std::string("v3"));
+        }
+    }
+
+    struct Case {
+        SettingsField field;
+        bool SettingsForm::*flag;
+        std::function<bool(const ServerSettings&)> isOff;
+    };
+    const Case cases[] = {
+        { SettingsField::K8Tma, &SettingsForm::k8Tma, [](const ServerSettings& s) { return !s.k8Tma; } },
+        { SettingsField::Qfuse, &SettingsForm::qfuse, [](const ServerSettings& s) { return !s.qfuse; } },
+        { SettingsField::Hc2Level, &SettingsForm::hc2Level3, [](const ServerSettings& s) { return s.hc2Level == 2; } },
+        { SettingsField::Sel8, &SettingsForm::sel8V3, [](const ServerSettings& s) { return s.sel8 == "v1"; } },
+        { SettingsField::PickParts, &SettingsForm::pickParts, [](const ServerSettings& s) { return !s.pickParts; } },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(c.field)));
+        SettingsForm form = SettingsForm::defaults(true);
+        NIBBLER_VERIFY(form.isDefault(c.field));
+        NIBBLER_COMPARE(form.problem(c.field), std::string());
+        NIBBLER_COMPARE(form.caution(c.field), std::string());
+        form.*c.flag = false;
+        NIBBLER_VERIFY(!form.isDefault(c.field));
+        NIBBLER_VERIFY(form.valid());
+        // That one off, nothing else.
+        const ServerSettings off = form.toSettings(ServerSettings::defaultsFor(true));
+        NIBBLER_VERIFY(c.isOff(off));
+        for (const Case& other : cases)
+            if (other.field != c.field)
+                NIBBLER_VERIFY(!other.isOff(off));
+        NIBBLER_VERIFY(SettingsForm::fromSettings(off) == form);
+        // The presets leave it as it is, and still match their switches.
+        NIBBLER_COMPARE(static_cast<int>(form.performancePreset()), static_cast<int>(PerformancePreset::Default));
+        for (const PerformancePreset preset : SettingsForm::performancePresets()) {
+            SettingsForm presetForm = form;
+            presetForm.applyPerformancePreset(preset);
+            NIBBLER_VERIFY(!(presetForm.*c.flag));
+            // The same preset matched as with every kernel form on (with
+            // the newer defaults Faster writing is the Default's switches).
+            SettingsForm reference = SettingsForm::defaults(true);
+            reference.applyPerformancePreset(preset);
+            NIBBLER_COMPARE(static_cast<int>(presetForm.performancePreset()),
+                            static_cast<int>(reference.performancePreset()));
+        }
+        // Back to on.
+        form.resetField(c.field);
+        NIBBLER_VERIFY(form.*c.flag);
+        NIBBLER_VERIFY(form.isDefault(c.field));
+        NIBBLER_VERIFY(!c.isOff(form.toSettings(off)));
+        NIBBLER_VERIFY(form.toSettings(off) == ServerSettings::defaultsFor(true));
+    }
+    // The tables in and out change none of them.
+    SettingsForm form = SettingsForm::defaults(true);
+    form.k8Tma = form.pickParts = false;
+    form.setTablesGpu(true);
+    NIBBLER_VERIFY(!form.k8Tma && !form.pickParts && form.qfuse);
+    for (const SettingsField field : fields)
+        NIBBLER_VERIFY(std::find(SettingsForm::allFields().begin(), SettingsForm::allFields().end(), field)
+                       != SettingsForm::allFields().end());
+}
+
 // The resume points: empty is the server's own choice; a whole number from
 // 0 (none) to the settings' most is passed as it is.
 NIBBLER_TEST_CASE(theResumePointsAreANumberOrTheServersChoice)
@@ -1236,6 +1324,13 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         { SettingsField::HostCacheGib, "--host-cache-gib" },
         { SettingsField::QsaKey16, "--qsa-key16" },
         { SettingsField::PromptSliceMs, "--prompt-slice-ms" },
+        // The kernel forms' ways back, the end of the Performance card:
+        // what a server has to be told is off, as with the side file.
+        { SettingsField::K8Tma, "--no-k8-tma" },
+        { SettingsField::Qfuse, "--no-qfuse" },
+        { SettingsField::Hc2Level, "--hc2-level" },
+        { SettingsField::Sel8, "--sel8" },
+        { SettingsField::PickParts, "--no-pick-parts" },
         { SettingsField::Images, "--no-vision" },
         { SettingsField::ImageFetch, "--no-image-fetch" },
         { SettingsField::ImageMaxPixels, "--image-max-pixels" },

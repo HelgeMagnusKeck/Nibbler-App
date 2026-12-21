@@ -165,6 +165,11 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::NgramSsd: return &form.ngramSsd;
     case SettingsField::W4: return &form.w4;
     case SettingsField::PromptSliceMs: return &form.promptSlices;
+    case SettingsField::K8Tma: return &form.k8Tma;
+    case SettingsField::Qfuse: return &form.qfuse;
+    case SettingsField::Hc2Level: return &form.hc2Level3;
+    case SettingsField::Sel8: return &form.sel8V3;
+    case SettingsField::PickParts: return &form.pickParts;
     default: return nullptr;
     }
 }
@@ -421,6 +426,41 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "faster; but a single answer being written pauses for up to about 0.7 s at a time "
                  "while another long prompt is read. No extra memory, the same answers. "
                  "Default: off.");
+    {
+        // The kernel forms of 2026-12-21, under a header of their own in
+        // the card, closed at first: each switch is a way back to the
+        // kernel before a newer one, for a PC where it misbehaves, not a
+        // speed to choose (no preset touches them). Its parts are the
+        // last of the card: those after a header are its body.
+        CardBuilder* builder = m_builderOf.at(speed);
+        m_kernelsHead = builder->expander(Margins { CardBuilder::kSide, 10, 8, 10 });
+        m_kernelsHead->setMinimumSize(0, CardBuilder::kTallRowHeight);
+        Widget* texts = PageKit::column(m_kernelsHead, 2);
+        texts->layout()->addWidget(PageKit::label(texts, "Advanced: new kernels", TextStyle::Body));
+        texts->layout()->addWidget(PageKit::label(texts,
+                                                  "Each switch falls back to the older kernel if the new one "
+                                                  "misbehaves on this PC: the same output, slightly slower. "
+                                                  "Default: all on.",
+                                                  TextStyle::Caption, TextRole::Secondary, true));
+        m_kernelsHead->layout()->addWidget(texts, 1, AlignVCenter);
+        m_kernelsHead->setOpen(false);
+    }
+    addSwitchRow(speed, SettingsField::K8Tma, "TMA-fed 8-bit tiles for long prompts",
+                 "Off: falls back to the older 8-bit tiles if this kernel misbehaves; the same output, "
+                 "long prompts read about 1 % slower. Default: on.");
+    addSwitchRow(speed, SettingsField::Qfuse, "Fused 8-bit rows for long prompts",
+                 "Off: falls back to a separate pass that makes the 8-bit rows if this kernel misbehaves; "
+                 "the same output, long prompts read about 2 % slower. Default: on.");
+    // Its row is off while the faster hyper-connections are (refreshRows).
+    addSwitchRow(speed, SettingsField::Hc2Level, "Hyper-connection kernels level 3",
+                 "Off: falls back to level 2, the older kernels, if level 3 misbehaves; the same output, long "
+                 "prompts read 2-3 % slower. Acts with faster hyper-connections while reading. Default: on.");
+    addSwitchRow(speed, SettingsField::Sel8, "prompt_sel8 v3",
+                 "Off: falls back to v1, the older 8-bit attention kernel for long prompts, if v3 misbehaves; "
+                 "the same output, 32K-token prompts read 2-3 % slower. Default: on.");
+    addSwitchRow(speed, SettingsField::PickParts, "Split attention picks beyond 256K tokens",
+                 "Off: falls back to one block per row when writing beyond 256K tokens of context, if this "
+                 "kernel misbehaves; the same output, attention there 3-7 % slower. Default: on.");
 
     // The W4 side file, and the prompt options that act only with it (the
     // 8-bit prompt path, which the server runs only with the side file's
@@ -1006,15 +1046,21 @@ void SettingsPage::refreshRows()
         // The faster hyper-connections read the 16-bit streams: off with
         // them, as the pictures' rows are with the pictures.
         const bool streamsOff = field == SettingsField::PromptHc2 && !m_form.promptR16;
+        // The hyper-connection kernels' level acts only with the faster
+        // hyper-connections, which need the 16-bit streams.
+        const bool hc2Off = field == SettingsField::Hc2Level && (!m_form.promptR16 || !m_form.promptHc2);
         // The prompt options act on the 8-bit prompt path, which needs the
         // side file's 4-bit matrices: off, their values kept, while it is
         // off or not there.
         const bool promptOption = field == SettingsField::PromptK8 || field == SettingsField::PromptR16
                                || field == SettingsField::PromptHc2 || field == SettingsField::PromptGdnc
                                || field == SettingsField::PromptK4x2 || field == SettingsField::PromptA16
-                               || field == SettingsField::PromptK8Min;
+                               || field == SettingsField::PromptK8Min
+                               // The kernel forms on that path.
+                               || field == SettingsField::K8Tma || field == SettingsField::Qfuse
+                               || field == SettingsField::Hc2Level || field == SettingsField::Sel8;
         const bool noEffect = promptOption && !block.empty();
-        row.card->setEnabled(supported && !picturesOff && !streamsOff && !noEffect);
+        row.card->setEnabled(supported && !picturesOff && !streamsOff && !hc2Off && !noEffect);
 
         std::string message;
         TextRole role = TextRole::Critical;
@@ -1026,6 +1072,10 @@ void SettingsPage::refreshRows()
         } else if (noEffect) {
             message = block;
             role = TextRole::Caution;
+        } else if (hc2Off) {
+            // Its cause is in the other section: said here.
+            message = "No effect while the faster hyper-connections while reading are off (W4 side file section).";
+            role = TextRole::Secondary;
         } else if (field == SettingsField::W4File && !m_w4PickMessage.empty()) {
             // The folder just picked held no side file: said first, the
             // field as it was.

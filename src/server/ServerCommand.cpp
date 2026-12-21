@@ -212,6 +212,20 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         if (s.ngramCacheMib && *s.ngramCacheMib != ServerLimits::kNgramCacheMibDefault)
             add("--ngram-cache-mib", std::to_string(*s.ngramCacheMib));
     }
+    // The kernel forms of 2026-12-21, on by default: only a way back to
+    // the form before one is said, to a server that takes it. The level
+    // of the faster hyper-connections is said with them off too, as the
+    // start scripts say it: the server then does nothing with it.
+    if (!s.k8Tma)
+        flag("--no-k8-tma");
+    if (!s.qfuse)
+        flag("--no-qfuse");
+    if (s.hc2Level == 2)
+        add("--hc2-level", "2");
+    if (s.sel8 == "v1")
+        add("--sel8", "v1");
+    if (!s.pickParts)
+        flag("--no-pick-parts");
     return out;
 }
 
@@ -359,7 +373,8 @@ std::vector<std::string> leftOut(const ServerSettings& settings, const ServerOpt
            "--no-prompt-k4x2", "--no-vision", "--no-w4", "--port", "--prompt-a16", "--prompt-chunk",
            "--prompt-gdnc", "--prompt-hc2", "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16",
            "--prompt-slice-ms", "--qsa-key16", "--slots", "--snap-stride", "--snapshots", "--tables-gpu", "--thinking-loop",
-           "--trusted-origin", "--w4-file" })
+           "--trusted-origin", "--w4-file", "--no-k8-tma", "--no-qfuse", "--hc2-level", "--sel8",
+           "--no-pick-parts" })
         everything.flags.push_back(flag);
     std::sort(everything.flags.begin(), everything.flags.end());
 

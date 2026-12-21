@@ -193,7 +193,9 @@ constexpr const char* kOptionKeys[] = { "alias",           "images",       "imag
                                         "promptA16",       "promptK8Min",  "copyWide",
                                         "snapStride",      "hostCacheGib", "qsaKey16",
                                         "snapshots",       "tablesGpu",    "promptSliceMs",
-                                        "w4",              "ngramSsd",     "ngramCacheMib" };
+                                        "w4",              "ngramSsd",     "ngramCacheMib",
+                                        "k8Tma",           "qfuse",        "hc2Level",
+                                        "sel8",            "pickParts" };
 
 bool isOptionKey(const std::string& key)
 {
@@ -281,6 +283,18 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
     // pictures off: the start script passes it only with ngramSsd.
     if (key == "ngramCacheMib" && s.ngramCacheMib)
         return OrderedJson(*s.ngramCacheMib);
+    // The kernel forms of 2026-12-21: on by default, each written only
+    // where it goes back to the form before it.
+    if (key == "k8Tma" && !s.k8Tma)
+        return OrderedJson(false);
+    if (key == "qfuse" && !s.qfuse)
+        return OrderedJson(false);
+    if (key == "hc2Level" && s.hc2Level == 2)
+        return OrderedJson(2);
+    if (key == "sel8" && s.sel8 == "v1")
+        return OrderedJson("v1");
+    if (key == "pickParts" && !s.pickParts)
+        return OrderedJson(false);
     return std::nullopt;
 }
 
@@ -511,6 +525,27 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bo
     readSwitch("ngramSsd", &settings.ngramSsd);
     readOption(file, "ngramCacheMib", L::kNgramCacheMibMin, L::kNgramCacheMibMax, &settings.ngramCacheMib,
                &problems);
+    // The kernel forms of 2026-12-21, as the start scripts take them: true
+    // or false, left out or null on; hc2Level 2 or 3 (a number, or text
+    // that is one), sel8 "v3" or "v1". Anything else is read as on, and
+    // said, where the start scripts pass nothing for it.
+    readSwitch("k8Tma", &settings.k8Tma);
+    readSwitch("qfuse", &settings.qfuse);
+    if (!isUnset(file, "hc2Level")) {
+        const std::optional<double> level = numberOf(file["hc2Level"]);
+        if (level && (*level == 2 || *level == 3))
+            settings.hc2Level = static_cast<int>(*level);
+        else
+            problems.push_back("hc2Level is not 2 or 3");
+    }
+    if (!isUnset(file, "sel8")) {
+        const Json& form = file["sel8"];
+        if (form.is_string() && (form.get<std::string>() == "v3" || form.get<std::string>() == "v1"))
+            settings.sel8 = form.get<std::string>();
+        else
+            problems.push_back("sel8 is not \"v3\" or \"v1\"");
+    }
+    readSwitch("pickParts", &settings.pickParts);
 
     if (warning && !problems.empty()) {
         std::string joined;

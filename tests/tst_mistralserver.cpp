@@ -140,6 +140,7 @@ NIBBLER_TEST_CASE(theDefaultsAreTheFastestMeasuredSet)
     NIBBLER_VERIFY(s.trunk8 && s.head8 && s.headScreen);
     NIBBLER_VERIFY(!s.trunk4);
     NIBBLER_COMPARE(s.promptA8, 2);
+    NIBBLER_VERIFY(s.k8Tma);
     NIBBLER_VERIFY(s.promptMoe4 && s.kv8 && s.moeSparse);
     NIBBLER_COMPARE(s.mtp, 1);
     NIBBLER_COMPARE(s.mtpHot, 32768);
@@ -165,6 +166,7 @@ NIBBLER_TEST_CASE(theSettingsGoThereAndBack)
     s.trunk4 = true;
     s.trunk4Groups = "gdp,dsa";
     s.promptA8 = 1;
+    s.k8Tma = false;
     s.kv8 = false;
     s.mtp = 0;
     s.copy = 0;
@@ -182,6 +184,13 @@ NIBBLER_TEST_CASE(theSettingsGoThereAndBack)
     NIBBLER_COMPARE(warning, std::string());
     // The server's own snapshots, said so.
     NIBBLER_VERIFY(contains(s.toJson(), "\"snapshots\":\"auto\""));
+    // An inverted switch kept only where off, as the cache.
+    NIBBLER_VERIFY(contains(s.toJson(), "\"k8Tma\":false"));
+    NIBBLER_VERIFY(!contains(MistralSettings().toJson(), "k8Tma"));
+    NIBBLER_VERIFY(!MistralSettings::fromJson(R"({"k8Tma": false})").k8Tma);
+    std::string wrong;
+    NIBBLER_VERIFY(MistralSettings::fromJson(R"({"k8Tma": "off"})", &wrong).k8Tma);
+    NIBBLER_VERIFY(contains(wrong, "k8Tma"));
 }
 
 NIBBLER_TEST_CASE(whatCannotBeReadTakesTheDefault)
@@ -278,6 +287,39 @@ NIBBLER_TEST_CASE(theCommandLineFollowsTheStartScriptsRules)
     NIBBLER_VERIFY(contains(forLog, "--api-key (hidden)"));
     NIBBLER_VERIFY(!contains(forLog, "a key"));
     NIBBLER_VERIFY(contains(forLog, "\"" + Paths::toNative("D:/side files/trunk-nvfp4.safetensors") + "\""));
+}
+
+NIBBLER_TEST_CASE(theTmaTilesAreTurnedOffOnlyWhereTheyAct)
+{
+    // On (the default): nothing said; off: --no-k8-tma after the prompt
+    // rows, but only with the 8-bit trunk and rows a scale per 32 values.
+    MistralSettings s;
+    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(s, kModels, ServerOptions())), "k8-tma"));
+    s.k8Tma = false;
+    NIBBLER_VERIFY(contains(joined(MistralCommand::arguments(s, kModels, ServerOptions())),
+                            "--prompt-a8 2 --no-k8-tma --prompt-moe4"));
+    s.promptA8 = 1;
+    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(s, kModels, ServerOptions())), "k8-tma"));
+    s.promptA8 = 0;
+    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(s, kModels, ServerOptions())), "k8-tma"));
+    s.promptA8 = 2;
+    s.trunk8 = false;
+    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(s, kModels, ServerOptions())), "k8-tma"));
+    s.trunk8 = true;
+
+    // A server whose --help does not list it (0.4.8 and before): left
+    // out, and said so; one that lists it is given it.
+    const std::string usage = "nibbler 0.4.8 - the Nibbler server for Mistral 5 Nano\n"
+                              "  --host ADDR   x\n  --port N   x\n  --models DIR  x\n  --slots N  x\n"
+                              "  --trunk8  x\n  --prompt-a8 [N]  x\n";
+    const ServerOptions older = ServerOptions::parseHelp(usage);
+    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(s, kModels, older)), "k8-tma"));
+    std::vector<std::string> left = MistralCommand::leftOut(s, older);
+    NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--no-k8-tma") != left.end());
+    const ServerOptions newer = ServerOptions::parseHelp(usage + "  --no-k8-tma  x\n");
+    NIBBLER_VERIFY(contains(joined(MistralCommand::arguments(s, kModels, newer)), "--prompt-a8 2 --no-k8-tma"));
+    left = MistralCommand::leftOut(s, newer);
+    NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--no-k8-tma") == left.end());
 }
 
 NIBBLER_TEST_CASE(aServerIsGivenOnlyWhatItTakes)
@@ -520,6 +562,37 @@ NIBBLER_TEST_CASE(aSwitchStopsOneServerAndStartsTheOther)
 
     controller.stop();
     NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+}
+
+// The TMA tiles off with the stand-in: an older server (fake-nano empty)
+// is not given --no-k8-tma, which would end it; the newer one (fake-nano
+// says k8tma) is, and runs with it.
+NIBBLER_TEST_CASE(theTmaSwitchGoesOnlyToAServerThatTakesIt)
+{
+    for (const bool newer : { false, true }) {
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        two.setUpMistral();
+        if (newer)
+            writeText(two.nanoFolder + "/bin/fake-nano", "k8tma");
+        two.settings.server()->setServerKind("mistral");
+        ServerController controller(two.settings.server());
+        MistralSettings s = controller.mistralSettings();
+        s.k8Tma = false;
+        NIBBLER_VERIFY(controller.saveMistralSettings(s));
+        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+        NIBBLER_COMPARE(controller.serverOptions().supports("--no-k8-tma"), newer);
+        // The stand-in ends with 2 at an option it does not know: running
+        // is the proof it was given only what it takes.
+        controller.start();
+        NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+        two.track(controller);
+        const std::string log = two.logOfMistral();
+        NIBBLER_VERIFY(contains(log, "--prompt-a8 [2] --prompt-moe4") != newer);
+        NIBBLER_COMPARE(contains(log, "--prompt-a8 [2] --no-k8-tma --prompt-moe4"), newer);
+        controller.stop();
+        NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    }
 }
 
 NIBBLER_TEST_CASE(aSwitchToAServerWithoutItsModelSaysWhy)

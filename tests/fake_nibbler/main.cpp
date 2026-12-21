@@ -64,6 +64,11 @@
 //                                   --no-prompt-gdnc, --no-prompt-a16 and
 //                                   --no-qsa-key16, named in passing in
 //                                   the lines of the options they turn off
+//   FAKE_NIBBLER_HELP=kernelforms   is the server's master of 2026-12-21:
+//                                   all of newdefaults', and the kernel
+//                                   forms' ways back, --no-k8-tma,
+//                                   --no-qfuse, --hc2-level N, --sel8
+//                                   v3|v1 and --no-pick-parts
 //   FAKE_NIBBLER_HELP=nano          is the Mistral 5 Nano server (also where
 //                                   a file fake-nano lies beside the
 //                                   program, so that one test can run a
@@ -75,6 +80,11 @@
 //                                   hold tekken.json and params.json (or
 //                                   a folder mistral-5-nano in it), and a
 //                                   --plan that answers "ok":false
+//   FAKE_NIBBLER_HELP=nano-k8tma    is the Mistral 5 Nano server of
+//                                   2026-12-21 (also where the file
+//                                   fake-nano beside the program says
+//                                   k8tma): all of nano's, and
+//                                   --no-k8-tma / --k8-tma
 //   FAKE_NIBBLER_PLAN=<json>        what --plan prints (with 0 for an
 //                                   answer with "ok":true, 1 otherwise);
 //                                   without it, a plan that fits
@@ -214,7 +224,8 @@ int environmentNumber(const char* name, int fallback)
 // --snap-stride, --host-cache-gib and --qsa-key16), 0.2.1 (without --no-image-fetch either), or one from before 0.2
 // (without any picture option); 0.4.1 has all but --no-prompt-k4x2, --prompt-hc2 and --plan, 0.4.2 all but
 // --prompt-hc2 and --plan, 0.4.6 all but --prompt-slice-ms and --no-w4, 0.4.8 all but --no-w4.
-enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042, kAfter046, kAfter048, kNewDefaults };
+enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042, kAfter046, kAfter048, kNewDefaults,
+             kKernelForms };
 
 Since newest()
 {
@@ -235,6 +246,8 @@ Since newest()
         return kAfter046;
     if (help && std::string(help) == "newdefaults")
         return kNewDefaults;
+    if (help && std::string(help) == "kernelforms")
+        return kKernelForms;
     return kAfter048;
 }
 
@@ -271,6 +284,10 @@ constexpr Known kKnown[] = {
     { L"--no-kv8", false, kNewDefaults },   { L"--no-prompt-r16", false, kNewDefaults },
     { L"--no-prompt-hc2", false, kNewDefaults }, { L"--no-prompt-gdnc", false, kNewDefaults },
     { L"--no-prompt-a16", false, kNewDefaults }, { L"--no-qsa-key16", false, kNewDefaults },
+    { L"--no-k8-tma", false, kKernelForms }, { L"--k8-tma", false, kKernelForms },
+    { L"--no-qfuse", false, kKernelForms },  { L"--qfuse", false, kKernelForms },
+    { L"--hc2-level", true, kKernelForms },  { L"--sel8", true, kKernelForms },
+    { L"--no-pick-parts", false, kKernelForms }, { L"--pick-parts", false, kKernelForms },
 };
 
 // The Mistral 5 Nano server's options, as its --help lists them.
@@ -293,33 +310,52 @@ constexpr Known kNano[] = {
     { L"--answer-room", true, kAlways },    { L"--thinking-loop", true, kAlways },
     { L"--allowed-host", true, kAlways },   { L"--trusted-origin", true, kAlways },
 };
+// And those of its build of 2026-12-21 (pr-nano-1).
+constexpr Known kNanoK8Tma[] = {
+    { L"--no-k8-tma", false, kAlways }, { L"--k8-tma", false, kAlways },
+};
 
-// Whether it is the Mistral 5 Nano server: FAKE_NIBBLER_HELP=nano, or a
-// file fake-nano beside the program.
-bool nano()
+// Which Mistral 5 Nano server it is, if one: FAKE_NIBBLER_HELP=nano or
+// nano-k8tma, or a file fake-nano beside the program (saying k8tma for
+// the newer one).
+enum class Nano { None, First, K8Tma };
+
+Nano nanoKind()
 {
-    static const bool is = [] {
+    static const Nano kind = [] {
         const char* help = std::getenv("FAKE_NIBBLER_HELP");
         if (help && std::string(help) == "nano")
-            return true;
+            return Nano::First;
+        if (help && std::string(help) == "nano-k8tma")
+            return Nano::K8Tma;
 #ifdef _WIN32
         std::wstring path(32768, L'\0');
         const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
         path.resize(n);
         path = path.substr(0, path.find_last_of(L"\\/") + 1) + L"fake-nano";
-        return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+        std::FILE* file = _wfopen(path.c_str(), L"rb");
 #else
         char path[4096] = {};
         const ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);
         if (n <= 0)
-            return false;
+            return Nano::None;
         std::string self(path, static_cast<size_t>(n));
         self = self.substr(0, self.find_last_of('/') + 1) + "fake-nano";
-        struct stat st {};
-        return ::stat(self.c_str(), &st) == 0;
+        std::FILE* file = std::fopen(self.c_str(), "rb");
 #endif
+        if (!file)
+            return Nano::None;
+        char text[16] = {};
+        const size_t got = std::fread(text, 1, sizeof(text) - 1, file);
+        std::fclose(file);
+        return std::string_view(text, got).starts_with("k8tma") ? Nano::K8Tma : Nano::First;
     }();
-    return is;
+    return kind;
+}
+
+bool nano()
+{
+    return nanoKind() != Nano::None;
 }
 
 // The Nano server's options that take a value where one follows that is
@@ -334,6 +370,9 @@ const Known* known(const std::wstring& name)
     if (nano()) {
         for (const Known& option : kNano)
             if (name == option.name)
+                return &option;
+        for (const Known& option : kNanoK8Tma)
+            if (name == option.name && nanoKind() == Nano::K8Tma)
                 return &option;
         return nullptr;
     }
@@ -367,8 +406,11 @@ void nanoUsage()
                 "  --trunk4 [GROUPS]      Nano engine: block linears as NVFP4\n"
                 "  --trunk4-skip BLOCKS   Nano engine, with --trunk4: blocks left out\n"
                 "  --trunk4-file PATH     Nano engine, with --trunk4: calibrated NVFP4 values\n"
-                "  --prompt-a8 [N]        Nano engine, with --trunk8: prompt chunks on 8-bit rows\n"
-                "  --prompt-moe4          Nano engine: prompt chunks run the routed experts on 4-bit rows\n"
+                "  --prompt-a8 [N]        Nano engine, with --trunk8: prompt chunks on 8-bit rows\n");
+    if (nanoKind() == Nano::K8Tma)
+        std::printf("  --no-k8-tma            Nano engine, with --prompt-a8 2: its 8-bit products on the tiles before the TMA-fed\n"
+                    "                         ones (the same numbers, reads 2-3 %% slower; NIBBLER_K8_TMA=0; --k8-tma on, the default)\n");
+    std::printf("  --prompt-moe4          Nano engine: prompt chunks run the routed experts on 4-bit rows\n"
                 "  --prompt-t4x2          Nano engine, with --trunk4: prompt chunks on two-term FP4 rows\n"
                 "  --kv8                  Nano engine: the attention caches' K and V in FP8\n"
                 "  --moe-sparse           Nano engine: the routed experts' w2 read only the hidden units in use\n"
@@ -479,6 +521,21 @@ void usage()
                     "                         the index copy are on by default (--no-kv8 keeps it 16-bit; --no-prompt-r16,\n"
                     "                         --no-prompt-hc2 off; --no-prompt-gdnc runs the exact scan; --no-prompt-a16 off;\n"
                     "                         --no-qsa-key16 off; --copy-wide 0, --snap-stride 0)\n");
+    // As the real one lists them: the off switches at the lines' starts,
+    // the on forms in passing.
+    if (newest() >= kKernelForms)
+        std::printf("  --no-k8-tma            long prompts' 8-bit dense products on the tiles before the TMA-fed ones (reads\n"
+                    "                         ~1 %% slower; NIBBLER_K8_TMA=0; --k8-tma on)\n"
+                    "  --no-qfuse             long prompts' GDN scan and attention write 16-bit rows that a quantization pass\n"
+                    "                         reads back, instead of the 8-bit rows themselves (reads ~2 %% slower;\n"
+                    "                         NIBBLER_QFUSE=0; --qfuse on)\n"
+                    "  --hc2-level N          with --prompt-hc2: its kernels' level, 3 (default) or 2, the kernels before the\n"
+                    "                         tensor copies (reads ~2-3 %% slower; NIBBLER_PROMPT_HC2=2)\n"
+                    "  --sel8 v3|v1           long prompts' 8-bit attention: v3 (default) or v1, the kernel before it (reads\n"
+                    "                         ~2-3 %% slower at 32K; NIBBLER_SEL8=v1)\n"
+                    "  --no-pick-parts        writing beyond 256K tokens of context picks the attended groups in one block per\n"
+                    "                         row instead of several (~3-7 %% slower attention there; NIBBLER_PICK_PARTS=0;\n"
+                    "                         --pick-parts on)\n");
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 

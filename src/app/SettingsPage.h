@@ -173,6 +173,9 @@ public:
     // ("Wrong W4 file: slower writing and reading" in its header then).
     bool w4FileWrongShown() const;
     std::string performanceStatus() const;
+    // The Performance card's own header over the switches that turn the
+    // kernel forms of 2026-12-21 off ("Advanced: new kernels").
+    ExpanderHeader* kernelsHeader() const { return m_kernelsHead; }
 
     // "Open the setup" beside the side file's state or in the Performance
     // card's note: the setup's Model step, where the side file is turned
@@ -293,6 +296,9 @@ private:
     Widget* m_speedCard = nullptr;
     CardPart* m_sideFilePart = nullptr;
     CardPart* m_w4WrongPart = nullptr;
+    // The header in the Performance card over the kernel forms' switches
+    // ("Advanced: new kernels"), closed at first.
+    ExpanderHeader* m_kernelsHead = nullptr;
     int m_sideFileSection = -1;
     // Why the folder Browse picked last gave no side file, on the W4
     // file's row until the next edit.

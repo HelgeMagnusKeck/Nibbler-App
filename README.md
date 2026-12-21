@@ -11,7 +11,7 @@ The app runs no AI itself. The server does the work, entirely on your own comput
 Windows or a DGX Spark under Linux.
 
 Nibbler is made for coding agents. On the Surface Laptop Ultra it writes new code at up to about 250 tokens a second
-(a token is a piece of a word) and rewrites a file at up to 1,250, depending on the model
+(a token is a piece of a word) and rewrites a file at up to 1,305, depending on the model
 ([Against other engines](#against-other-engines)). The
 app itself is light: the Windows installer is under 5 MB, the Linux archive about 3 MB, and there is no browser inside.
 
@@ -19,7 +19,7 @@ app itself is light: the Windows installer is under 5 MB, the Linux archive abou
 
 <!-- The image comes from the Nibbler server repo's docs/readme (stats.py writes stats.svg): copy it again when it changes. -->
 <p align="center">
-  <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,249 tok/s rewriting a C++ file, 575 tok/s editing a file, 264 tok/s writing new code, 572 tok/s with 8 requests at once, 8,382 tok/s prefill at its fastest, 411 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
+  <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,305 tok/s rewriting a C++ file, 589 tok/s editing a file, 264 tok/s writing new code, 620 tok/s with 8 requests at once, 9,170 tok/s prefill at its peak, 423 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
 </p>
 
 ## Contents
@@ -69,7 +69,11 @@ app itself is light: the Windows installer is under 5 MB, the Linux archive abou
   long a conversation can be (up to 1M tokens, 192K by default), how many requests run at once,
   pictures and videos, thinking and the server's speed options: each with a short explanation.
   Mistakes are pointed out as you type, and *Reset to defaults* puts every setting back to its
-  default. Each model has its own settings page with the options its server knows.
+  default. Each model has its own settings page with the options its server knows. For
+  Qwen4-35B-A3B, *Advanced: new kernels* at the end of the *Performance* card has five switches,
+  all on: turn one off to fall back to the older kernel if a newer one misbehaves on your PC (the
+  same answers, slightly slower; for servers that have them). For Mistral 5 Nano, *TMA prompt tiles*
+  in its *Performance* card is the same kind of switch for its 8-bit prompt rows.
 - **Has a built-in benchmark.** Run real coding tasks (new code, rewriting and editing files,
   writing tests, in C++, C# and JavaScript), prose (a story, an essay, a letter, a rewrite, a
   translation), long prompts of up to 1M tokens (as long as the context you set), and up to 8
@@ -189,27 +193,27 @@ If the model still does not load, Home shows the server's own reason. The detail
 ## Against other engines
 
 The same coding tests, the same 4-bit model and the same laptop (the Surface Laptop Ultra), in tokens per second.
-All three were measured on 2026-12-17, Nibbler as server 0.4.2 with its speed options; Nibbler's two prefill rows
-are of 2026-12-19, as server 0.4.3 with its new `--prompt-hc2` on as well (*Faster hyper-connections while reading*
-in the app's settings). The prose row is a second
+Nibbler RTX Spark's figures are the best of the user's runs of server 0.4.2 (with its speed options), 0.4.3 (with
+`--prompt-hc2` on as well, *Faster hyper-connections while reading* in the app's settings) and 0.4.11 (two runs;
+faster prompt kernels, the server defaults, which hold those options since 0.4.9). The prose row is a second
 test by script: a short story, an essay, an explanation and a letter, and a passage translated into German.
 
 | Test (C++ / C# / JS) | Nibbler RTX Spark | Nibbler DGX Spark | Basalt 0.8.0 | llama.cpp b13358 |
 | --- | ---: | ---: | ---: | ---: |
-| Write new code | 224-257 | 198-228 | 149-166 | 57-58 |
-| Rewrite a whole file | 563-1,249 | 440-754 | 291-358 | 74-81 |
-| Edit a file as an agent does | 543-575 | 457-499 | 284-314 | 77-81 |
-| Write tests | 235-289 | 202-260 | 161-206 | 51-66 |
-| Think, then code | 174-182 | 148-163 | 99-119 | 46-51 |
-| Write prose: story, essay, letter, translation | 128-160 | 152 (mean) | 77-91 | 40-48 |
-| Prefill: read a 32K-token prompt | 8,298 | 6,473 | 7,198 | 2,547 |
-| Prefill: read a 1M-token prompt | 5,582 | 4,946 | 4,051 | out of GPU memory |
-| 8 requests at once, all together | 572 | 525 | 481 | 134 |
+| Write new code | 238-257 | 198-228 | 149-166 | 57-58 |
+| Rewrite a whole file | 596-1,305 | 440-754 | 291-358 | 74-81 |
+| Edit a file as an agent does | 562-589 | 457-499 | 284-314 | 77-81 |
+| Write tests | 257-301 | 202-260 | 161-206 | 51-66 |
+| Think, then code | 181-205 | 148-163 | 99-119 | 46-51 |
+| Write prose: story, essay, letter, translation | 138-169 | 152 (mean) | 77-91 | 40-48 |
+| Prefill: read a 32K-token prompt | 9,090 | 6,473 | 7,198 | 2,547 |
+| Prefill: read a 1M-token prompt | 6,214 | 4,946 | 4,051 | out of GPU memory |
+| 8 requests at once, all together | 620 | 525 | 481 | 134 |
 
-*Nibbler DGX Spark*: the Linux version on a DGX Spark, run by its owner on 2026-12-20 (the server's README, "Speed", has the details).
+*Nibbler DGX Spark*: the Linux version (server 0.4.8) on a DGX Spark, run by its owner (the server's README, "Speed", has the details).
 
-Nibbler writes faster than both in every test, prose too. In prefill (reading the prompt) Nibbler and Basalt are close up to 256K tokens, with
-Nibbler ahead at every length but 8K, and more than a third faster at 1M tokens. Every number, the longer reads up to 1M tokens and charts for every test
+Nibbler writes faster than both in every test, prose too. In prefill (reading the prompt) Nibbler is ahead of Basalt at every length:
+8 to 33 % up to 512K tokens, and half again as fast at 1M tokens. Every number, the longer reads up to 1M tokens and charts for every test
 are on the server's [Benchmarks](https://github.com/HelgeMagnusKeck/Nibbler/blob/HEAD/BENCHMARKS.md) page.
 
 ## Fast without shrinking the model
@@ -233,7 +237,7 @@ that costs in answer quality.
   positions. The gate turned down 4-bit hyper-connection weights, 4-bit expert
   activations, dynamic expert skipping and 8-bit attention value and output weights in the middle layers; a
   selection shared by many rows was not built either, because it misses 6-32 % of the attention weight.
-- **Measured against the original model.** Against Qwen's original BF16 model, run by llama.cpp (2026-12-17, 16,376
+- **Measured against the original model.** Against Qwen's original BF16 model, run by llama.cpp (16,376
   positions each of wikitext-2 and of code; lower KL divergence is closer):
 
   | Engine | Mean KL divergence, prose / code | Same most likely token, prose / code |

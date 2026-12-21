@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -168,6 +169,23 @@ const std::string kHelpNewDefaults = kHelpNewest
       "  --qsa-key16            writing picks the attended groups from a 16-bit copy of the index keys (default on;\n"
       "                         --no-qsa-key16 off)\n";
 
+// The server's master of 2026-12-21: the newer defaults, and the kernel
+// forms' ways back, the off switches at the lines' starts and the on forms
+// in passing, as its --help has them.
+const std::string kHelpKernelForms = kHelpNewDefaults
+    + "  --no-k8-tma            long prompts' 8-bit dense products on the tiles before the TMA-fed ones (reads\n"
+      "                         ~1 % slower; NIBBLER_K8_TMA=0; --k8-tma on)\n"
+      "  --no-qfuse             long prompts' GDN scan and attention write 16-bit rows that a quantization pass\n"
+      "                         reads back, instead of the 8-bit rows themselves (reads ~2 % slower;\n"
+      "                         NIBBLER_QFUSE=0; --qfuse on)\n"
+      "  --hc2-level N          with --prompt-hc2: its kernels' level, 3 (default) or 2, the kernels before the\n"
+      "                         tensor copies (reads ~2-3 % slower; NIBBLER_PROMPT_HC2=2)\n"
+      "  --sel8 v3|v1           long prompts' 8-bit attention: v3 (default) or v1, the kernel before it (reads\n"
+      "                         ~2-3 % slower at 32K; NIBBLER_SEL8=v1)\n"
+      "  --no-pick-parts        writing beyond 256K tokens of context picks the attended groups in one block per\n"
+      "                         row instead of several (~3-7 % slower attention there; NIBBLER_PICK_PARTS=0;\n"
+      "                         --pick-parts on)\n";
+
 // A server from before pictures: none of their options.
 const char* const kHelpOld =
     "nibbler 0.1.4: the Nibbler server\r\n"
@@ -236,6 +254,12 @@ ServerOptions installed048()
 ServerOptions newDefaults()
 {
     return ServerOptions::parseHelp(kHelpNewDefaults);
+}
+
+// A server with the kernel forms' ways back (2026-12-21).
+ServerOptions kernelForms()
+{
+    return ServerOptions::parseHelp(kHelpKernelForms);
 }
 
 // The server installed now.
@@ -997,6 +1021,102 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsPassedOnlyWhenOnAndTaken)
     }
     // Nor before the server has said what it takes.
     NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, on, ServerOptions()), "--ngram-ssd"));
+}
+
+// The kernel forms of 2026-12-21: on by default, so nothing is said of
+// them; each way back alone where it is off (--no-k8-tma, --no-qfuse,
+// --hc2-level 2, --sel8 v1, --no-pick-parts), once, and only to a server
+// that lists it. An older one is told nothing, and the start says so.
+NIBBLER_TEST_CASE(theKernelFormsAreTurnedOffOnlyWhereOffAndTaken)
+{
+    const ServerLayout layout("C:/N");
+    const ServerOptions options = kernelForms();
+    for (const char* flag : { "--no-k8-tma", "--no-qfuse", "--hc2-level", "--sel8", "--no-pick-parts" }) {
+        NIBBLER_DATA_ROW(std::string("listed ") + flag);
+        NIBBLER_VERIFY(options.supports(flag));
+        NIBBLER_VERIFY(!newDefaults().supports(flag));
+    }
+    // The on forms are named only in passing: never passed, so not needed.
+    NIBBLER_VERIFY(!options.supports("--k8-tma"));
+    NIBBLER_VERIFY(options.newDefaults());
+    // Five more than the newer defaults' list, and --pick-parts, whose
+    // line of the help starts with it; nothing else from the text around
+    // them.
+    NIBBLER_VERIFY(options.supports("--pick-parts"));
+    NIBBLER_COMPARE(options.flags.size(), newDefaults().flags.size() + 6);
+
+    const std::vector<const char*> all = { "--no-k8-tma", "--no-qfuse", "--hc2-level", "--sel8", "--no-pick-parts",
+                                           "--k8-tma",    "--qfuse",    "--pick-parts" };
+    for (const ServerSettings& on : { ServerSettings(), ServerSettings::defaultsFor(true) }) {
+        const std::vector<std::string> args = ServerCommand::arguments(layout, on, options);
+        for (const char* flag : all) {
+            NIBBLER_DATA_ROW(std::string("on ") + flag);
+            NIBBLER_VERIFY(!has(args, flag));
+        }
+        NIBBLER_VERIFY(ServerCommand::leftOut(on, options).empty());
+        // Nor to a server without them: nothing to leave out.
+        NIBBLER_VERIFY(ServerCommand::leftOut(on, installed048()).empty());
+    }
+
+    // One at a time.
+    struct Case {
+        const char* flag;
+        const char* value;
+        std::function<void(ServerSettings&)> turnOff;
+    };
+    const Case cases[] = {
+        { "--no-k8-tma", nullptr, [](ServerSettings& s) { s.k8Tma = false; } },
+        { "--no-qfuse", nullptr, [](ServerSettings& s) { s.qfuse = false; } },
+        { "--hc2-level", "2", [](ServerSettings& s) { s.hc2Level = 2; } },
+        { "--sel8", "v1", [](ServerSettings& s) { s.sel8 = "v1"; } },
+        { "--no-pick-parts", nullptr, [](ServerSettings& s) { s.pickParts = false; } },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.flag);
+        ServerSettings s = ServerSettings::defaultsFor(true);
+        c.turnOff(s);
+        const std::vector<std::string> args = ServerCommand::arguments(layout, s, options);
+        for (const char* flag : all)
+            NIBBLER_COMPARE(countOf(args, flag), std::string(flag) == c.flag ? 1 : 0);
+        if (c.value)
+            NIBBLER_COMPARE(valueOf(args, c.flag), std::string(c.value));
+        const std::string line = ServerCommand::commandLine(layout, s, options);
+        NIBBLER_VERIFY(line.find(std::string(" ") + c.flag + (c.value ? std::string(" ") + c.value : std::string()))
+                       != std::string::npos);
+        NIBBLER_VERIFY(ServerCommand::leftOut(s, options).empty());
+
+        // The servers before them would end at it: left out, and said;
+        // the rest is passed. (Of the older generation's settings, which
+        // ask nothing else of an old server.)
+        ServerSettings plain;
+        c.turnOff(plain);
+        for (const ServerOptions& older : { newDefaults(), everything(), installed048(), installed042(), old() }) {
+            const ServerSettings& asked = older.newDefaults() ? s : plain;
+            const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, asked, older);
+            NIBBLER_VERIFY(!has(olderArgs, c.flag));
+            NIBBLER_VERIFY(has(olderArgs, "--port"));
+            NIBBLER_COMPARE(ServerCommand::leftOut(asked, older), (std::vector<std::string> { c.flag }));
+        }
+        // Nor before the server has said what it takes.
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), c.flag));
+    }
+
+    // All five off, after the other options, in the order the start
+    // scripts pass them.
+    ServerSettings off = ServerSettings::defaultsFor(true);
+    off.k8Tma = off.qfuse = off.pickParts = false;
+    off.hc2Level = 2;
+    off.sel8 = "v1";
+    const std::vector<std::string> args = ServerCommand::arguments(layout, off, options);
+    const std::vector<std::string> tail = { "--no-k8-tma", "--no-qfuse", "--hc2-level", "2",
+                                            "--sel8",      "v1",         "--no-pick-parts" };
+    NIBBLER_VERIFY(args.size() >= tail.size());
+    if (args.size() >= tail.size())
+        NIBBLER_COMPARE(std::vector<std::string>(args.end() - static_cast<ptrdiff_t>(tail.size()), args.end()), tail);
+    // The level is said with the faster hyper-connections off too, as the
+    // start scripts say it; the server does nothing with it then.
+    off.promptHc2 = false;
+    NIBBLER_COMPARE(valueOf(ServerCommand::arguments(layout, off, options), "--hc2-level"), std::string("2"));
 }
 
 NIBBLER_TEST_CASE(shortPromptsOnTheEightBitPathArePassedOnlyWhenOnAndTaken)

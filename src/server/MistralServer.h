@@ -99,6 +99,10 @@ struct MistralSettings {
     // The prompt's 8-bit rows (--prompt-a8 N, only with trunk8): 0 off,
     // 1 a scale per row, 2 a scale per 32 values.
     int promptA8 = 2;
+    // Those rows' products at 2 on the TMA-fed tiles (off: --no-k8-tma,
+    // only with trunk8 and promptA8 2, the older tiles: the same output,
+    // reads 2-3 % slower).
+    bool k8Tma = true;
     // The prompt's routed experts on two-term FP4 rows (--prompt-moe4).
     bool promptMoe4 = true;
     // The attention caches in FP8 (--kv8).
@@ -161,8 +165,9 @@ namespace MistralCommand {
 // always, then each option set; with `options` known (its --help), only
 // those it lists -- an option it does not know would end it. Its start
 // script's rules: --head-screen only with head8, --prompt-a8 only with
-// trunk8, --trunk4-file and --prompt-t4x2 only with trunk4, --mtp-hot only
-// with mtp. `forLog` puts "(hidden)" in the key's place.
+// trunk8, --no-k8-tma only with trunk8 and --prompt-a8 2, --trunk4-file
+// and --prompt-t4x2 only with trunk4, --mtp-hot only with mtp. `forLog`
+// puts "(hidden)" in the key's place.
 std::vector<std::string> arguments(const MistralSettings& settings, const std::string& modelFolder,
                                    const ServerOptions& options, bool forLog = false);
 // The whole line, the program first, for the log.

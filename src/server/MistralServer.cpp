@@ -161,6 +161,7 @@ std::string MistralSettings::toJson() const
     put(out, "trunk4File", trunk4File, d.trunk4File);
     put(out, "promptT4x2", promptT4x2, d.promptT4x2);
     put(out, "promptA8", promptA8, d.promptA8);
+    put(out, "k8Tma", k8Tma, d.k8Tma);
     put(out, "promptMoe4", promptMoe4, d.promptMoe4);
     put(out, "kv8", kv8, d.kv8);
     put(out, "moeSparse", moeSparse, d.moeSparse);
@@ -209,6 +210,7 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("trunk4File", s.trunk4File);
     r.read("promptT4x2", s.promptT4x2);
     r.read("promptA8", s.promptA8);
+    r.read("k8Tma", s.k8Tma);
     r.read("promptMoe4", s.promptMoe4);
     r.read("kv8", s.kv8);
     r.read("moeSparse", s.moeSparse);
@@ -359,6 +361,10 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--prompt-budget", { std::to_string(s.promptBudget) });
     if (s.trunk8 && s.promptA8 > 0)
         add("--prompt-a8", { std::to_string(s.promptA8) });
+    // A way back where the TMA-fed tiles misbehave: they act only on the
+    // rows a scale per 32 values.
+    if (s.trunk8 && s.promptA8 == 2 && !s.k8Tma)
+        add("--no-k8-tma");
     if (s.promptMoe4)
         add("--prompt-moe4");
     if (s.trunk4 && s.promptT4x2)

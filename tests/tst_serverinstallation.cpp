@@ -631,6 +631,133 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsASwitchAndAPageCache)
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == settings);
 }
 
+// The kernel forms of 2026-12-21, on by default: k8Tma, qfuse and
+// pickParts true or false; hc2Level 2 or 3 (a number, or text that is
+// one); sel8 "v3" or "v1". Left out, null or empty is on; anything else is
+// on, and said. Each is written only where it is off (false, 2, "v1"), and
+// goes from the file once it is on again; other keys stay where they were.
+NIBBLER_TEST_CASE(theKernelFormsAreOnUnlessTheFileTurnsThemOff)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+
+    const ServerSettings defaults;
+    NIBBLER_VERIFY(defaults.k8Tma && defaults.qfuse && defaults.pickParts);
+    NIBBLER_COMPARE(defaults.hc2Level, 3);
+    NIBBLER_COMPARE(defaults.sel8, std::string("v3"));
+
+    struct Case {
+        const char* json;
+        bool k8Tma, qfuse;
+        int hc2Level;
+        const char* sel8;
+        bool pickParts;
+        const char* warned;
+    };
+    const Case cases[] = {
+        { "{}", true, true, 3, "v3", true, "" },
+        { R"({"k8Tma": null, "qfuse": null, "hc2Level": null, "sel8": null, "pickParts": null})", true, true, 3,
+          "v3", true, "" },
+        { R"({"hc2Level": "", "sel8": ""})", true, true, 3, "v3", true, "" },
+        { R"({"k8Tma": false})", false, true, 3, "v3", true, "" },
+        { R"({"qfuse": false})", true, false, 3, "v3", true, "" },
+        { R"({"hc2Level": 2})", true, true, 2, "v3", true, "" },
+        { R"({"hc2Level": "2"})", true, true, 2, "v3", true, "" },
+        { R"({"hc2Level": 3})", true, true, 3, "v3", true, "" },
+        { R"({"sel8": "v1"})", true, true, 3, "v1", true, "" },
+        { R"({"sel8": "v3"})", true, true, 3, "v3", true, "" },
+        { R"({"pickParts": false})", true, true, 3, "v3", false, "" },
+        { R"({"k8Tma": true, "qfuse": true, "pickParts": true})", true, true, 3, "v3", true, "" },
+        { R"({"k8Tma": false, "qfuse": false, "hc2Level": 2, "sel8": "v1", "pickParts": false})", false, false,
+          2, "v1", false, "" },
+        { R"({"k8Tma": "off"})", true, true, 3, "v3", true, "k8Tma" },
+        { R"({"qfuse": 0})", true, true, 3, "v3", true, "qfuse" },
+        { R"({"pickParts": "no"})", true, true, 3, "v3", true, "pickParts" },
+        { R"({"hc2Level": 1})", true, true, 3, "v3", true, "hc2Level" },
+        { R"({"hc2Level": 4})", true, true, 3, "v3", true, "hc2Level" },
+        { R"({"hc2Level": 2.5})", true, true, 3, "v3", true, "hc2Level" },
+        { R"({"hc2Level": true})", true, true, 3, "v3", true, "hc2Level" },
+        { R"({"sel8": "v2"})", true, true, 3, "v3", true, "sel8" },
+        { R"({"sel8": 1})", true, true, 3, "v3", true, "sel8" },
+        { R"({"sel8": false})", true, true, 3, "v3", true, "sel8" },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), c.json));
+        std::string warning;
+        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_COMPARE(settings.k8Tma, c.k8Tma);
+        NIBBLER_COMPARE(settings.qfuse, c.qfuse);
+        NIBBLER_COMPARE(settings.hc2Level, c.hc2Level);
+        NIBBLER_COMPARE(settings.sel8, std::string(c.sel8));
+        NIBBLER_COMPARE(settings.pickParts, c.pickParts);
+        NIBBLER_COMPARE(warning.empty(), std::string(c.warned).empty());
+        if (*c.warned)
+            NIBBLER_VERIFY(warning.find(c.warned) != std::string::npos);
+        // Nothing else read from them.
+        ServerSettings others = settings;
+        others.k8Tma = others.qfuse = others.pickParts = true;
+        others.hc2Level = 3;
+        others.sel8 = "v3";
+        NIBBLER_VERIFY(others == ServerSettings());
+    }
+
+    // All on: none of the keys in a new file.
+    std::error_code removed;
+    std::filesystem::remove(Paths::toFsPath(layout.settingsFile()), removed);
+    NIBBLER_VERIFY(!Paths::isFile(layout.settingsFile()));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
+    for (const char* key : { "k8Tma", "qfuse", "hc2Level", "sel8", "pickParts" }) {
+        NIBBLER_DATA_ROW(std::string("on, left out: ") + key);
+        NIBBLER_VERIFY(fileText(layout.settingsFile()).find(key) == std::string::npos);
+    }
+
+    // All off: each written as the start scripts read it, after the others.
+    ServerSettings off;
+    off.k8Tma = off.qfuse = off.pickParts = false;
+    off.hc2Level = 2;
+    off.sel8 = "v1";
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"mine": 1, "port": 9000})"));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, off));
+    {
+        const std::string text = fileText(layout.settingsFile());
+        NIBBLER_COMPARE(keysOf(text), (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine",
+                                                                 "k8Tma", "qfuse", "hc2Level", "sel8",
+                                                                 "pickParts" }));
+        const nlohmann::json json = nlohmann::json::parse(text);
+        NIBBLER_VERIFY(json["k8Tma"].is_boolean() && !json["k8Tma"].get<bool>());
+        NIBBLER_VERIFY(json["qfuse"].is_boolean() && !json["qfuse"].get<bool>());
+        NIBBLER_VERIFY(json["hc2Level"].is_number_integer());
+        NIBBLER_COMPARE(json["hc2Level"].get<int>(), 2);
+        NIBBLER_VERIFY(json["sel8"].is_string());
+        NIBBLER_COMPARE(json["sel8"].get<std::string>(), std::string("v1"));
+        NIBBLER_VERIFY(json["pickParts"].is_boolean() && !json["pickParts"].get<bool>());
+    }
+    std::string warning;
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == off);
+    NIBBLER_COMPARE(warning, std::string());
+
+    // On again, one at a time: that key goes where it was, the rest stay.
+    ServerSettings some = off;
+    some.qfuse = true;
+    some.sel8 = "v3";
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, some));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine", "k8Tma",
+                                               "hc2Level", "pickParts" }));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == some);
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine" }));
+
+    // A file's true stays out once written back: on is the default.
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"k8Tma": true, "hc2Level": 3, "sel8": "v3"})"));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerInstallation::readSettings(layout)));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
+}
+
 // snapshots: a whole number from 0 (none) to the settings' most is kept,
 // 0 as a value; left out, null, empty or "auto" is the server's own
 // choice, quietly; anything else is the server's own choice, and said. At

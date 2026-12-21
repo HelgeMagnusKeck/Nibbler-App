@@ -36,6 +36,7 @@ using Active = bool (*)(const MistralSettings&);
 bool always(const MistralSettings&) { return true; }
 bool withHead8(const MistralSettings& s) { return s.head8; }
 bool withTrunk8(const MistralSettings& s) { return s.trunk8; }
+bool withPromptA8Groups(const MistralSettings& s) { return s.trunk8 && s.promptA8 == 2; }
 bool withTrunk4(const MistralSettings& s) { return s.trunk4; }
 bool withMtp(const MistralSettings& s) { return s.mtp > 0; }
 bool withCache(const MistralSettings& s) { return s.cache; }
@@ -184,6 +185,10 @@ void MistralSettingsPage::buildRows(Widget* page)
         number("promptA8", "Performance", "8-bit prompt rows",
                "0 off, 1 a scale per row, 2 a scale per 32 values. Only with the 8-bit trunk.", "--prompt-a8",
                &S::promptA8, withTrunk8),
+        toggle("k8Tma", "Performance", "TMA prompt tiles",
+               "Off: falls back to the older 8-bit prompt tiles if these misbehave; the same output, reads "
+               "2-3 % slower. Only with the 8-bit trunk and prompt rows at 2.",
+               "--no-k8-tma", &S::k8Tma, withPromptA8Groups),
         toggle("trunk4", "Performance", "4-bit trunk",
                "The block linears as NVFP4: faster, a little less exact. Best with a calibrated side file.",
                "--trunk4", &S::trunk4),

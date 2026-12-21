@@ -214,6 +214,11 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.qsaKey16 = s.qsaKey16;
     form.promptSlices = s.promptSliceMs > 0;
     form.promptSliceMs = s.promptSliceMs;
+    form.k8Tma = s.k8Tma;
+    form.qfuse = s.qfuse;
+    form.hc2Level3 = s.hc2Level != 2;
+    form.sel8V3 = s.sel8 != "v1";
+    form.pickParts = s.pickParts;
     form.newDefaults = s.newDefaults;
     return form;
 }
@@ -286,6 +291,11 @@ bool SettingsForm::isDefault(SettingsField field) const
     }
     case SettingsField::QsaKey16: return qsaKey16 == d.qsaKey16;
     case SettingsField::PromptSliceMs: return promptSlices == d.promptSlices;
+    case SettingsField::K8Tma: return k8Tma == d.k8Tma;
+    case SettingsField::Qfuse: return qfuse == d.qfuse;
+    case SettingsField::Hc2Level: return hc2Level3 == d.hc2Level3;
+    case SettingsField::Sel8: return sel8V3 == d.sel8V3;
+    case SettingsField::PickParts: return pickParts == d.pickParts;
     }
     return true;
 }
@@ -337,6 +347,11 @@ void SettingsForm::resetField(SettingsField field)
     case SettingsField::HostCacheGib: hostCacheGib.clear(); break;
     case SettingsField::QsaKey16: qsaKey16 = d.qsaKey16; break;
     case SettingsField::PromptSliceMs: promptSlices = d.promptSlices; break;
+    case SettingsField::K8Tma: k8Tma = d.k8Tma; break;
+    case SettingsField::Qfuse: qfuse = d.qfuse; break;
+    case SettingsField::Hc2Level: hc2Level3 = d.hc2Level3; break;
+    case SettingsField::Sel8: sel8V3 = d.sel8V3; break;
+    case SettingsField::PickParts: pickParts = d.pickParts; break;
     }
 }
 
@@ -469,6 +484,11 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& side
     case SettingsField::NgramSsd:
     case SettingsField::W4:
     case SettingsField::PromptSliceMs:
+    case SettingsField::K8Tma:
+    case SettingsField::Qfuse:
+    case SettingsField::Hc2Level:
+    case SettingsField::Sel8:
+    case SettingsField::PickParts:
         return {};
     }
     return {};
@@ -583,6 +603,11 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     // The number settings.json had while the switch says the same of it;
     // the switch's own once it is turned on from off.
     s.promptSliceMs = !promptSlices ? 0 : promptSliceMs > 0 ? promptSliceMs : L::kPromptSliceMs;
+    s.k8Tma = k8Tma;
+    s.qfuse = qfuse;
+    s.hc2Level = hc2Level3 ? 3 : 2;
+    s.sel8 = sel8V3 ? "v3" : "v1";
+    s.pickParts = pickParts;
     return s;
 }
 
@@ -618,6 +643,11 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::NgramCacheMib: return "--ngram-cache-mib";
     case SettingsField::W4: return "--no-w4";
     case SettingsField::PromptSliceMs: return "--prompt-slice-ms";
+    case SettingsField::K8Tma: return "--no-k8-tma";
+    case SettingsField::Qfuse: return "--no-qfuse";
+    case SettingsField::Hc2Level: return "--hc2-level";
+    case SettingsField::Sel8: return "--sel8";
+    case SettingsField::PickParts: return "--no-pick-parts";
     default: return "";
     }
 }
@@ -634,8 +664,9 @@ const std::vector<SettingsField>& SettingsForm::allFields()
         SettingsField::PromptR16,      SettingsField::PromptHc2,    SettingsField::PromptGdnc,
         SettingsField::PromptK4x2,     SettingsField::PromptA16,    SettingsField::PromptK8Min,
         SettingsField::CopyWide,       SettingsField::SnapStride,   SettingsField::HostCacheGib,
-        SettingsField::QsaKey16,       SettingsField::PromptSliceMs, SettingsField::Images,
-        SettingsField::ImageFetch,
+        SettingsField::QsaKey16,       SettingsField::PromptSliceMs, SettingsField::K8Tma,
+        SettingsField::Qfuse,          SettingsField::Hc2Level,     SettingsField::Sel8,
+        SettingsField::PickParts,      SettingsField::Images,       SettingsField::ImageFetch,
         SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib, SettingsField::ThinkingLoop,
         SettingsField::AnswerRoom,     SettingsField::Alias,        SettingsField::BuildInfo,
         SettingsField::LateSystemAsUser,
