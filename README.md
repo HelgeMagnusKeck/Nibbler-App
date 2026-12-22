@@ -24,12 +24,12 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,30
 <p align="center"><b>Qwen4-35B-A3B</b> · <a href="https://github.com/HelgeMagnusKeck/Nibbler">Nibbler</a></p>
 <p align="center">
   <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,305 tok/s rewriting a C++ file, 589 tok/s editing a file, 264 tok/s writing new code, 620 tok/s with 8 requests at once, 9,170 tok/s prefill at its peak, 423 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
-  <br><sub>All figures with Ultra mode off (quality gate on).</sub>
 </p>
 
 <p align="center"><b>Mistral 5 Nano</b> (preview) · <a href="https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano">Nibbler for Mistral 5 Nano</a></p>
 <p align="center">
   <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, work in progress, the best of server 0.4.8 with its fastest options and server 0.4.11 with the Nibbler App's options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 318 tok/s, editing a file 180, new code with one request 107, 8 requests at once 332 in total, prefill 5,587 tok/s at 8K tokens (4,501 at 128K), mean of 15 writing tests 138 (prose 119). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 143,360 tokens for each of 8 slots." width="100%">
+  <br><sub>All figures with Ultra mode off (quality gate on).</sub>
 </p>
 
 ## Contents
