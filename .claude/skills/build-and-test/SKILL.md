@@ -150,6 +150,11 @@ A test executable that aborts leaves its `TempDir`s and
   list at the top of `tests\fake_nibbler\main.cpp` has them all. An
   option of a server not yet released goes in the fake's newest stage
   (`kAfter048` today), so the tests can start the released one without it.
+  The server's masters after 0.4.11 have stages of their own, each with
+  all of the one before: `FAKE_NIBBLER_HELP=kernelforms` (2026-12-21's
+  ways back to the older kernels), `ultra` (`--ultra`, `--gdn16`,
+  `--block-verify`) and `corpus` (`--copy-corpus N`, `--no-sc5`); a test
+  of "passed only where `--help` names it" starts the stage before too.
   The fake prints `fake: arguments: ...` and the `NIBBLER_PROMPT_K8` it
   was given, for the tests to read. `tst_servercommand` and
   `tst_settingspage` probe it too (`FAKE_NIBBLER_EXE`).

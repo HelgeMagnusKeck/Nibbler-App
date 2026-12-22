@@ -78,6 +78,11 @@ std::string peakOf(double peak)
     return peak > 0 ? "peak " + benchmarkFigure(peak, 0) : std::string();
 }
 
+std::string ms(double value)
+{
+    return benchmarkFigure(value, 0) + " ms";
+}
+
 int groupIndex(BenchmarkGroup group)
 {
     return static_cast<int>(group);
@@ -89,7 +94,10 @@ const char* seriesName(BenchmarkGroup group)
     switch (group) {
     case BenchmarkGroup::Writing: return "Writing, tok/s";
     case BenchmarkGroup::Prose: return "Writing prose, tok/s";
+    case BenchmarkGroup::Numbered: return "Writing, tok/s";
     case BenchmarkGroup::Reading: return "Prefill, tok/s";
+    case BenchmarkGroup::FirstToken:
+    case BenchmarkGroup::Agent: return "";
     case BenchmarkGroup::AtOnce: return "All requests together, tok/s";
     }
     return "";
@@ -100,7 +108,10 @@ const char* groupTitle(BenchmarkGroup group)
     switch (group) {
     case BenchmarkGroup::Writing: return "Writing code";
     case BenchmarkGroup::Prose: return "Writing prose";
+    case BenchmarkGroup::Numbered: return "Files with line numbers";
     case BenchmarkGroup::Reading: return "Prefill: reading a long prompt";
+    case BenchmarkGroup::FirstToken: return "Time to first token";
+    case BenchmarkGroup::Agent: return "Agent turns";
     case BenchmarkGroup::AtOnce: return "Several requests at once";
     }
     return "";
@@ -136,11 +147,23 @@ double liveMetric(BenchmarkGroup group, const BenchmarkRun::Live& live)
 {
     switch (group) {
     case BenchmarkGroup::Writing:
-    case BenchmarkGroup::Prose: return live.writePerSecond > 0 ? live.writePerSecond : -1.0;
+    case BenchmarkGroup::Prose:
+    case BenchmarkGroup::Numbered: return live.writePerSecond > 0 ? live.writePerSecond : -1.0;
     case BenchmarkGroup::Reading: return live.readPerSecond > 0 ? live.readPerSecond : -1.0;
     case BenchmarkGroup::AtOnce: return live.together > 0 ? live.together : -1.0;
+    case BenchmarkGroup::FirstToken:
+    case BenchmarkGroup::Agent: return -1.0;
     }
     return -1.0;
+}
+
+// The groups whose cards have a chart and speeds in their header: all but
+// the time to first token, a few milliseconds a test, whose rows say it,
+// and the agent's turns, a second or two each, whose header has the
+// session's figures.
+bool charted(BenchmarkGroup group)
+{
+    return group != BenchmarkGroup::FirstToken && group != BenchmarkGroup::Agent;
 }
 
 } // namespace
@@ -175,8 +198,11 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
     page->addWidget(PageKit::label(m_page,
                                    "Coding requests as an agent sends them, run against the server on this "
                                    "PC one after the other: new code, whole files rewritten, edits, tests "
-                                   "and thinking first, in C++, C# and JavaScript; prompts of 4K tokens up to the context length set read; "
-                                   "and up to as many requests at the same moment as the server takes at once.",
+                                   "and thinking first, in C++, C# and JavaScript; a file with line numbers, "
+                                   "as agents' read tools show one; prompts of 4K tokens up to the context "
+                                   "length set read; how soon the first token comes; a coding agent's "
+                                   "session, request by request; and up to as many requests at the same "
+                                   "moment as the server takes at once.",
                                    TextStyle::Body, TextRole::Secondary, true));
 
     // Its port follows the settings, so refresh() writes it.
@@ -211,7 +237,8 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
     m_rows.resize(tests.size());
     // A description under the name, where the name starts: after the mark.
     const int markIndent = controlStyle().checkBoxSize + controlStyle().toggleTextGap;
-    for (const BenchmarkGroup group : { BenchmarkGroup::Writing, BenchmarkGroup::Prose, BenchmarkGroup::Reading,
+    for (const BenchmarkGroup group : { BenchmarkGroup::Writing, BenchmarkGroup::Prose, BenchmarkGroup::Numbered,
+                                     BenchmarkGroup::Reading, BenchmarkGroup::FirstToken, BenchmarkGroup::Agent,
                                      BenchmarkGroup::AtOnce }) {
         CardBuilder card(m_page);
         Group& g = m_groups[static_cast<size_t>(groupIndex(group))];
@@ -249,26 +276,31 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
             head->layout()->addWidget(f.box, 0, AlignVCenter);
             return f;
         };
-        // The group's title says what they measure.
+        // The group's title says what they measure. The agent's turns: the
+        // mean first token of the steps that go on from the one before, and
+        // the whole session's time.
+        const bool agent = group == BenchmarkGroup::Agent;
         g.now = headFigure(TextRole::Critical, "tok/s");
-        g.average = headFigure(TextRole::Primary, "average tok/s");
-        g.peak = headFigure(TextRole::Primary, "peak tok/s");
+        g.average = headFigure(TextRole::Primary, agent ? "ms to the first token, later steps" : "average tok/s");
+        g.peak = headFigure(TextRole::Primary, agent ? "s the session" : "peak tok/s");
         head->layout()->addWidget(PageKit::stretch(head), 1);
         g.button = new PushButton("Start", PushButton::Kind::Standard, head);
         g.button->setIcon(":/nibbler/icons/play.svg");
         head->layout()->addWidget(g.button, 0, AlignVCenter);
         head->addControl(g.button);
         // The group's speed over its tests.
-        CardPart* plot = card.add(false, Margins { CardBuilder::kSide, 12, CardBuilder::kSide, 12 }, 0);
-        g.chart = new XyChart(plot);
-        g.chart->setFixedHeight(kChartHeight);
-        g.series = g.chart->addSeries(seriesName(group), XyChart::Scale::Left,
-                                      group == BenchmarkGroup::Reading ? XyChart::Tint::Reading
-                                                                       : XyChart::Tint::Writing);
-        g.chart->setScaleFloor(XyChart::Scale::Left, group == BenchmarkGroup::Reading ? 1000.0 : 100.0);
-        g.chart->setMinimumSpan(30.0);
-        g.chart->setPlaceholder("The speed shows here as these tests run.");
-        plot->layout()->addWidget(g.chart);
+        if (charted(group)) {
+            CardPart* plot = card.add(false, Margins { CardBuilder::kSide, 12, CardBuilder::kSide, 12 }, 0);
+            g.chart = new XyChart(plot);
+            g.chart->setFixedHeight(kChartHeight);
+            g.series = g.chart->addSeries(seriesName(group), XyChart::Scale::Left,
+                                          group == BenchmarkGroup::Reading ? XyChart::Tint::Reading
+                                                                           : XyChart::Tint::Writing);
+            g.chart->setScaleFloor(XyChart::Scale::Left, group == BenchmarkGroup::Reading ? 1000.0 : 100.0);
+            g.chart->setMinimumSpan(30.0);
+            g.chart->setPlaceholder("The speed shows here as these tests run.");
+            plot->layout()->addWidget(g.chart);
+        }
         for (size_t i = 0; i < tests.size(); ++i) {
             if (tests[i].group != group)
                 continue;
@@ -376,7 +408,8 @@ void BenchmarkPage::start(int group)
     // the tests not run gave stays, with their groups' charts.
     for (size_t g = 0; g < m_groups.size(); ++g) {
         if (inRun(static_cast<int>(g))) {
-            m_groups[g].chart->clearPoints();
+            if (m_groups[g].chart)
+                m_groups[g].chart->clearPoints();
             m_groups[g].start = -1.0;
             m_groups[g].highest = -1.0;
         }
@@ -451,7 +484,7 @@ void BenchmarkPage::addChartPoint(const BenchmarkRun::Totals& totals)
     // The latest moment at least a window before: the rates' start.
     while (m_history.size() > 2 && m_history[1].seconds <= totals.seconds - kRateWindow)
         m_history.pop_front();
-    if (m_chartGroup < 0)
+    if (m_chartGroup < 0 || !m_groups[static_cast<size_t>(m_chartGroup)].chart)
         return;
     const BenchmarkRun::Totals& from = m_history.front();
     const double span = totals.seconds - from.seconds;
@@ -513,7 +546,8 @@ void BenchmarkPage::markStart(int index, double at)
     if (m_marked[i])
         return;
     m_marked[i] = true;
-    g.chart->addMarker(at - g.start, t.name);
+    if (g.chart)
+        g.chart->addMarker(at - g.start, t.name);
 }
 
 bool BenchmarkPage::offered(size_t index) const
@@ -553,13 +587,13 @@ void BenchmarkPage::showProgress(int index)
     m_progressRow = index;
     if (index < 0)
         return;
-    // Reading: the prompt read, as the server reports it. Writing: the
-    // tokens written, of what the test wrote the last time it ran, or of
+    // Reading and the first token: the prompt read, as the server reports
+    // it. Writing: the tokens written, of what the test wrote the last time it ran, or of
     // what it writes as a rule.
     const size_t i = static_cast<size_t>(index);
     const BenchmarkTest& t = benchmarkTests()[i];
     double progress = 0.0;
-    if (t.group == BenchmarkGroup::Reading) {
+    if (t.group == BenchmarkGroup::Reading || t.group == BenchmarkGroup::FirstToken) {
         progress = std::max(0.0, m_live.readFraction);
     } else {
         const int64_t each = m_written[i] > 0 ? m_written[i] : t.expectedTokens;
@@ -579,7 +613,8 @@ void BenchmarkPage::finish()
     for (size_t g = 0; g < m_groups.size(); ++g) {
         showCurrent(static_cast<int>(g), -1.0);
         // The run is over: each chart's line reaches its right edge.
-        m_groups[g].chart->setFitToPoints(true);
+        if (m_groups[g].chart)
+            m_groups[g].chart->setFitToPoints(true);
     }
     updateSummary();
     // Tests the run never came to.
@@ -615,11 +650,47 @@ void BenchmarkPage::showResult(int index)
     const std::string seconds = benchmarkFigure(r.seconds, 1) + " s";
     std::string detail;
     std::string figure;
+    std::string beside;
     switch (t.group) {
     case BenchmarkGroup::Writing:
     case BenchmarkGroup::Prose:
+    case BenchmarkGroup::Numbered:
         figure = tokS(r.writePerSecond, 1);
         detail = joined({ tokens(r.outputTokens),
+                          r.accepted >= 0 ? benchmarkFigure(100.0 * r.accepted, 0) + "% of drafts taken" : "",
+                          seconds });
+        break;
+    case BenchmarkGroup::FirstToken:
+        figure = ms(r.firstTokenMs);
+        if (!t.prompts.empty()) {
+            // Each prompt's, shortest first, as they were sent.
+            std::string each;
+            for (const double one : r.firstTokens)
+                each += (each.empty() ? "" : " · ") + benchmarkFigure(one, 0);
+            beside = "median";
+            detail = joined({ each + " ms, shortest first", seconds });
+        } else if (!t.nextTurn.empty()) {
+            detail = joined({ r.cachedTokens > 0
+                                  ? benchmarkFigure(static_cast<double>(r.cachedTokens), 0) + " tokens from the cache"
+                                  : std::string(),
+                              r.promptTokens >= 0 ? tokens(r.promptTokens) + " read" : std::string(),
+                              r.firstTokens.size() == 2 ? "the first turn " + ms(r.firstTokens[0]) : std::string() });
+        } else {
+            detail = joined({ r.promptTokens >= 0 ? tokens(r.promptTokens) + " read" : std::string(),
+                              r.readPerSecond > 0 && r.promptTokens >= 1000 ? tokS(r.readPerSecond, 0) : std::string(),
+                              seconds });
+        }
+        break;
+    case BenchmarkGroup::Agent:
+        // The first token, the writing speed beside it; what it read and
+        // what the cache gave, what it wrote, and the step's whole time.
+        figure = ms(r.firstTokenMs);
+        beside = r.writePerSecond > 0 ? tokS(r.writePerSecond, 1) : std::string();
+        detail = joined({ r.promptTokens >= 0 ? tokens(r.promptTokens) + " read" : std::string(),
+                          r.cachedTokens >= 0 ? benchmarkFigure(static_cast<double>(r.cachedTokens), 0) + " from the cache"
+                                              : std::string(),
+                          r.outputTokens >= 0 ? benchmarkFigure(static_cast<double>(r.outputTokens), 0) + " written"
+                                              : std::string(),
                           r.accepted >= 0 ? benchmarkFigure(100.0 * r.accepted, 0) + "% of drafts taken" : "",
                           seconds });
         break;
@@ -635,7 +706,8 @@ void BenchmarkPage::showResult(int index)
     }
     row.figure->setTextRole(TextRole::Primary);
     row.figure->setText(figure);
-    row.peak->setText(peakOf(r.peak));
+    const bool ownBeside = t.group == BenchmarkGroup::FirstToken || t.group == BenchmarkGroup::Agent;
+    row.peak->setText(ownBeside ? beside : peakOf(r.peak));
     row.detail->setText(detail);
 }
 
@@ -650,9 +722,26 @@ void BenchmarkPage::showLive()
     switch (t.group) {
     case BenchmarkGroup::Writing:
     case BenchmarkGroup::Prose:
+    case BenchmarkGroup::Numbered:
         if (l.writePerSecond > 0)
             figure = tokS(l.writePerSecond, 1);
         detail = joined({ l.outputTokens > 0 ? tokens(l.outputTokens) : "", seconds });
+        break;
+    case BenchmarkGroup::FirstToken:
+        // No seconds ticking, as for the reads: every change of the page is
+        // frames on the GPU whose first token is measured.
+        figure = "Measuring";
+        detail = l.promptTokens > 0 ? tokens(l.promptTokens) + " read" : std::string();
+        break;
+    case BenchmarkGroup::Agent:
+        // Still until the first token, as above; then the writing figures.
+        if (l.outputTokens <= 0) {
+            figure = "Measuring";
+            break;
+        }
+        if (l.writePerSecond > 0)
+            figure = tokS(l.writePerSecond, 1);
+        detail = joined({ tokens(l.outputTokens), seconds });
         break;
     case BenchmarkGroup::Reading:
         if (l.readPerSecond > 0) {
@@ -680,7 +769,8 @@ void BenchmarkPage::showLive()
     }
     row.figure->setTextRole(TextRole::Accent);
     row.figure->setText(figure);
-    row.peak->setText(peakOf(l.peak));
+    const bool noPeak = t.group == BenchmarkGroup::FirstToken || t.group == BenchmarkGroup::Agent;
+    row.peak->setText(noPeak ? std::string() : peakOf(l.peak));
     row.detail->setText(detail);
 }
 
@@ -690,9 +780,10 @@ void BenchmarkPage::updateSummary()
     // under way as it goes, so they move as the speed now does.
     const std::vector<BenchmarkTest>& tests = benchmarkTests();
     // Each group's own: the prose average does not join the coding one.
-    std::array<double, 4> sums {};
-    std::array<int, 4> counts {};
-    std::array<double, 4> peaks { -1.0, -1.0, -1.0, -1.0 };
+    std::array<double, kGroups> sums {};
+    std::array<int, kGroups> counts {};
+    std::array<double, kGroups> peaks;
+    peaks.fill(-1.0);
     for (size_t i = 0; i < tests.size(); ++i) {
         if (!m_results[i] || m_results[i]->status != BenchmarkResult::Status::Ok)
             continue;
@@ -715,13 +806,47 @@ void BenchmarkPage::updateSummary()
         }
     }
     for (size_t g = 0; g < m_groups.size(); ++g) {
+        // The time to first token has its figures in its rows only.
+        if (g == static_cast<size_t>(groupIndex(BenchmarkGroup::FirstToken)))
+            continue;
+        if (g == static_cast<size_t>(groupIndex(BenchmarkGroup::Agent))) {
+            showAgentSummary();
+            continue;
+        }
         const bool writes = g == static_cast<size_t>(groupIndex(BenchmarkGroup::Writing))
-                            || g == static_cast<size_t>(groupIndex(BenchmarkGroup::Prose));
+                            || g == static_cast<size_t>(groupIndex(BenchmarkGroup::Prose))
+                            || g == static_cast<size_t>(groupIndex(BenchmarkGroup::Numbered));
         const int decimals = writes ? 1 : 0;
         const double peak = std::max(peaks[g], m_groups[g].highest);
         showHeadFigure(m_groups[g].average, counts[g] ? sums[g] / counts[g] : -1.0, decimals);
         showHeadFigure(m_groups[g].peak, peak > 0 ? peak : -1.0, 0);
     }
+}
+
+void BenchmarkPage::showAgentSummary()
+{
+    // The steps after the first go on from the one before in the server's
+    // cache: their first tokens' mean is what an agent's user waits for at
+    // every turn. The session: all the steps' times, as far as it got.
+    const std::vector<BenchmarkTest>& tests = benchmarkTests();
+    double firstTokens = 0.0;
+    int later = 0;
+    double session = 0.0;
+    bool any = false;
+    for (size_t i = 0; i < tests.size(); ++i) {
+        if (tests[i].group != BenchmarkGroup::Agent || !m_results[i]
+            || m_results[i]->status != BenchmarkResult::Status::Ok)
+            continue;
+        session += m_results[i]->seconds;
+        any = true;
+        if (tests[i].agentStep > 0 && m_results[i]->firstTokenMs >= 0) {
+            firstTokens += m_results[i]->firstTokenMs;
+            ++later;
+        }
+    }
+    Group& g = m_groups[static_cast<size_t>(groupIndex(BenchmarkGroup::Agent))];
+    showHeadFigure(g.average, later > 0 ? firstTokens / later : -1.0, 0);
+    showHeadFigure(g.peak, any ? session : -1.0, 1);
 }
 
 bool BenchmarkPage::serverReady() const

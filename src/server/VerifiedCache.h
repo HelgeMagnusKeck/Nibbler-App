@@ -59,6 +59,10 @@ public:
     // -eq does), and the file's size and write time are the recorded ones.
     bool isVerified(const std::string& key, const std::string& path,
                     const std::string& sha256) const;
+    // The same for a file that may be any of several versions
+    // (ModelFile::digests()): the recorded hash is one of `sha256s`.
+    bool isVerified(const std::string& key, const std::string& path,
+                    const std::vector<std::string>& sha256s) const;
     // Records the file at `path` as having `sha256`, with its size and write
     // time now. False when the file cannot be read.
     bool markVerified(const std::string& key, const std::string& path, const std::string& sha256);

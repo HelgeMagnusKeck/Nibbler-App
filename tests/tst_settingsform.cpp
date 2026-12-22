@@ -121,6 +121,11 @@ ServerSettings everythingSet()
     s.hc2Level = 2;
     s.sel8 = "v1";
     s.pickParts = false;
+    // Ultra mode on, its 16-bit state turned off under it, block
+    // verification on.
+    s.ultra = true;
+    s.gdn16 = false;
+    s.blockVerify = true;
     return s;
 }
 
@@ -170,6 +175,11 @@ NIBBLER_TEST_CASE(theDefaultsAreTheServers)
     NIBBLER_VERIFY(!form.ngramSsd);
     // The kernel forms of 2026-12-21 all on.
     NIBBLER_VERIFY(form.k8Tma && form.qfuse && form.hc2Level3 && form.sel8V3 && form.pickParts);
+    // Ultra mode off, the 16-bit state and block verification the server's
+    // own: their keys left out.
+    NIBBLER_VERIFY(!form.ultra);
+    NIBBLER_VERIFY(!form.gdn16);
+    NIBBLER_VERIFY(!form.blockVerify);
     for (const std::string* text :
          { &form.apiKey, &form.allowedHosts, &form.trustedOrigins, &form.w4File, &form.promptK8,
            &form.imageMaxPixels, &form.imageCacheMib, &form.thinkingLoop, &form.answerRoom,
@@ -669,6 +679,9 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_VERIFY(form.ngramSsd);
     NIBBLER_COMPARE(form.ngramCacheMib, std::string("2048"));
     NIBBLER_VERIFY(!form.k8Tma && !form.qfuse && !form.hc2Level3 && !form.sel8V3 && !form.pickParts);
+    NIBBLER_VERIFY(form.ultra);
+    NIBBLER_VERIFY(form.gdn16 == std::optional<bool>(false));
+    NIBBLER_VERIFY(form.blockVerify == std::optional<bool>(true));
     NIBBLER_VERIFY(form.valid());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -1165,6 +1178,119 @@ NIBBLER_TEST_CASE(theKernelFormsAreSwitchesThatAreOnByDefault)
                        != SettingsForm::allFields().end());
 }
 
+// Ultra mode, its 16-bit state and block verification: off by default for
+// every server generation and with the tables anywhere, their keys left
+// out. Ultra mode is a switch; the state and block verification keep the
+// file's word (true or false) until they are set, and a reset leaves
+// their keys out. The state turned off under Ultra mode stays off with
+// Ultra mode off, as settings.json then says it. No preset touches them,
+// and the presets do not look at them.
+NIBBLER_TEST_CASE(ultraModeItsStateAndBlockVerifyAreOffByDefault)
+{
+    const SettingsField fields[] = { SettingsField::Ultra, SettingsField::Gdn16, SettingsField::BlockVerify };
+    for (const bool newer : { false, true }) {
+        for (const bool tables : { false, true }) {
+            NIBBLER_DATA_ROW(std::string(newer ? "newer" : "older") + (tables ? ", tables in the share" : ""));
+            const SettingsForm d = SettingsForm::defaults(newer, tables);
+            NIBBLER_VERIFY(!d.ultra && !d.gdn16 && !d.blockVerify);
+            for (const SettingsField field : fields) {
+                NIBBLER_VERIFY(d.isDefault(field));
+                NIBBLER_COMPARE(d.problem(field), std::string());
+                NIBBLER_COMPARE(d.caution(field), std::string());
+            }
+            const ServerSettings s = d.toSettings(ServerSettings::defaultsFor(newer, tables));
+            NIBBLER_VERIFY(!s.ultra && !s.gdn16 && !s.blockVerify);
+        }
+    }
+
+    // Ultra mode on: that alone, its state the server's own (16-bit).
+    const ServerSettings base = ServerSettings::defaultsFor(true);
+    SettingsForm form = SettingsForm::defaults(true);
+    form.ultra = true;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::Ultra));
+    NIBBLER_VERIFY(form.isDefault(SettingsField::Gdn16));
+    NIBBLER_VERIFY(form.valid());
+    const ServerSettings ultra = form.toSettings(base);
+    NIBBLER_VERIFY(ultra.ultra && !ultra.gdn16 && !ultra.blockVerify);
+    {
+        ServerSettings rest = ultra;
+        rest.ultra = false;
+        NIBBLER_VERIFY(rest == base);
+    }
+    NIBBLER_VERIFY(SettingsForm::fromSettings(ultra) == form);
+
+    // Its state off: false, kept with Ultra mode off as well.
+    form.gdn16 = false;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::Gdn16));
+    NIBBLER_VERIFY(form.toSettings(ultra).gdn16 == std::optional<bool>(false));
+    form.ultra = false;
+    const ServerSettings stateOff = form.toSettings(ultra);
+    NIBBLER_VERIFY(!stateOff.ultra);
+    NIBBLER_VERIFY(stateOff.gdn16 == std::optional<bool>(false));
+    form.resetField(SettingsField::Gdn16);
+    NIBBLER_VERIFY(form.isDefault(SettingsField::Gdn16));
+    NIBBLER_VERIFY(!form.toSettings(stateOff).gdn16);
+
+    // A file's word, true or false, stays as it is, and is no default.
+    for (const bool word : { false, true }) {
+        NIBBLER_DATA_ROW(std::string("the file says ") + (word ? "true" : "false"));
+        ServerSettings file = base;
+        file.gdn16 = word;
+        file.blockVerify = word;
+        const SettingsForm read = SettingsForm::fromSettings(file);
+        NIBBLER_VERIFY(read.gdn16 == std::optional<bool>(word));
+        NIBBLER_VERIFY(read.blockVerify == std::optional<bool>(word));
+        NIBBLER_VERIFY(!read.isDefault(SettingsField::Gdn16));
+        NIBBLER_VERIFY(!read.isDefault(SettingsField::BlockVerify));
+        NIBBLER_VERIFY(read.toSettings(file) == file);
+    }
+
+    // Block verification on: that alone; a reset takes its key out.
+    form = SettingsForm::defaults(true);
+    form.blockVerify = true;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::BlockVerify));
+    const ServerSettings verify = form.toSettings(base);
+    NIBBLER_VERIFY(verify.blockVerify == std::optional<bool>(true));
+    {
+        ServerSettings rest = verify;
+        rest.blockVerify.reset();
+        NIBBLER_VERIFY(rest == base);
+    }
+    form.resetField(SettingsField::BlockVerify);
+    NIBBLER_VERIFY(!form.toSettings(verify).blockVerify);
+
+    // The presets leave all three as they are, and match as without them.
+    SettingsForm all = SettingsForm::defaults(true);
+    all.ultra = true;
+    all.gdn16 = false;
+    all.blockVerify = true;
+    NIBBLER_COMPARE(static_cast<int>(all.performancePreset()), static_cast<int>(PerformancePreset::Default));
+    for (const PerformancePreset preset : SettingsForm::performancePresets()) {
+        NIBBLER_DATA_ROW(std::string("preset ") + SettingsForm::presetName(preset));
+        SettingsForm f = all;
+        f.applyPerformancePreset(preset);
+        NIBBLER_VERIFY(f.ultra);
+        NIBBLER_VERIFY(f.gdn16 == std::optional<bool>(false));
+        NIBBLER_VERIFY(f.blockVerify == std::optional<bool>(true));
+        SettingsForm reference = SettingsForm::defaults(true);
+        reference.applyPerformancePreset(preset);
+        NIBBLER_COMPARE(static_cast<int>(f.performancePreset()), static_cast<int>(reference.performancePreset()));
+    }
+    // Nor do the tables in the share or the settings for 64 GB machines.
+    all.setTablesGpu(true);
+    all.apply64GbSettings();
+    NIBBLER_VERIFY(all.ultra);
+    NIBBLER_VERIFY(all.gdn16 == std::optional<bool>(false));
+    NIBBLER_VERIFY(all.blockVerify == std::optional<bool>(true));
+    // Reset to defaults, field by field: all three off, their keys out.
+    for (const SettingsField field : SettingsForm::allFields())
+        all.resetField(field);
+    NIBBLER_VERIFY(!all.ultra && !all.gdn16 && !all.blockVerify);
+    for (const SettingsField field : fields)
+        NIBBLER_VERIFY(std::find(SettingsForm::allFields().begin(), SettingsForm::allFields().end(), field)
+                       != SettingsForm::allFields().end());
+}
+
 // The resume points: empty is the server's own choice; a whole number from
 // 0 (none) to the settings' most is passed as it is.
 NIBBLER_TEST_CASE(theResumePointsAreANumberOrTheServersChoice)
@@ -1324,6 +1450,11 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         { SettingsField::HostCacheGib, "--host-cache-gib" },
         { SettingsField::QsaKey16, "--qsa-key16" },
         { SettingsField::PromptSliceMs, "--prompt-slice-ms" },
+        // Ultra mode, its 16-bit state (what its switch is there to say:
+        // off under Ultra mode) and block verification.
+        { SettingsField::Ultra, "--ultra" },
+        { SettingsField::Gdn16, "--no-gdn16" },
+        { SettingsField::BlockVerify, "--block-verify" },
         // The kernel forms' ways back, the end of the Performance card:
         // what a server has to be told is off, as with the side file.
         { SettingsField::K8Tma, "--no-k8-tma" },

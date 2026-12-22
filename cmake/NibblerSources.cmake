@@ -119,6 +119,7 @@ set(NIBBLER_SOURCES
     "${NIBBLER_SOURCE_ROOT}/src/server/ServerCommand.h"
     "${NIBBLER_SOURCE_ROOT}/src/server/Benchmark.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/server/Benchmark.h"
+    "${NIBBLER_SOURCE_ROOT}/src/server/BenchmarkAgent.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/server/BenchmarkSamples.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/server/MistralServer.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/server/MistralServer.h"

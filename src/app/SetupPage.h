@@ -59,9 +59,12 @@ class Window;
 //                  used where they are (the model folder; the server is
 //                  started to read them there), checked file by file and
 //                  the rest downloaded into it, or, where the user asks
-//                  for it, copied into Nibbler's folder. The step says
-//                  where the model's files are, and "Change" opens the
-//                  choice again for a model in place.
+//                  for it, copied into Nibbler's folder. A file of the
+//                  model folder that is not this version's is left as it
+//                  is: an info bar names it, and its Replace -- the user's
+//                  word -- has Nibbler's version put in its place. The
+//                  step says where the model's files are, and "Change"
+//                  opens the choice again for a model in place.
 //                  Where the server's models.json offers a choice of
 //                  checkpoint, that choice comes first; picking the one
 //                  not installed is a switch, and Next waits for it (or
@@ -241,6 +244,12 @@ private:
     void chooseModelFolder();
     void chooseDownloadFolder();
     void startModelJob();
+    // The info bar's Replace: the files it names agreed to be replaced,
+    // and the job started again.
+    void replaceDiffering();
+    // Forgets the files that differ and the agreement to replace them: a
+    // new choice of folder, or a fresh start.
+    void forgetDiffering();
     // Installs the release on offer, the model unloaded first where it is
     // loaded.
     void startServerJob();
@@ -429,6 +438,24 @@ private:
     Destination m_destination;
     std::string m_modelError;
     bool m_modelCancelled = false;
+    // Where the job under way, or the last one, puts the checkpoint's
+    // files: "" for Nibbler's own folder.
+    std::string m_jobTarget;
+    // The files of a model folder the last job left as they were, since
+    // they are not this version's (ModelInstallResult::differing), with
+    // that folder and how many other files failed: the step names them
+    // and offers to replace them.
+    std::vector<std::string> m_differing;
+    std::string m_differingFolder;
+    int m_otherFailures = 0;
+    // The files the user agreed to have replaced (Replace), and in which
+    // folder: every job into that folder replaces them, until the choice
+    // of folder changes -- a replacement stopped part way goes on without
+    // asking again.
+    std::vector<std::string> m_replaceAgreed;
+    std::string m_replaceFolder;
+    // The info bar shows those files, and its button is Replace.
+    bool m_infoReplaces = false;
     // The model is being unloaded for the job the user asked for, which
     // starts once the server has stopped.
     bool m_modelJobAfterUnload = false;

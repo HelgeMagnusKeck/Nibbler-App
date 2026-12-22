@@ -72,6 +72,8 @@ public:
         std::string path;   // with the query
         // Names lower-cased.
         std::map<std::string, std::string> headers;
+        // What came after the head, as long as its Content-Length says.
+        std::string body;
         std::string header(const std::string& lowerName) const
         {
             const auto it = headers.find(lowerName);
@@ -233,6 +235,21 @@ private:
                     request.headers[name] = h.substr(v);
                 }
                 at = next + 2;
+            }
+            // The body: what came with the head, and the rest up to its
+            // length.
+            const size_t headEnd = head.find("\r\n\r\n");
+            const long long length = std::atoll(request.header("content-length").c_str());
+            if (headEnd != std::string::npos && length > 0) {
+                request.body = head.substr(headEnd + 4);
+                while (static_cast<long long>(request.body.size()) < length) {
+                    const auto got = recv(client, buffer, sizeof(buffer), 0);
+                    if (got <= 0)
+                        break;
+                    request.body.append(buffer, static_cast<size_t>(got));
+                }
+                if (static_cast<long long>(request.body.size()) > length)
+                    request.body.resize(static_cast<size_t>(length));
             }
         }
         {

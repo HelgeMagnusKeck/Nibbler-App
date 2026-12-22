@@ -264,14 +264,72 @@ std::string modelFolderUse(int files, int found, int64_t byteCount, const std::s
         return "None of the model's files were found in this folder.";
     if (!foreign.empty())
         return modelFolderRefused(foreign);
+    // Found by name and size only: what the check finds decides, and a
+    // file that differs is the user's to replace (modelFilesDiffer()).
     const std::string size = " (" + bytes(byteCount) + "). ";
     if (found >= files)
-        return files == 1 ? "Found the model's file" + size + "It is used where it is."
+        return files == 1 ? "Found the model's file" + size
+                                + "It is checked, then used where it is; it is not replaced without asking you."
                           : "Found all " + std::to_string(files) + " files" + size
-                                + "They are used where they are.";
+                                + "Each is checked, then used where it is; none is replaced without asking you.";
     return "Found " + std::to_string(found) + " of " + std::to_string(files) + " files" + size
-         + (files - found == 1 ? "The other one is downloaded to this folder."
-                               : "The others are downloaded to this folder.");
+         + (files - found == 1 ? "Each is checked, then used where it is; the other one is downloaded to this "
+                                 "folder."
+                               : "Each is checked, then used where it is; the others are downloaded to this "
+                                 "folder.");
+}
+
+std::string modelFolderHint(bool inPlace)
+{
+    return inPlace ? "From an earlier installation, or files you downloaded yourself. They are checked and used "
+                     "where they are, whatever is missing is downloaded into that folder, and no file of yours "
+                     "there is replaced without asking you."
+                   : "From an earlier installation, or files you downloaded yourself. Every file is checked, and "
+                     "whatever is missing is downloaded.";
+}
+
+std::string modelFilesDifferTitle(int count)
+{
+    return count == 1 ? std::string("A file in your model folder differs from Nibbler's")
+                      : std::to_string(count) + " files in your model folder differ from Nibbler's";
+}
+
+std::string modelFilesDiffer(const std::vector<std::string>& names, const std::string& folder,
+                             int64_t byteCount, int otherFailures)
+{
+    const std::string where = modelFolderName(folder);
+    std::string text;
+    if (names.size() == 1) {
+        text = names.front() + " in " + where
+             + " is not the version this server needs (its contents differ), so it was left as it is and the "
+               "model is not in place yet. To use Nibbler's version ("
+             + bytes(byteCount) + "), choose Replace it: yours stays until that one is complete and checked.";
+    } else {
+        // Named all, up to three; the rest counted.
+        std::string list;
+        const size_t shown = std::min<size_t>(names.size(), 3);
+        for (size_t i = 0; i < shown; ++i)
+            list += (i == 0 ? "" : i + 1 == shown && shown == names.size() ? " and " : ", ") + names[i];
+        if (shown < names.size())
+            list += " and " + std::to_string(names.size() - shown) + " more";
+        text = std::to_string(names.size()) + " files in " + where + " are not the versions this server needs ("
+             + list
+             + "; their contents differ), so they were left as they are and the model is not in place yet. "
+               "To use Nibbler's versions ("
+             + bytes(byteCount) + "), choose Replace them: each of yours stays until its replacement is "
+                                  "complete and checked.";
+    }
+    if (otherFailures == 1)
+        text += " Another file could not be put in place either: the same click tries it again.";
+    else if (otherFailures > 1)
+        text += " " + std::to_string(otherFailures)
+              + " other files could not be put in place either: the same click tries them again.";
+    return text;
+}
+
+std::string modelFilesReplace(int count)
+{
+    return count == 1 ? "Replace it" : "Replace them";
 }
 
 std::string modelCopyRemoved(int64_t byteCount)

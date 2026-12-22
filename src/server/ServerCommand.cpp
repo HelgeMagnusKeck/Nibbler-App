@@ -226,6 +226,24 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         add("--sel8", "v1");
     if (!s.pickParts)
         flag("--no-pick-parts");
+    // Ultra mode, the 16-bit state and block verification, as the start
+    // scripts pass them: each only where settings.json sets it and the
+    // server takes it (its master of 2026-12-22, after 0.4.11). The state
+    // is said either way with or without Ultra mode, as the scripts say
+    // it: a file then starts the same server from either.
+    if (s.gdn16)
+        flag(*s.gdn16 ? "--gdn16" : "--no-gdn16");
+    if (s.ultra)
+        flag("--ultra");
+    if (s.blockVerify)
+        flag(*s.blockVerify ? "--block-verify" : "--no-block-verify");
+    // The copy corpus and the scale codes (after Ultra mode, the same
+    // day), as the start scripts pass them: the corpus only above 0, the
+    // codes only off, where the server takes it.
+    if (s.copyCorpusMib > 0)
+        add("--copy-corpus", std::to_string(s.copyCorpusMib));
+    if (!s.sc5)
+        flag("--no-sc5");
     return out;
 }
 
@@ -374,7 +392,8 @@ std::vector<std::string> leftOut(const ServerSettings& settings, const ServerOpt
            "--prompt-gdnc", "--prompt-hc2", "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16",
            "--prompt-slice-ms", "--qsa-key16", "--slots", "--snap-stride", "--snapshots", "--tables-gpu", "--thinking-loop",
            "--trusted-origin", "--w4-file", "--no-k8-tma", "--no-qfuse", "--hc2-level", "--sel8",
-           "--no-pick-parts" })
+           "--no-pick-parts", "--gdn16", "--no-gdn16", "--ultra", "--block-verify", "--no-block-verify",
+           "--copy-corpus", "--no-sc5" })
         everything.flags.push_back(flag);
     std::sort(everything.flags.begin(), everything.flags.end());
 

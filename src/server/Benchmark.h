@@ -14,7 +14,7 @@
 
 namespace nibbler {
 
-// The tests, in four groups:
+// The tests, in seven groups:
 //
 // - Writing: new code, a whole file rewritten, an agent's edit (a change in
 //   a few places, then the whole file back), tests written, and thinking
@@ -26,17 +26,44 @@ namespace nibbler {
 //   request at a time, judged as the writing tests are. Its own group, so
 //   that the coding averages stay what they were; prose is the case a
 //   drafter helps least with (free text), a rewrite or translation most.
+// - Numbered: the C++ sample as agents' read tools show a file -- its lines
+//   numbered as cat -n numbers them ("     1<tab>"), behind an arrow
+//   ("     1→"), a colon ("1: ") or a bar ("   1 | "), and as it is --
+//   asked back whole with one name changed, and with only two functions
+//   changed; the answer has no numbers, so the server has to copy the file
+//   past them (the Nibbler server's tools/numbered_replay.py). Judged as
+//   the writing tests are.
 // - Reading: prompts of about 4K, 32K and 128K tokens of source code, each
 //   started with a new mark so no cache answers it. Judged by the speed the
 //   prompt is read at (timings.prompt_per_second).
+// - First token: the time from a request sent to its first token, in ms, in
+//   the cases agents meet: a short prompt and a long one read cold, the next
+//   turn of a conversation the server has kept (the cache on for both
+//   turns), and four prompts of different lengths at the same moment (the
+//   median of their first tokens). Judged by that time, the lower the
+//   better.
+// - Agent turns: a coding agent's session, request by request, as agents
+//   talk to a server: about 12,000 tokens of instructions, project notes,
+//   three open files and tool definitions, the user's task about the C++ sample, then the
+//   tools' results one after the other -- the file with line numbers, an
+//   edit made, a build that fails, a fix and the tests passing -- each
+//   request the one before with the agent's next tool call and its result
+//   added, the cache on. The session's tool calls are scripted, not the
+//   model's own, so every run sends the same requests. Each step judged
+//   by its time to the first token; the card adds the session's time.
 // - At once: the C# new code request n times at the same moment, for every
 //   n up to 32; the page shows 1, 2, 4, 8, 16 and 32 up to the requests at
 //   once set (and 8 at the least), and the count set itself.
 //   Judged by all the tokens written over the test's time.
 //
 // Every request streams, with the running timings in each event, at seed 42
-// and without the prompt cache; only the thinking tests think.
-enum class BenchmarkGroup { Writing, Prose, Reading, AtOnce };
+// and without the prompt cache (but the next turn's and the agent's); only
+// the thinking
+// tests think. The requests of a test sent at the same moment have seeds
+// of their own, 42, 43, 44, ... in the order sent: with one seed they
+// would all write the same text in step, through the same experts, and
+// the second would come nearly free.
+enum class BenchmarkGroup { Writing, Prose, Reading, AtOnce, Numbered, FirstToken, Agent };
 
 struct BenchmarkTest {
     BenchmarkGroup group = BenchmarkGroup::Writing;
@@ -50,6 +77,15 @@ struct BenchmarkTest {
     std::string prompt;
     bool think = false;
     int requests = 1;
+    // First token: the prompts sent at the same moment where there are
+    // several (`requests` of them, each of its own length), else `prompt`;
+    // and for the next turn of a conversation, what the user asks after the
+    // answer to `prompt`.
+    std::vector<std::string> prompts;
+    std::string nextTurn;
+    // Agent turns: the session's step, from 0; its request is put together
+    // when it is sent (benchmarkAgentBody()), and `prompt` stays empty.
+    int agentStep = -1;
 };
 
 const std::vector<BenchmarkTest>& benchmarkTests();
@@ -57,15 +93,24 @@ const std::vector<BenchmarkTest>& benchmarkTests();
 // About how many tokens `test`'s prompt takes, a little on the high side:
 // the samples run about 3.8 characters a token (the 128K read is 133,135
 // tokens on Nibbler), and the chat template and the run's mark a few more.
+// Of several prompts, the longest; of an agent step, its whole request.
 int benchmarkPromptTokens(const BenchmarkTest& test);
+
+// The request of step `step` of the agent session (counted from 0), its
+// system prompt started with `session`: a mark of the run, the same for
+// all its steps, so that each goes on from the one before in the server's
+// cache and none from an earlier run. Seed 42, the cache on, no thinking,
+// the tools as the agent offers them.
+std::string benchmarkAgentBody(int step, const std::string& session);
 
 // Whether the page offers `test` to a server set to take `slots` requests
 // at once with a context of `ctx` tokens: the tests at once of 1, 2, 4, 8,
 // 16 and 32 requests up to `slots` and the server's default 8 -- more only
 // has the others wait for a slot -- and the one of `slots` requests
 // itself; a read only where its prompt fits the context (the server
-// refuses one that leaves no room to answer). `ctx` 0: not known, every
-// read is offered.
+// refuses one that leaves no room to answer), and so a first token test
+// and an agent step.
+// `ctx` 0: not known, every read is offered.
 bool benchmarkShown(const BenchmarkTest& test, int slots, int ctx = 0);
 
 // Whether a server answers an OpenAI API on 127.0.0.1:`port` (GET
@@ -81,6 +126,21 @@ const char* csharp();
 const char* javascript();
 // The text the prose tests rewrite and translate: a paragraph of a story.
 const char* proseSource();
+// The agent session's texts (BenchmarkAgent.cpp): its system prompt's
+// parts, the tools it offers as JSON, the user's task, and what its tools
+// answer.
+const char* agentInstructions();
+const char* agentConventions();
+const char* agentPractice();
+const char* agentDetails();
+const char* agentProject();
+const char* agentSearchNote();
+const char* agentTestFile();
+const char* agentTools();
+const char* agentTask();
+const char* agentEditDone();
+const char* agentBuildFailed();
+const char* agentTestsPassed();
 } // namespace BenchmarkSamples
 
 // What a test gave. Figures the server did not send are -1.
@@ -104,10 +164,19 @@ struct BenchmarkResult {
     double peak = -1.0;
     // The share of drafted tokens the model took, 0 to 1.
     double accepted = -1.0;
+    // First token: the time from the request sent to its first token, in
+    // ms -- of several requests at once their median -- and each request's,
+    // in the order sent (the next turn: the first turn's, then the next's).
+    // An agent step's own.
+    double firstTokenMs = -1.0;
+    std::vector<double> firstTokens;
+    // The prompt's tokens the server's cache gave the request measured.
+    int64_t cachedTokens = -1;
 };
 
-// The number a test is judged by: its writing speed, its reading speed, or
-// all of its requests' together; -1 where it has none.
+// The number a test is judged by: its writing speed, its reading speed,
+// all of its requests' together, or its time to the first token; -1 where
+// it has none.
 double benchmarkMetric(const BenchmarkTest& test, const BenchmarkResult& result);
 
 // A figure with a thousands separator and `decimals` places: "1,234",
@@ -193,12 +262,19 @@ private:
     struct Stream;
     void work(std::vector<int> tests);
     BenchmarkResult runTest(const BenchmarkTest& test);
+    // A first token test: its requests, one turn after the other.
+    BenchmarkResult runFirstToken(const BenchmarkTest& test);
+    // `bodies` sent at the same moment, a stream each, the first one's
+    // answer to the console; back once they have all ended.
+    std::vector<std::unique_ptr<Stream>> runStreams(const std::vector<std::string>& bodies);
     void runStream(Stream& stream, const std::string& body);
     void say(Output::Kind kind, const std::string& text);
     double now() const;
 
     std::string m_url;
     std::string m_apiKey;
+    // The agent session's mark: one for the run.
+    std::string m_session;
     std::chrono::steady_clock::time_point m_start;
     std::atomic<bool> m_abort { false };
     std::atomic<int64_t> m_written { 0 };

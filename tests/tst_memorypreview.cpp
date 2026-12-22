@@ -549,6 +549,47 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsAPlanOfItsOwn)
     }
 }
 
+// Ultra mode and the 16-bit linear-attention state change the memory of
+// the slots and the resume points: a form that differs from the saved
+// settings in one of them alone is a plan of its own. Block verification
+// takes no memory: a form that differs in it alone has the saved
+// settings' plan, run once.
+NIBBLER_TEST_CASE(ultraModeAndTheStateArePlansOfTheirOwn)
+{
+    FakeRunner fake;
+    fake.answer = planFor;
+    const ServerOptions options = ServerOptions::parseHelp(
+        "  --plan\n  --ultra\n  --gdn16\n  --block-verify\n  (default off; --no-gdn16, --no-block-verify)\n");
+    NIBBLER_VERIFY(options.supports("--no-gdn16") && options.supports("--no-block-verify"));
+    struct Case {
+        const char* name;
+        std::function<void(ServerSettings&)> set;
+        int runs;
+    };
+    const Case cases[] = {
+        { "ultra", [](ServerSettings& s) { s.ultra = true; }, 2 },
+        { "gdn16 true", [](ServerSettings& s) { s.gdn16 = true; }, 2 },
+        { "gdn16 false", [](ServerSettings& s) { s.gdn16 = false; }, 2 },
+        { "blockVerify true", [](ServerSettings& s) { s.blockVerify = true; }, 1 },
+        { "blockVerify false", [](ServerSettings& s) { s.blockVerify = false; }, 1 },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.name);
+        fake.calls->store(0);
+        MemoryPreview preview;
+        preview.setDelayMs(10);
+        MemoryPreview::Request request;
+        request.options = options;
+        c.set(request.form);
+        request.run = fake.runner();
+        preview.request(request);
+        NIBBLER_VERIFY(waitFor([&] { return !preview.busy(); }));
+        NIBBLER_COMPARE(fake.calls->load(), c.runs);
+        NIBBLER_VERIFY(preview.formPlan() && preview.savedPlan());
+        NIBBLER_VERIFY(preview.formCurrent());
+    }
+}
+
 // A newer request waits for the plan that runs (one at a time) and
 // replaces one that waited; the older form's plan is shown meanwhile, not
 // as the newer one's.

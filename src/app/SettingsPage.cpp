@@ -165,6 +165,7 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::NgramSsd: return &form.ngramSsd;
     case SettingsField::W4: return &form.w4;
     case SettingsField::PromptSliceMs: return &form.promptSlices;
+    case SettingsField::Ultra: return &form.ultra;
     case SettingsField::K8Tma: return &form.k8Tma;
     case SettingsField::Qfuse: return &form.qfuse;
     case SettingsField::Hc2Level: return &form.hc2Level3;
@@ -426,6 +427,28 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "faster; but a single answer being written pauses for up to about 0.7 s at a time "
                  "while another long prompt is read. No extra memory, the same answers. "
                  "Default: off.");
+    // Ultra mode: no preset turns it on, since it changes the written text;
+    // the user's own choice. The 16-bit state is a part of it, shown only
+    // while it is on (refreshRows()), to keep the rest of it with the
+    // 32-bit state.
+    addSwitchRow(speed, SettingsField::Ultra, "Ultra mode",
+                 "Writes faster by keeping more of the drafted tokens: a drafted token among the model's three most "
+                 "likely, with at least a tenth of the best one's probability, is kept even where the exact check "
+                 "would turn it down (never for the tokens that end an answer, mark thinking or start a tool "
+                 "call), and the linear-attention state is kept in 16 bits. In Nibbler's tests new code was written "
+                 "about 6 % faster with one request and 11-13 % faster with four or eight at once. The written text "
+                 "changes a little: answers are no longer exactly what the model writes without it. Default: off.");
+    addSwitchRow(speed, SettingsField::Gdn16, "16-bit linear-attention state",
+                 "Part of Ultra mode: keeps the state of the model's linear-attention layers in 16 bits instead of "
+                 "32, 31.5 MB less memory for each request at once and each resume point; the text changes "
+                 "slightly. Off keeps the 32-bit state while the rest of Ultra mode stays on. Default: on with "
+                 "Ultra mode.");
+    // Exact, but for sampled requests alone: no preset's either.
+    addSwitchRow(speed, SettingsField::BlockVerify, "Block verification",
+                 "For sampled requests (temperature above 0): checks a drafted block of tokens as a whole instead "
+                 "of token by token, which keeps at least as many of the drafted tokens on average. Exact: the "
+                 "text follows the same distribution as without it. Requests with temperature 0 are not "
+                 "affected. Default: off.");
     {
         // The kernel forms of 2026-12-21, under a header of their own in
         // the card, closed at first: each switch is a way back to the
@@ -797,6 +820,13 @@ ToggleSwitch* SettingsPage::addSwitchRow(Widget* group, SettingsField field, con
             // the server's defaults do (SettingsForm::setTablesGpu).
             m_form.setTablesGpu(on);
             showForm();
+        } else if (field == SettingsField::Gdn16) {
+            // On is the server's own under Ultra mode: the key left out,
+            // so the state goes back to 32 bits with Ultra mode off.
+            m_form.gdn16 = on ? std::nullopt : std::optional<bool>(false);
+        } else if (field == SettingsField::BlockVerify) {
+            // Off is the server's own: the key left out.
+            m_form.blockVerify = on ? std::optional<bool>(true) : std::nullopt;
         } else if (bool* target = flagOf(m_form, field)) {
             *target = on;
         }
@@ -951,6 +981,10 @@ void SettingsPage::showForm()
                 row.toggle->setOn(*value);
             else if (field == SettingsField::PromptK8)
                 row.toggle->setOn(m_form.promptK8 != "off");
+            else if (field == SettingsField::Gdn16)
+                row.toggle->setOn(m_form.gdn16.value_or(true));
+            else if (field == SettingsField::BlockVerify)
+                row.toggle->setOn(m_form.blockVerify.value_or(false));
         }
     }
     showContext();
@@ -1098,6 +1132,14 @@ void SettingsPage::refreshRows()
         CardPart* part = it->second.card;
         if (ExpanderHeader* head = part->owner())
             head->setPartShown(part, m_form.ngramSsd && options.supports("--ngram-ssd"));
+    }
+    if (const auto it = m_rows.find(SettingsField::Gdn16); it != m_rows.end()) {
+        // The 16-bit state is a part of Ultra mode: its row only with it on,
+        // and only for a server that has it (a file's word is kept either
+        // way, as the page cache's size is).
+        CardPart* part = it->second.card;
+        if (ExpanderHeader* head = part->owner())
+            head->setPartShown(part, m_form.ultra && options.supports("--ultra"));
     }
     if (m_apply64Gb) {
         // Only for a server that takes both of its new options; done once

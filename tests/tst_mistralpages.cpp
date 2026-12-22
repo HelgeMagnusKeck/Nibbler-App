@@ -19,6 +19,8 @@
 #include "app/NibblerApp.h"
 #include "app/ServerController.h"
 #include "app/Services.h"
+#include "app/SettingsPage.h"
+#include "app/CardBuilder.h"
 #include "app/SetupPage.h"
 #include "core/MainThread.h"
 #include "core/settings/SettingsManager.h"
@@ -613,6 +615,58 @@ NIBBLER_TEST_CASE(theMistralModelIsDownloadedIntoAFolderOfItsOwn)
     NIBBLER_VERIFY(controller.inspectMistralModel(target).complete());
     // That folder picked again: the folder itself, the files in it.
     NIBBLER_COMPARE(controller.mistralModelFolderFor(target), target);
+}
+
+// A file of the right name and size but other bytes in the folder picked
+// for the download is the user's: the job leaves it as it is and says so,
+// the button turns into Replace it, and only that click replaces it.
+NIBBLER_TEST_CASE(aFileThatDiffersInThePickedFolderIsReplacedOnlyOnTheUsersWord)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    MistralHub hub;
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    LoopbackHttpServer github(noRelease());
+    controller.setMistralReleaseUrl(github.url("/latest"));
+    // The cards' widgets outlive the cards, as on the setup page.
+    Widget parent;
+    MistralSetupCards cards(&controller, two.settings.server(), nullptr);
+    cards.buildModelCard(&parent);
+    cards.reset();
+    cards.useDownloadFolder(two.path() + "/Models");
+    const std::string target = cards.downloadTarget();
+    const std::string theirs(hub.files["params.json"].size(), 'p');
+    Paths::makePath(target);
+    NIBBLER_VERIFY(Paths::writeFileAtomically(target + "/params.json", theirs));
+
+    int finished = 0;
+    ModelInstallResult last;
+    ScopedConnection connection = controller.mistralModelFinished.connect([&](const ModelInstallResult& result) {
+        ++finished;
+        last = result;
+    });
+    cards.downloadModel();
+    NIBBLER_VERIFY(runUntil([&] { return finished == 1; }));
+    NIBBLER_VERIFY(!last.ok);
+    NIBBLER_COMPARE(last.differing, std::vector<std::string> { std::string(MistralModel::kDir) + "/params.json" });
+    NIBBLER_COMPARE(fileText(target + "/params.json"), theirs);
+    // The other two are there, downloaded.
+    NIBBLER_COMPARE(fileText(target + "/tekken.json"), hub.files["tekken.json"]);
+    NIBBLER_VERIFY(contains(cards.errorText(), "params.json in "));
+    NIBBLER_VERIFY(contains(cards.errorText(), "replaced only when you agree"));
+    NIBBLER_COMPARE(cards.downloadButtonText(), std::string("Replace it"));
+    NIBBLER_VERIFY(!cards.modelOk());
+    NIBBLER_VERIFY(two.settings.server()->mistralModelFolder().empty());
+
+    // The click on Replace it: Nibbler's version in its place.
+    cards.downloadModel();
+    NIBBLER_VERIFY(runUntil([&] { return finished == 2; }));
+    NIBBLER_VERIFY(last.ok);
+    NIBBLER_COMPARE(fileText(target + "/params.json"), hub.files["params.json"]);
+    NIBBLER_COMPARE(two.settings.server()->mistralModelFolder(), target);
+    NIBBLER_VERIFY(cards.modelOk());
+    NIBBLER_VERIFY(cards.downloadButtonText() != "Replace it");
 }
 
 NIBBLER_TEST_CASE(aDownloadedShardWithTheWrongHashIsNotKept)
@@ -1275,6 +1329,39 @@ NIBBLER_TEST_CASE(theTmaSwitchFollowsThePromptRowsAndTheServer)
         page.resetToDefaults();
         NIBBLER_VERIFY(page.form().k8Tma);
     }
+}
+
+// The Qwen server's settings page over the Nano server (the application
+// hides it then): Ultra mode's rows are off, as the Nano server takes none
+// of them, and the 16-bit state's stays hidden with the card open, even
+// with Ultra mode on in the Qwen server's settings.json.
+NIBBLER_TEST_CASE(theQwenPagesUltraRowsAreOffForTheNanoServer)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    writeText(ServerLayout(two.qwenRoot).settingsFile(),
+              "{\"port\": " + std::to_string(two.qwenPort)
+                  + ", \"ultra\": true, \"gdn16\": false, \"blockVerify\": true}");
+    two.settings.server()->setServerKind("mistral");
+    ServerController controller(two.settings.server());
+    SettingsPage page(&controller, nullptr);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    MainThread::drain();
+    NIBBLER_VERIFY(!controller.serverOptions().supports("--ultra"));
+    auto* head = page.card("Performance")
+        ? dynamic_cast<ExpanderHeader*>(page.card("Performance")->children().front())
+        : nullptr;
+    NIBBLER_VERIFY(head != nullptr);
+    if (!head)
+        return;
+    head->setOpen(true);
+    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16, SettingsField::BlockVerify }) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!page.row(field)->isEnabled());
+    }
+    NIBBLER_VERIFY(!page.row(SettingsField::Ultra)->isHidden());
+    NIBBLER_VERIFY(page.row(SettingsField::Gdn16)->isHidden());
 }
 
 NIBBLER_TEST_CASE(theApplicationShowsTheMistralPagesForTheMistralServer)

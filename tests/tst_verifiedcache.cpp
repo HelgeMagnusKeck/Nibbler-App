@@ -286,6 +286,37 @@ NIBBLER_TEST_CASE(onlyAnExactMatchIsVerified)
     NIBBLER_VERIFY(!cache.markVerified("dflash2/config.json", path, kSha));
 }
 
+// A file that may be one of several versions (ModelFile::digests()): the
+// entry vouches for it where the hash it records is any of them, with
+// size and write time as exactly as for one; none of them, or a file
+// changed since, and it does not.
+NIBBLER_TEST_CASE(anyOfSeveralVersionsIsVerified)
+{
+    TempDir dir("nibbler-cache");
+    const std::string path = pathIn(dir, "model.safetensors");
+    NIBBLER_VERIFY(Paths::writeFileAtomically(path, std::string(4096, 'm')));
+    const std::string third(64, 'e');
+
+    VerifiedCache cache;
+    NIBBLER_VERIFY(!cache.isVerified("m/model.safetensors", path, std::vector<std::string> { kSha, kOtherSha }));
+    // Recorded as the second version.
+    NIBBLER_VERIFY(cache.markVerified("m/model.safetensors", path, kOtherSha));
+    NIBBLER_VERIFY(cache.isVerified("m/model.safetensors", path, std::vector<std::string> { kSha, kOtherSha }));
+    NIBBLER_VERIFY(cache.isVerified("m/model.safetensors", path, std::vector<std::string> { kOtherSha }));
+    // As one hash asked for: the one recorded only.
+    NIBBLER_VERIFY(!cache.isVerified("m/model.safetensors", path, kSha));
+    NIBBLER_VERIFY(cache.isVerified("m/model.safetensors", path, kOtherSha));
+    // None of them; nothing; an empty hash among them matches nothing.
+    NIBBLER_VERIFY(!cache.isVerified("m/model.safetensors", path, std::vector<std::string> { kSha, third }));
+    NIBBLER_VERIFY(!cache.isVerified("m/model.safetensors", path, std::vector<std::string>()));
+    NIBBLER_VERIFY(!cache.isVerified("m/model.safetensors", path, std::vector<std::string> { std::string() }));
+    // Another key.
+    NIBBLER_VERIFY(!cache.isVerified("m/other.safetensors", path, std::vector<std::string> { kSha, kOtherSha }));
+    // The file changed: no longer, whatever the versions.
+    NIBBLER_VERIFY(Paths::writeFileAtomically(path, std::string(4097, 'm')));
+    NIBBLER_VERIFY(!cache.isVerified("m/model.safetensors", path, std::vector<std::string> { kSha, kOtherSha }));
+}
+
 // Written as the installer writes it: keys sorted, every value a string,
 // the fields in its order, CRLF; and read back the same.
 NIBBLER_TEST_CASE(savesSortedStringsAndReadsThemBack)

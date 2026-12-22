@@ -873,7 +873,8 @@ bool ServerController::writeModelFolder(const std::string& folder, std::string* 
 }
 
 bool ServerController::installModels(const std::string& sourceFolder, const std::string& checkpoint,
-                                     const std::optional<std::string>& modelFolder)
+                                     const std::optional<std::string>& modelFolder,
+                                     const std::vector<std::string>& replace)
 {
     if (m_installation.isMistral() || !m_installation.manifest || busy() || serverActive())
         return false;
@@ -931,6 +932,11 @@ bool ServerController::installModels(const std::string& sourceFolder, const std:
         options.modelFolder.dir = dir;
         options.modelFolder.folder = target;
         options.ownCopyNames = checkpointFileNames(manifest, dir);
+        // The user's files there are replaced only where they agreed to it.
+        options.replaceInModelFolder = replace;
+        if (!replace.empty())
+            logInfo(lcServer) << "model files: the user agreed to have" << static_cast<int>(replace.size())
+                              << (replace.size() == 1 ? "file" : "files") << "of the model folder replaced";
     }
     // The side file left out: one that is there stays, and the cache's
     // word on it too.
@@ -1447,7 +1453,7 @@ ModelInstaller::Status ServerController::inspectMistralModel(const std::string& 
     return ModelInstaller::inspect(ServerLayout(mistralRoot()), m_mistralManifest, place);
 }
 
-bool ServerController::installMistralModel(const std::string& folder)
+bool ServerController::installMistralModel(const std::string& folder, const std::vector<std::string>& replace)
 {
     if (busy())
         return false;
@@ -1459,6 +1465,7 @@ bool ServerController::installMistralModel(const std::string& folder)
     if (!target.empty() && !ModelFolder::same(target, mistralOwnModelFolder())) {
         options.modelFolder.dir = MistralModel::kDir;
         options.modelFolder.folder = target;
+        options.replaceInModelFolder = replace;
     }
     const std::string where = options.modelFolder.isSet() ? target : mistralOwnModelFolder();
     logInfo(lcServer) << "the Mistral model's files: to" << loggablePath(where);

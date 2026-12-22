@@ -1018,6 +1018,120 @@ NIBBLER_TEST_CASE(theOlderCheckpointLoadedIsReplacedAfterTheModelIsUnloaded)
     NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
 }
 
+// The model in place in Nibbler's folder, then a folder of the user's own
+// chosen whose shard has the right name and size but other bytes (a later
+// revision upstream, say): the job leaves that file as it is, and the info
+// bar names it and offers to replace it. Replace it puts Nibbler's version
+// there -- taken from the copy in Nibbler's folder, not downloaded -- and
+// then the folder is the model's.
+NIBBLER_TEST_CASE(aFileThatDiffersInTheModelFolderIsReplacedOnlyOnTheUsersWord)
+{
+    TempDir dir("nibbler-setup");
+    SettingsManager settings(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    settings.server()->setInstallFolder(root);
+    writeText(root + "/bin/nibbler.exe", "not a program");
+    writeText(root + "/package.json", R"({"version": "0.4.12", "commit": "abc1234"})");
+    writeManifest(root, Package::Current);
+    const std::string name = "model-00001-of-00004.safetensors";
+    const std::string key = "qwen4-nvfp4/" + name;
+    const std::string ownShard = root + "/models/qwen4-nvfp4/" + name;
+
+    ServerController controller(settings.server());
+    int jobs = 0;
+    ModelInstallResult result;
+    ScopedConnection connection = controller.modelInstallFinished.connect([&](const ModelInstallResult& r) {
+        result = r;
+        ++jobs;
+    });
+    const std::string earlier = dir.path() + "/Earlier";
+    writeText(earlier + "/" + name, kNvidiaShard);
+    writeText(earlier + "/model.safetensors", kDrafter);
+    NIBBLER_VERIFY(controller.installModels(earlier));
+    NIBBLER_VERIFY(waitFor([&jobs] { return jobs == 1; }));
+    NIBBLER_VERIFY(result.ok);
+    NIBBLER_VERIFY(controller.installation().modelsComplete());
+    NIBBLER_VERIFY(controller.modelFolderSupported());
+
+    SetupPage page(&controller, settings.server(), nullptr);
+    page.setGeometry(Rect(0, 0, 900, 680));
+    page.showStep(SetupPage::ModelStep);
+    page.activateLayout();
+    // The step's own buttons: other steps have buttons of those names too.
+    const auto shownButton = [&page](const std::string& text) -> PushButton* {
+        std::vector<PushButton*> buttons;
+        collect(static_cast<Widget*>(&page), buttons);
+        for (PushButton* b : buttons)
+            if (b->text() == text && shown(b, &page))
+                return b;
+        return nullptr;
+    };
+    PushButton* change = shownButton("Change");
+    NIBBLER_VERIFY(change != nullptr);
+    if (!change)
+        return;
+    change->clicked.emit();
+    radio(&page, "Use model files I already have")->setChecked(true);
+    page.activateLayout();
+    NIBBLER_VERIFY(shown(labelSaying(&page, DisplayText::modelFolderHint(true)), &page));
+
+    const std::string mine = dir.path() + "/Mine/nvidia";
+    const std::string theirs(kNvidiaShard.size(), 'x');
+    writeText(mine + "/" + name, theirs);
+    page.useModelFolder(mine);
+    NIBBLER_VERIFY(waitFor([&] { return !controller.modelSourceScanning(); }));
+    page.activateLayout();
+    NIBBLER_VERIFY(shown(labelSaying(&page, DisplayText::modelFolderUse(1, 1, 3000, std::string())), &page));
+    PushButton* use = shownButton("Use this folder");
+    NIBBLER_VERIFY(use && use->isEnabled());
+    if (!use)
+        return;
+    use->clicked.emit();
+    NIBBLER_VERIFY(waitFor([&jobs] { return jobs == 2; }));
+    page.activateLayout();
+
+    // Left as it is, and said so; the model is still Nibbler's folder's.
+    NIBBLER_VERIFY(!result.ok);
+    NIBBLER_COMPARE(result.differing, std::vector<std::string> { key });
+    NIBBLER_COMPARE(result.failed, result.differing);
+    std::string there;
+    Paths::readFile(mine + "/" + name, &there);
+    NIBBLER_VERIFY(there == theirs);
+    NIBBLER_VERIFY(Paths::isFile(ownShard));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(controller.layout()).modelDir.empty());
+    NIBBLER_VERIFY(controller.installation().modelsComplete());
+    const InfoBar* bar = shownInfoBar(&page);
+    NIBBLER_VERIFY(bar != nullptr);
+    if (!bar)
+        return;
+    NIBBLER_COMPARE(bar->title(), DisplayText::modelFilesDifferTitle(1));
+    NIBBLER_VERIFY(bar->message().rfind(name + " in ", 0) == 0);
+    NIBBLER_VERIFY(bar->message().find("nvidia is not the version this server needs") != std::string::npos);
+    NIBBLER_VERIFY(bar->message().find("(" + DisplayText::bytes(3000) + "), choose Replace it")
+                   != std::string::npos);
+    NIBBLER_COMPARE(bar->action(), std::string("Replace it"));
+    NIBBLER_VERIFY(bar->actionButton() && shown(bar->actionButton(), &page));
+    std::cout << "   Model step, a file of the model folder that differs: " << page.heightForWidth(900)
+              << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32 - 80);
+
+    // The user's word: Nibbler's version there, the folder the model's.
+    bar->actionButton()->clicked.emit();
+    NIBBLER_VERIFY(waitFor([&jobs] { return jobs == 3; }));
+    page.activateLayout();
+    NIBBLER_VERIFY(result.ok);
+    NIBBLER_COMPARE(result.linked + result.copied, 1);
+    NIBBLER_COMPARE(result.downloaded, 0);
+    Paths::readFile(mine + "/" + name, &there);
+    NIBBLER_VERIFY(there == kNvidiaShard);
+    NIBBLER_VERIFY(!Paths::isFile(mine + "/" + name + ".part"));
+    NIBBLER_VERIFY(ModelFolder::same(ServerInstallation::readSettings(controller.layout()).modelDir, mine));
+    NIBBLER_VERIFY(!Paths::isFile(ownShard));
+    NIBBLER_VERIFY(controller.installation().modelsComplete());
+    NIBBLER_VERIFY(shownInfoBar(&page) == nullptr);
+    NIBBLER_VERIFY(shown(labelSaying(&page, "The model is in place"), &page));
+}
+
 // ---------------------------------------------------------------------
 // The setup's last step and the memory the model takes
 // ---------------------------------------------------------------------

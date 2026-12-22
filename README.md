@@ -53,7 +53,9 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,30
   ([mistralai/NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview),
   Mistral's own release); the Mistral server comes from the releases of
   [Nibbler for Mistral 5 Nano](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano). A download that stops picks up
-  where it left off. If you already have the model files somewhere, it can use those instead.
+  where it left off. If you already have the model files somewhere, it can use those instead,
+  where they are: each file is checked, and one that is not the version the server needs is left
+  as it is until you choose *Replace it*.
   The model is NVIDIA's own 4-bit version,
   [nvidia/Qwen4-35B-A3B-NVFP4](https://huggingface.co/nvidia/Qwen4-35B-A3B-NVFP4). Where an
   installation still has the other model files that earlier versions offered, the setup
@@ -85,11 +87,19 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,30
   Qwen4-35B-A3B, *Advanced: new kernels* at the end of the *Performance* card has five switches,
   all on: turn one off to fall back to the older kernel if a newer one misbehaves on your PC (the
   same answers, slightly slower; for servers that have them). For Mistral 5 Nano, *TMA prompt tiles*
-  in its *Performance* card is the same kind of switch for its 8-bit prompt rows.
+  in its *Performance* card is the same kind of switch for its 8-bit prompt rows. Qwen4-35B-A3B's
+  *Performance* card also has *Ultra mode*, off by default and in no preset: it writes new code about
+  6 % faster alone and 11-13 % faster with four or eight requests at once by keeping some drafted
+  tokens the exact check would turn down, so answers change a little. Ultra mode also keeps the
+  linear-attention state in 16 bits; a switch under it, shown while it is on, turns that part off
+  again (32 bits). *Block verification*, also off,
+  keeps more drafted tokens for sampled requests (temperature above 0) without changing what they
+  write on average. Both need a server that has them.
 - **Has a built-in benchmark.** Run real coding tasks (new code, rewriting and editing files,
   writing tests, in C++, C# and JavaScript), prose (a story, an essay, a letter, a rewrite, a
-  translation), long prompts of up to 1M tokens (as long as the context you set), and up to 8
-  requests at once, and watch the speed as it happens.
+  translation), files with line numbers as agents' read tools show them, long prompts of up to
+  1M tokens (as long as the context you set), the time to the first token, a coding agent's
+  session turn by turn, and up to 8 requests at once, and watch the speed as it happens.
 - **Keeps things up to date.** Check for a new server version, repair an installation or move
   the model to another drive, all from the Home page. The *App* card on Home shows the app's
   version and looks for a newer one when it starts. On Windows (from version 0.2.0 on) *Update*
@@ -288,7 +298,8 @@ that costs in answer quality.
   4-bit format itself. Every number, how it was measured and what it does not cover:
   [Accuracy against the original BF16 model](https://github.com/HelgeMagnusKeck/Nibbler#accuracy-against-the-original-bf16-model).
 - **Drafting does not change the answer.** The full model checks every drafted token: greedy answers are the same
-  tokens as without drafts, sampled answers follow the same distribution (speculative sampling).
+  tokens as without drafts, sampled answers follow the same distribution (speculative sampling). The one exception
+  is *Ultra mode*, off unless you turn it on, which trades this for speed and says so next to its switch.
 - **Speed-ups that should change nothing are tested to change nothing.** Kernel rewrites, wide copy rounds, the
   16-bit index copy and the conversation cache are checked bit for bit against the plain path.
 - **What does cost precision stays inside the quality budget and can be switched off.** A few options for faster prompt reading trade a little

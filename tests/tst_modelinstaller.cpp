@@ -1307,7 +1307,8 @@ NIBBLER_TEST_CASE(aModelFolderIsUsedWhereItIs)
 
 // A model folder that is not there is made, and its files downloaded into
 // it, the .part beside each; a stopped download resumes there; a wrong
-// file there is replaced.
+// file there is the user's, left as it is and named, and replaced there
+// only with the user's word.
 NIBBLER_TEST_CASE(aModelFolderTakesItsDownloads)
 {
     Setup s;
@@ -1341,9 +1342,47 @@ NIBBLER_TEST_CASE(aModelFolderTakesItsDownloads)
     NIBBLER_VERIFY(ModelInstaller::inspect(s.layout, s.manifest, options.modelFolder).complete());
 
     // The right size with the wrong bytes, and the wrong size: both are
-    // replaced, there.
-    NIBBLER_VERIFY(writeFile(first, pattern(s.bodies[0].size(), 9)));
+    // the user's now, left as they are and named; nothing is fetched for
+    // them, and the rest is done.
+    const std::string wrong = pattern(s.bodies[0].size(), 9);
+    NIBBLER_VERIFY(writeFile(first, wrong));
     NIBBLER_VERIFY(moveWriteTimeOn(first));
+    NIBBLER_VERIFY(writeFile(second, "short"));
+    const int asked = s.host.requestCount();
+    Recorder leaving;
+    const ModelInstallResult left = runJob(options, &leaving);
+    NIBBLER_VERIFY(!left.ok);
+    NIBBLER_VERIFY(!left.cancelled);
+    NIBBLER_COMPARE(left.differing, (std::vector<std::string> { s.file(0).key(), s.file(1).key() }));
+    NIBBLER_COMPARE(left.failed, left.differing);
+    NIBBLER_COMPARE(left.kept, 1);
+    NIBBLER_COMPARE(left.downloaded, 0);
+    NIBBLER_COMPARE(readFile(first), wrong);
+    NIBBLER_COMPARE(readFile(second), std::string("short"));
+    NIBBLER_VERIFY(!Paths::isFile(first + ".part"));
+    NIBBLER_VERIFY(!Paths::isFile(second + ".part"));
+    NIBBLER_COMPARE(s.host.requestCount(), asked);
+    NIBBLER_VERIFY(!isCachedAt(s, 0, first));
+    NIBBLER_VERIFY(left.error.find("2 files in") != std::string::npos);
+    NIBBLER_VERIFY(left.error.find(s.file(0).name) != std::string::npos);
+    NIBBLER_VERIFY(left.error.find("chosen") != std::string::npos);
+    checkProgress(leaving, true);
+    NIBBLER_VERIFY(!ModelInstaller::inspect(s.layout, s.manifest, options.modelFolder).complete());
+
+    // The user's word for one of them: that one is replaced, the other
+    // still left.
+    options.replaceInModelFolder = { s.file(1).key() };
+    const ModelInstallResult one = runJob(options);
+    NIBBLER_VERIFY(!one.ok);
+    NIBBLER_COMPARE(one.differing, std::vector<std::string> { s.file(0).key() });
+    NIBBLER_COMPARE(one.downloaded, 1);
+    NIBBLER_COMPARE(readFile(first), wrong);
+    NIBBLER_COMPARE(readFile(second), s.bodies[1]);
+    NIBBLER_VERIFY(one.error.find(s.file(0).name) != std::string::npos);
+
+    // For both, a key spelled in another case as well: both replaced,
+    // there.
+    options.replaceInModelFolder = { "M/" + s.file(0).name, s.file(1).key() };
     NIBBLER_VERIFY(writeFile(second, "short"));
     const ModelInstallResult repaired = runJob(options);
     NIBBLER_VERIFY(repaired.ok);
@@ -1630,4 +1669,361 @@ NIBBLER_TEST_CASE(aSideFileLeftOutStaysAndIsNotFetched)
     NIBBLER_COMPARE(back.kept, 4);
     NIBBLER_VERIFY(recorder.saw(Phase::Checking, s.file(3).key()));
     NIBBLER_VERIFY(s.isCached(3));
+}
+
+// ---------------------------------------------------------------------
+// Files that differ from the manifest's: the user's are left, others
+// accepted, and nothing is lost on the way to a replacement
+// ---------------------------------------------------------------------
+
+namespace {
+
+// Whether the cache vouches for `path` as the version of file `i` whose
+// digest is `digest`.
+bool isCachedAs(const Setup& s, size_t i, const std::string& path, const std::string& digest)
+{
+    VerifiedCache cache;
+    cache.load(s.layout.verifiedCacheFile());
+    return cache.isVerified(s.file(i).key(), path, digest);
+}
+
+std::string digestOf(const std::string& body)
+{
+    return Sha256::hex(body.data(), body.size());
+}
+
+// The Setup's manifest as models.json writes it, with `also` as the first
+// file's "sha256Also" where it is not empty, and no such key at all where
+// it is.
+std::string manifestJson(const Setup& s, const std::string& also)
+{
+    std::string files;
+    for (size_t i = 0; i < s.manifest.files.size(); ++i) {
+        const ModelFile& f = s.file(i);
+        files += (i ? ", " : "") + std::string("{\"dir\": \"") + f.dir + "\", \"name\": \"" + f.name
+               + "\", \"size\": " + std::to_string(f.size) + ", \"sha256\": \"" + f.sha256 + "\""
+               + (i == 0 && !also.empty() ? ", \"sha256Also\": [\"" + also + "\"]" : std::string())
+               + ", \"source\": {\"repo\": \"" + f.repo + "\", \"commit\": \"" + f.commit
+               + "\", \"path\": \"" + f.path + "\"}}";
+    }
+    return "{\"format\": 1, \"files\": [" + files + "]}";
+}
+
+} // namespace
+
+// The case of a checkpoint revised upstream: every file is in the model
+// folder, one of the right size with other bytes, and the cache knows
+// none of them. That one is left as it is and named; nothing is fetched
+// for it; the rest is done. A word for another file does not touch it;
+// the word for it replaces it there.
+NIBBLER_TEST_CASE(aWrongFileInTheModelFolderIsLeftAndNamed)
+{
+    Setup s;
+    const std::string mine = s.base + "/Models/checkpoint";
+    const std::string first = mine + "/" + s.file(0).name;
+    const std::string theirs = pattern(s.bodies[0].size(), 21);
+    NIBBLER_VERIFY(writeFile(first, theirs));
+    NIBBLER_VERIFY(writeFile(mine + "/" + s.file(1).name, s.bodies[1]));
+    ModelInstallOptions options = s.options();
+    options.modelFolder = modelFolder(mine);
+
+    Recorder recorder;
+    const ModelInstallResult left = runJob(options, &recorder);
+    NIBBLER_VERIFY(!left.ok);
+    NIBBLER_VERIFY(!left.cancelled);
+    NIBBLER_COMPARE(left.differing, std::vector<std::string> { s.file(0).key() });
+    NIBBLER_COMPARE(left.failed, left.differing);
+    NIBBLER_COMPARE(left.kept, 1);
+    NIBBLER_COMPARE(left.downloaded, 1);
+    NIBBLER_COMPARE(readFile(first), theirs);
+    NIBBLER_COMPARE(linkCount(first), 1);
+    NIBBLER_VERIFY(!Paths::isFile(first + ".part"));
+    NIBBLER_COMPARE(s.host.requestsFor(s.file(0)).size(), size_t(0));
+    NIBBLER_VERIFY(!isCachedAt(s, 0, first));
+    NIBBLER_VERIFY(!isCachedAs(s, 0, first, digestOf(theirs)));
+    NIBBLER_VERIFY(isCachedAt(s, 1, mine + "/" + s.file(1).name));
+    // The message names the file and the folder and says it was left.
+    NIBBLER_VERIFY(left.error.find(s.file(0).name + " in ") != std::string::npos);
+    NIBBLER_VERIFY(left.error.find(Paths::toNative(mine)) != std::string::npos);
+    NIBBLER_VERIFY(left.error.find("left as it is") != std::string::npos);
+    NIBBLER_VERIFY(left.error.find("could not be installed") == std::string::npos);
+    checkProgress(recorder, true);
+    NIBBLER_VERIFY(recorder.saw(Phase::Checking, s.file(0).key()));
+    const ModelInstaller::Status status = ModelInstaller::inspect(s.layout, s.manifest, options.modelFolder);
+    NIBBLER_COMPARE(status.present, 3);
+    NIBBLER_COMPARE(status.trusted, 2);
+    NIBBLER_VERIFY(!status.complete());
+
+    // A word for another file only: left again, hashed again, kept.
+    options.replaceInModelFolder = { s.file(1).key(), "m/another.safetensors" };
+    const ModelInstallResult still = runJob(options);
+    NIBBLER_VERIFY(!still.ok);
+    NIBBLER_COMPARE(still.differing, std::vector<std::string> { s.file(0).key() });
+    NIBBLER_COMPARE(still.kept, 2);
+    NIBBLER_COMPARE(readFile(first), theirs);
+    NIBBLER_COMPARE(s.host.requestsFor(s.file(0)).size(), size_t(0));
+
+    // The word for it: downloaded there, in its place once checked.
+    options.replaceInModelFolder = { s.file(0).key() };
+    Recorder replacing;
+    const ModelInstallResult replaced = runJob(options, &replacing);
+    NIBBLER_VERIFY(replaced.ok);
+    NIBBLER_VERIFY(replaced.differing.empty());
+    NIBBLER_COMPARE(replaced.downloaded, 1);
+    NIBBLER_COMPARE(replaced.kept, 2);
+    NIBBLER_COMPARE(readFile(first), s.bodies[0]);
+    NIBBLER_VERIFY(!Paths::isFile(first + ".part"));
+    NIBBLER_VERIFY(isCachedAt(s, 0, first));
+    NIBBLER_VERIFY(!isDirectoryAt(s.layout.modelsDir() + "/m"));
+    checkProgress(replacing, true);
+    NIBBLER_VERIFY(ModelInstaller::inspect(s.layout, s.manifest, options.modelFolder).complete());
+}
+
+// A file whose digest is one of the manifest's "sha256Also" is that file:
+// kept where it is, in the models folder and in a model folder, recorded
+// in the cache as the version it is, and not read again. A download still
+// fetches the version of "sha256"; a candidate in a source folder may be
+// the other one.
+NIBBLER_TEST_CASE(anotherVersionTheManifestAcceptsIsKept)
+{
+    Setup s;
+    const std::string other = pattern(s.bodies[0].size(), 23);
+    s.manifest.files[0].sha256Also = { digestOf(other) };
+    NIBBLER_VERIFY(writeFile(s.dest(0), other));
+
+    Recorder recorder;
+    const ModelInstallResult result = runJob(s.options(), &recorder);
+    NIBBLER_VERIFY(result.ok);
+    NIBBLER_COMPARE(result.kept, 1);
+    NIBBLER_COMPARE(result.downloaded, 2);
+    NIBBLER_COMPARE(s.host.requestsFor(s.file(0)).size(), size_t(0));
+    NIBBLER_COMPARE(readFile(s.dest(0)), other);
+    NIBBLER_VERIFY(isCachedAs(s, 0, s.dest(0), digestOf(other)));
+    NIBBLER_VERIFY(!s.isCached(0));
+    checkProgress(recorder, true);
+    const ModelInstaller::Status status = ModelInstaller::inspect(s.layout, s.manifest);
+    NIBBLER_VERIFY(status.complete());
+    NIBBLER_COMPARE(status.trusted, 3);
+    // Again: nothing read, nothing fetched.
+    const int requests = s.host.requestCount();
+    Recorder again;
+    const ModelInstallResult kept = runJob(s.options(), &again);
+    NIBBLER_VERIFY(kept.ok);
+    NIBBLER_COMPARE(kept.kept, 3);
+    NIBBLER_COMPARE(again.reports.back().bytesTotal, int64_t(0));
+    NIBBLER_COMPARE(s.host.requestCount(), requests);
+    // The manifest without it: the file is no longer one it accepts.
+    ModelManifest pinned = s.manifest;
+    pinned.files[0].sha256Also.clear();
+    NIBBLER_VERIFY(!ModelInstaller::inspect(s.layout, pinned).complete());
+
+    // In a model folder: the same, and the folder is complete.
+    Setup t;
+    const std::string mine = t.base + "/mine";
+    const std::string otherThere = pattern(t.bodies[0].size(), 23);
+    t.manifest.files[0].sha256Also = { digestOf(otherThere) };
+    NIBBLER_VERIFY(writeFile(mine + "/" + t.file(0).name, otherThere));
+    NIBBLER_VERIFY(writeFile(mine + "/" + t.file(1).name, t.bodies[1]));
+    ModelInstallOptions options = t.options();
+    options.modelFolder = modelFolder(mine);
+    const ModelInstallResult there = runJob(options);
+    NIBBLER_VERIFY(there.ok);
+    NIBBLER_VERIFY(there.differing.empty());
+    NIBBLER_COMPARE(there.kept, 2);
+    NIBBLER_COMPARE(there.downloaded, 1);
+    NIBBLER_COMPARE(readFile(mine + "/" + t.file(0).name), otherThere);
+    NIBBLER_VERIFY(isCachedAs(t, 0, mine + "/" + t.file(0).name, digestOf(otherThere)));
+    NIBBLER_VERIFY(ModelInstaller::inspect(t.layout, t.manifest, options.modelFolder).complete());
+
+    // Nothing there: the download is the version of "sha256", and so is
+    // what the cache records.
+    Setup u;
+    u.manifest.files[0].sha256Also = { digestOf(pattern(u.bodies[0].size(), 23)) };
+    const ModelInstallResult fetched = runJob(u.options());
+    NIBBLER_VERIFY(fetched.ok);
+    NIBBLER_COMPARE(fetched.downloaded, 3);
+    NIBBLER_VERIFY(u.isInPlace(0));
+    NIBBLER_VERIFY(u.isCached(0));
+
+    // The other version in a source folder: linked, and recorded as it is.
+    Setup v;
+    const std::string otherSource = pattern(v.bodies[0].size(), 23);
+    v.manifest.files[0].sha256Also = { digestOf(otherSource) };
+    NIBBLER_VERIFY(writeFile(v.base + "/source/" + v.file(0).name, otherSource));
+    ModelInstallOptions linking = v.options();
+    linking.sourceFolder = v.base + "/source";
+    const ModelInstallResult linked = runJob(linking);
+    NIBBLER_VERIFY(linked.ok);
+    NIBBLER_COMPARE(linked.linked, 1);
+    NIBBLER_COMPARE(linked.downloaded, 2);
+    NIBBLER_COMPARE(v.host.requestsFor(v.file(0)).size(), size_t(0));
+    NIBBLER_COMPARE(readFile(v.dest(0)), otherSource);
+    NIBBLER_VERIFY(isCachedAs(v, 0, v.dest(0), digestOf(otherSource)));
+}
+
+// A file that is to be replaced stays until its replacement is in place:
+// a download that is refused, one with the wrong bytes, and one that is
+// cancelled leave the old file as it was; the next run replaces it.
+NIBBLER_TEST_CASE(aFailedReplacementKeepsTheOldFile)
+{
+    Setup s;
+    const std::string wrong = pattern(s.bodies[0].size(), 9);
+    NIBBLER_VERIFY(writeFile(s.dest(0), wrong));
+    NIBBLER_VERIFY(writeFile(s.dest(1), "short"));
+    s.host.serve(s.file(0), s.bodies[0]).failFirstWith = 404;
+    s.host.serve(s.file(1), pattern(s.bodies[1].size(), 42));
+
+    const ModelInstallResult failed = runJob(s.options());
+    NIBBLER_VERIFY(!failed.ok);
+    NIBBLER_VERIFY(failed.differing.empty());
+    NIBBLER_COMPARE(failed.failed, (std::vector<std::string> { s.file(0).key(), s.file(1).key() }));
+    NIBBLER_COMPARE(failed.downloaded, 1);
+    NIBBLER_COMPARE(readFile(s.dest(0)), wrong);
+    NIBBLER_COMPARE(readFile(s.dest(1)), std::string("short"));
+    NIBBLER_VERIFY(!Paths::isFile(s.dest(1) + ".part"));
+    NIBBLER_VERIFY(!s.isCached(0));
+    NIBBLER_VERIFY(!s.isCached(1));
+
+    s.host.serve(s.file(0), s.bodies[0]);
+    s.host.serve(s.file(1), s.bodies[1]);
+    const ModelInstallResult repaired = runJob(s.options());
+    NIBBLER_VERIFY(repaired.ok);
+    NIBBLER_COMPARE(repaired.downloaded, 2);
+    NIBBLER_VERIFY(s.isInPlace(0) && s.isCached(0));
+    NIBBLER_VERIFY(s.isInPlace(1) && s.isCached(1));
+
+    // Cancelled part way through the replacement, in the models folder
+    // and, with the user's word, in a model folder: the old file is there
+    // as it was, beside the .part, and the next run resumes and replaces.
+    for (const bool inModelFolder : { false, true }) {
+        Setup c;
+        const std::string mine = c.base + "/mine";
+        const std::string target = inModelFolder ? mine + "/" + c.file(0).name : c.dest(0);
+        const std::string old = pattern(c.bodies[0].size(), 9);
+        NIBBLER_VERIFY(writeFile(target, old));
+        ModelInstallOptions options = c.options();
+        if (inModelFolder) {
+            options.modelFolder = modelFolder(mine);
+            options.replaceInModelFolder = { c.file(0).key() };
+        }
+        Host::File& slow = c.host.serve(c.file(0), c.bodies[0]);
+        slow.chunkSize = 16 * 1024;
+        slow.delayMs = 15;
+        bool cancel = false;
+        const ModelInstallResult cancelled = ModelInstaller::run(
+            options,
+            [&](const ModelInstallProgress& p) {
+                if (p.file == c.file(0).key() && p.phase == Phase::Downloading
+                    && p.fileDone > 64 * 1024)
+                    cancel = true;
+            },
+            [&] { return cancel; });
+        NIBBLER_VERIFY(cancelled.cancelled);
+        NIBBLER_COMPARE(readFile(target), old);
+        const std::string part = readFile(target + ".part");
+        NIBBLER_VERIFY(part.size() > 64 * 1024);
+        NIBBLER_VERIFY(part.size() < c.bodies[0].size());
+        NIBBLER_VERIFY(c.bodies[0].compare(0, part.size(), part) == 0);
+
+        slow.delayMs = 0;
+        const ModelInstallResult resumed = runJob(options);
+        NIBBLER_VERIFY(resumed.ok);
+        NIBBLER_COMPARE(readFile(target), c.bodies[0]);
+        NIBBLER_VERIFY(!Paths::isFile(target + ".part"));
+        NIBBLER_VERIFY(isCachedAt(c, 0, target));
+        const auto requests = c.host.requestsFor(c.file(0));
+        NIBBLER_COMPARE(requests.back().header("range"), "bytes=" + std::to_string(part.size()) + "-");
+    }
+}
+
+// A replacement taken from a file on the same volume is linked to the
+// .part and renamed over the old file: the old one is never deleted
+// first, and the new name is a link of the source's. In a model folder
+// the copy in the models folder is that source, once the user agrees,
+// and the copy stays until then.
+NIBBLER_TEST_CASE(aLinkReplacesAWrongFileThroughItsPart)
+{
+    Setup s;
+    const std::string wrong = pattern(s.bodies[0].size(), 9);
+    NIBBLER_VERIFY(writeFile(s.dest(0), wrong));
+    NIBBLER_VERIFY(writeFile(s.base + "/source/" + s.file(0).name, s.bodies[0]));
+    ModelInstallOptions options = s.options();
+    options.sourceFolder = s.base + "/source";
+    const ModelInstallResult result = runJob(options);
+    NIBBLER_VERIFY(result.ok);
+    NIBBLER_COMPARE(result.linked, 1);
+    NIBBLER_COMPARE(result.downloaded, 2);
+    NIBBLER_COMPARE(s.host.requestsFor(s.file(0)).size(), size_t(0));
+    NIBBLER_VERIFY(s.isInPlace(0) && s.isCached(0));
+    NIBBLER_COMPARE(linkCount(s.dest(0)), 2);
+    NIBBLER_VERIFY(!Paths::isFile(s.dest(0) + ".part"));
+
+    Setup t;
+    NIBBLER_VERIFY(runJob(t.options()).ok);
+    const int requests = t.host.requestCount();
+    const std::string mine = t.base + "/mine";
+    const std::string first = mine + "/" + t.file(0).name;
+    NIBBLER_VERIFY(writeFile(first, wrong));
+    // The cache's stamp is the copy's, which a file written within the
+    // same tick would match.
+    NIBBLER_VERIFY(moveWriteTimeOn(first));
+    NIBBLER_VERIFY(writeFile(mine + "/" + t.file(1).name, t.bodies[1]));
+    ModelInstallOptions there = t.options();
+    there.modelFolder = modelFolder(mine);
+    const ModelInstallResult left = runJob(there);
+    NIBBLER_VERIFY(!left.ok);
+    NIBBLER_COMPARE(left.differing, std::vector<std::string> { t.file(0).key() });
+    NIBBLER_COMPARE(readFile(first), wrong);
+    NIBBLER_VERIFY(t.isInPlace(0));
+    NIBBLER_VERIFY(t.isInPlace(1));
+
+    there.replaceInModelFolder = { t.file(0).key() };
+    const ModelInstallResult replaced = runJob(there);
+    NIBBLER_VERIFY(replaced.ok);
+    NIBBLER_COMPARE(replaced.linked, 1);
+    NIBBLER_COMPARE(replaced.downloaded, 0);
+    NIBBLER_COMPARE(t.host.requestCount(), requests);
+    NIBBLER_COMPARE(readFile(first), t.bodies[0]);
+    NIBBLER_VERIFY(!Paths::isFile(first + ".part"));
+    NIBBLER_VERIFY(isCachedAt(t, 0, first));
+    // The copy went once the folder was right; the link is the one name.
+    NIBBLER_VERIFY(!Paths::isFile(t.dest(0)));
+    NIBBLER_COMPARE(linkCount(first), 1);
+}
+
+// models.json as it was before "sha256Also": a file of other bytes in the
+// models folder is replaced as ever. The same manifest naming those bytes
+// in "sha256Also" keeps them.
+NIBBLER_TEST_CASE(aManifestWithoutOtherVersionsIsReadAsBefore)
+{
+    Setup s;
+    const std::string other = pattern(s.bodies[0].size(), 23);
+    std::string error;
+    const std::optional<ModelManifest> old = ModelManifest::parse(manifestJson(s, ""), &error);
+    NIBBLER_VERIFY(old.has_value());
+    NIBBLER_COMPARE(error, std::string());
+    NIBBLER_VERIFY(old->files[0].sha256Also.empty());
+    NIBBLER_VERIFY(!old->files[0].accepts(digestOf(other)));
+
+    NIBBLER_VERIFY(writeFile(s.dest(0), other));
+    ModelInstallOptions options = s.options();
+    options.manifest = *old;
+    const ModelInstallResult replaced = runJob(options);
+    NIBBLER_VERIFY(replaced.ok);
+    NIBBLER_COMPARE(replaced.downloaded, 3);
+    NIBBLER_VERIFY(s.isInPlace(0) && s.isCached(0));
+
+    const std::optional<ModelManifest> later =
+        ModelManifest::parse(manifestJson(s, digestOf(other)), &error);
+    NIBBLER_VERIFY(later.has_value());
+    NIBBLER_COMPARE(later->files[0].sha256Also, std::vector<std::string> { digestOf(other) });
+    NIBBLER_VERIFY(writeFile(s.dest(0), other));
+    NIBBLER_VERIFY(moveWriteTimeOn(s.dest(0)));
+    options.manifest = *later;
+    const int requests = s.host.requestCount();
+    const ModelInstallResult kept = runJob(options);
+    NIBBLER_VERIFY(kept.ok);
+    NIBBLER_COMPARE(kept.kept, 3);
+    NIBBLER_COMPARE(s.host.requestCount(), requests);
+    NIBBLER_COMPARE(readFile(s.dest(0)), other);
 }

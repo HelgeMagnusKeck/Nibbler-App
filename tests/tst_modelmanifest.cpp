@@ -532,3 +532,82 @@ NIBBLER_TEST_CASE(theSideFileCanBeLeftOut)
     NIBBLER_COMPARE(sample->sideFiles().size(), size_t(1));
     NIBBLER_COMPARE(sample->withoutSideFile().files.size(), size_t(3));
 }
+
+namespace {
+
+// The good entry of withFile() with "sha256Also" as `also` (raw JSON).
+std::string withAlso(const std::string& also)
+{
+    return R"({"format": 1, "files": [{"dir": "m", "name": "a.safetensors", "size": 12, "sha256": ")"
+         + std::string(64, '0') + R"(", "sha256Also": )" + also
+         + R"(, "source": {"repo": "org/model", "commit": "abc", "path": "a.safetensors"}}]})";
+}
+
+} // namespace
+
+// "sha256Also": other versions of a file that serve as well (a later
+// revision of a checkpoint that changed only tensors the server never
+// reads). Read lower-cased, the file's own digest and repeats left out;
+// accepts() takes each of them and the file's own, in either case, and
+// nothing else; digests() lists the file's own first. A manifest without
+// the key reads as before: the one digest, and accepts() is equality.
+NIBBLER_TEST_CASE(readsOtherVersionsAFileMayBe)
+{
+    const std::string own(64, '0');
+    const std::string other = "0FB81E2C2937CF96BD6A0A45B764CD842B9DB8C413AEB9CACD5D773E724A8B33";
+    const std::string lower = toLower(other);
+    std::string error;
+    const auto manifest =
+        ModelManifest::parse(withAlso("[\"" + other + "\", \"" + lower + "\", \"" + own + "\"]"), &error);
+    NIBBLER_COMPARE(error, std::string());
+    NIBBLER_VERIFY(manifest.has_value());
+    const ModelFile& file = manifest->files.front();
+    NIBBLER_COMPARE(file.sha256, own);
+    NIBBLER_COMPARE(file.sha256Also, std::vector<std::string> { lower });
+    NIBBLER_COMPARE(file.digests(), (std::vector<std::string> { own, lower }));
+    NIBBLER_VERIFY(file.accepts(own));
+    NIBBLER_VERIFY(file.accepts(lower));
+    NIBBLER_VERIFY(file.accepts(other));
+    NIBBLER_VERIFY(!file.accepts(std::string(64, '1')));
+    NIBBLER_VERIFY(!file.accepts(std::string()));
+
+    // An empty list is none.
+    const auto empty = ModelManifest::parse(withAlso("[]"), &error);
+    NIBBLER_VERIFY(empty.has_value());
+    NIBBLER_VERIFY(empty->files.front().sha256Also.empty());
+
+    // Without the key, as every manifest before it.
+    const auto plain = ModelManifest::parse(withFile("", ""), &error);
+    NIBBLER_VERIFY(plain.has_value());
+    const ModelFile& one = plain->files.front();
+    NIBBLER_VERIFY(one.sha256Also.empty());
+    NIBBLER_COMPARE(one.digests(), std::vector<std::string> { own });
+    NIBBLER_VERIFY(one.accepts(own));
+    NIBBLER_VERIFY(!one.accepts(lower));
+
+    // In a checkpoint's choice too: its files are read as "files" are.
+    const std::string shard = R"({"dir": "q", "name": "model-00001-of-00001.safetensors", "size": 140, )"
+                              R"("sha256": ")"
+                            + std::string(64, 'a') + R"(", "sha256Also": [")" + other
+                            + R"("], "source": {"repo": "new/q", "commit": "c0ffee", )"
+                              R"("path": "model-00001-of-00001.safetensors"}})";
+    const auto choice = ModelManifest::parse(
+        withCheckpoints(oneChoice(R"("id": "x", "name": "X", "files": [)" + shard + "]")), &error);
+    NIBBLER_COMPARE(error, std::string());
+    NIBBLER_VERIFY(choice.has_value());
+    const std::vector<ModelFile> files = choice->filesFor("x");
+    NIBBLER_COMPARE(files.back().sha256Also, std::vector<std::string> { lower });
+    NIBBLER_VERIFY(files.back().accepts(other));
+}
+
+// A "sha256Also" that is not a list of 64-digit hashes is refused, the
+// whole manifest with it, as a malformed "sha256" is.
+NIBBLER_TEST_CASE(refusesMalformedOtherVersions)
+{
+    refuses("sha256Also not a list", withAlso("\"" + std::string(64, 'b') + "\""));
+    refuses("sha256Also null", withAlso("null"));
+    refuses("sha256Also with a short hash", withAlso(R"(["abc"])"));
+    refuses("sha256Also with a number", withAlso("[12]"));
+    refuses("sha256Also not hex", withAlso("[\"zz" + std::string(62, '0') + "\"]"));
+    refuses("sha256Also one good, one bad", withAlso("[\"" + std::string(64, 'b') + "\", \"b\"]"));
+}

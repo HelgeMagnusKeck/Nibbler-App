@@ -130,12 +130,28 @@ bool removeFile(const std::string& path, std::string* why = nullptr)
     return false;
 }
 
-// Renames `from` to `to`, replacing what is there.
+// Renames `from` to `to`, replacing what is there in one step: until it
+// is through, the file there stays whole. A read-only file there is
+// replaced all the same, as Remove-Item -Force would delete it.
 bool moveInto(const std::string& from, const std::string& to, std::string* why)
 {
-    if (MoveFileExW(wide(from).c_str(), wide(to).c_str(), MOVEFILE_REPLACE_EXISTING))
+    const std::wstring source = wide(from);
+    const std::wstring target = wide(to);
+    if (MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING))
         return true;
-    *why = systemMessage(GetLastError());
+    DWORD error = GetLastError();
+    if (error == ERROR_ACCESS_DENIED) {
+        const DWORD attributes = GetFileAttributesW(target.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY)
+            && !(attributes & FILE_ATTRIBUTE_DIRECTORY)
+            && SetFileAttributesW(target.c_str(), attributes & ~FILE_ATTRIBUTE_READONLY)) {
+            if (MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING))
+                return true;
+            error = GetLastError();
+            SetFileAttributesW(target.c_str(), attributes);
+        }
+    }
+    *why = systemMessage(error);
     return false;
 }
 
@@ -232,12 +248,6 @@ int64_t fileSize(const std::string& path)
     return static_cast<int64_t>(info.st_size);
 }
 
-bool exists(const std::string& path)
-{
-    struct stat info {};
-    return ::lstat(path.c_str(), &info) == 0;
-}
-
 bool isDirectory(const std::string& path)
 {
     struct stat info {};
@@ -255,7 +265,8 @@ bool removeFile(const std::string& path, std::string* why = nullptr)
     return false;
 }
 
-// Renames `from` to `to`, replacing what is there.
+// Renames `from` to `to`, replacing what is there in one step: until it
+// is through, the file there stays whole.
 bool moveInto(const std::string& from, const std::string& to, std::string* why)
 {
     if (::rename(from.c_str(), to.c_str()) == 0)
@@ -888,6 +899,9 @@ enum class Action {
     Check,
     // Missing or the wrong size: to be got.
     Fetch,
+    // The wrong size, in the model folder, and not to be replaced without
+    // the user's word: left as it is.
+    Leave,
 };
 
 struct Plan {
@@ -898,6 +912,11 @@ struct Plan {
     Action action = Action::Fetch;
     // The size of what is at `dest`, -1 for nothing.
     int64_t present = -1;
+    // `dest` is in the model folder, the user's; and whether a file there
+    // that is not this version's may be replaced (the user agreed to it).
+    // Always true outside the model folder.
+    bool inModelFolder = false;
+    bool mayReplace = true;
     std::vector<Candidate> candidates;
     // The bytes the job will read or write for this file, as far as the
     // plan can tell: its share of the progress bar.
@@ -906,7 +925,9 @@ struct Plan {
     int64_t needs = 0;
 };
 
-enum class Outcome { Kept, Linked, Copied, Downloaded, Failed, Cancelled };
+// Differs: a file of the model folder that is not this version's, left as
+// it is for the user to decide on.
+enum class Outcome { Kept, Linked, Copied, Downloaded, Failed, Differs, Cancelled };
 
 struct Job {
     const ModelInstallOptions& options;
@@ -937,29 +958,39 @@ std::string hashFile(Job& job, const std::string& path, int64_t size, Phase phas
 }
 
 // A candidate from disk: hard linked when the job links and it is on the
-// target's volume, else copied to the .part while hashing. Kept only when
-// its hash is the manifest's.
-Outcome fromCandidate(Job& job, const Plan& plan, const Candidate& candidate)
+// target's volume, else copied while hashing -- either way to the .part,
+// renamed over whatever is at the file's place only once its hash is one
+// the manifest accepts (`digest` then says which).
+Outcome fromCandidate(Job& job, const Plan& plan, const Candidate& candidate, std::string* digest)
 {
     const ModelFile& file = *plan.file;
     job.tracker.ensure(file.size);
 
     if (job.options.link && candidate.sameVolume) {
         std::string linkError;
-        if (hardLink(plan.dest, candidate.path, &linkError)) {
+        // A link cannot be made over a file; what an earlier run left there
+        // goes, as a copy would empty it.
+        removeFile(plan.part);
+        if (hardLink(plan.part, candidate.path, &linkError)) {
             StreamResult r;
-            const std::string digest = hashFile(job, plan.dest, file.size, Phase::Linking, &r);
+            const std::string found = hashFile(job, plan.part, file.size, Phase::Linking, &r);
             if (r.cancelled) {
-                // Not left under its final name unchecked.
-                removeFile(plan.dest);
+                removeFile(plan.part);
                 return Outcome::Cancelled;
             }
-            if (digest == file.sha256) {
+            if (file.accepts(found)) {
+                std::string why;
+                if (!moveInto(plan.part, plan.dest, &why)) {
+                    removeFile(plan.part);
+                    logWarning(lcServer) << "model file" << plan.key << "could not be put in place:" << why;
+                    return Outcome::Failed;
+                }
+                *digest = found;
                 logInfo(lcServer) << "model file" << plan.key << "linked from"
                                   << loggablePath(candidate.path);
                 return Outcome::Linked;
             }
-            removeFile(plan.dest);
+            removeFile(plan.part);
             if (r.ok)
                 logWarning(lcServer) << "model file" << plan.key << "skipped"
                                      << loggablePath(candidate.path) << "(sha256 differs)";
@@ -992,8 +1023,8 @@ Outcome fromCandidate(Job& job, const Plan& plan, const Candidate& candidate)
         removeFile(plan.part);
         return Outcome::Cancelled;
     }
-    const std::string digest = r.ok ? hash.finishHex() : std::string();
-    if (digest != file.sha256) {
+    const std::string found = r.ok ? hash.finishHex() : std::string();
+    if (!file.accepts(found)) {
         removeFile(plan.part);
         logWarning(lcServer) << "model file" << plan.key << "skipped"
                              << loggablePath(candidate.path)
@@ -1006,13 +1037,15 @@ Outcome fromCandidate(Job& job, const Plan& plan, const Candidate& candidate)
         logWarning(lcServer) << "model file" << plan.key << "could not be put in place:" << why;
         return Outcome::Failed;
     }
+    *digest = found;
     logInfo(lcServer) << "model file" << plan.key << "copied from" << loggablePath(candidate.path);
     return Outcome::Copied;
 }
 
 // Downloads the file into its .part, resuming what is there, hashing as
-// the bytes arrive, and renames it into place once the hash is right.
-Outcome download(Job& job, const Plan& plan, std::string* reason)
+// the bytes arrive, and renames it over whatever is at the file's place
+// once the hash is right (`digest` then says which it is).
+Outcome download(Job& job, const Plan& plan, std::string* reason, std::string* digest)
 {
     const ModelFile& file = *plan.file;
     const std::string url = file.url(job.options.baseUrl);
@@ -1057,12 +1090,14 @@ Outcome download(Job& job, const Plan& plan, std::string* reason)
     // The whole file there already (an earlier run stopped just before the
     // rename): only the rename is left, if it is right.
     if (have == file.size && fileSize(plan.part) == file.size) {
-        if (hash.finishHex() == file.sha256) {
+        const std::string found = hash.finishHex();
+        if (file.accepts(found)) {
             std::string why;
             if (!moveInto(plan.part, plan.dest, &why)) {
                 *reason = "it could not be put in place: " + why;
                 return Outcome::Failed;
             }
+            *digest = found;
             logInfo(lcServer) << "model file" << plan.key << "downloaded (by an earlier run)";
             return Outcome::Downloaded;
         }
@@ -1122,7 +1157,8 @@ Outcome download(Job& job, const Plan& plan, std::string* reason)
         if (r.cancelled)
             return Outcome::Cancelled;
         if (r.ok && have == file.size) {
-            if (hash.finishHex() != file.sha256) {
+            const std::string found = hash.finishHex();
+            if (!file.accepts(found)) {
                 removeFile(plan.part);
                 *reason = "the downloaded file is not the right one (its sha256 differs); "
                           "it was deleted";
@@ -1133,6 +1169,7 @@ Outcome download(Job& job, const Plan& plan, std::string* reason)
                 *reason = "it could not be put in place: " + why;
                 return Outcome::Failed;
             }
+            *digest = found;
             logInfo(lcServer) << "model file" << plan.key << "downloaded";
             return Outcome::Downloaded;
         }
@@ -1170,15 +1207,28 @@ Outcome download(Job& job, const Plan& plan, std::string* reason)
     }
 }
 
-// One file, start to finish. `reason` says why when it fails.
-Outcome installFile(Job& job, const Plan& plan, std::string* reason)
+// One file, start to finish. `reason` says why when it fails; `digest`,
+// which of the versions the manifest accepts is in place, once one is
+// hashed there.
+Outcome installFile(Job& job, const Plan& plan, std::string* reason, std::string* digest)
 {
     const ModelFile& file = *plan.file;
+    const std::string leftAsItIs =
+        "left as it is: it is in the model folder, and is replaced only when the user agrees";
 
     if (plan.action == Action::Keep) {
         job.tracker.phase(Phase::Checking, 0);
         logInfo(lcServer) << "model file" << plan.key << "kept (checked before)";
         return Outcome::Kept;
+    }
+    if (plan.action == Action::Leave) {
+        job.tracker.phase(Phase::Checking, 0);
+        logWarning(lcServer) << "model file" << plan.key
+                             << format("differs (%lld bytes, this version's file has %lld);",
+                                       static_cast<long long>(plan.present),
+                                       static_cast<long long>(file.size))
+                             << leftAsItIs;
+        return Outcome::Differs;
     }
 
     if (!Paths::makePath(Paths::parentDir(plan.dest))) {
@@ -1188,12 +1238,25 @@ Outcome installFile(Job& job, const Plan& plan, std::string* reason)
 
     if (plan.action == Action::Check) {
         StreamResult r;
-        const std::string digest = hashFile(job, plan.dest, file.size, Phase::Checking, &r);
+        const std::string found = hashFile(job, plan.dest, file.size, Phase::Checking, &r);
         if (r.cancelled)
             return Outcome::Cancelled;
-        if (digest == file.sha256) {
-            logInfo(lcServer) << "model file" << plan.key << "checked and kept";
+        if (file.accepts(found)) {
+            *digest = found;
+            logInfo(lcServer) << "model file" << plan.key
+                              << (found == file.sha256 ? "checked and kept"
+                                                       : "checked and kept (another version the manifest "
+                                                         "accepts)");
             return Outcome::Kept;
+        }
+        // A file that could not be read is no file of this version
+        // either; the user's stays all the same.
+        if (!plan.mayReplace) {
+            logWarning(lcServer) << "model file" << plan.key
+                                 << (r.ok ? "differs (sha256 is none of this version's);"
+                                          : "could not be checked (" + r.error + ");")
+                                 << leftAsItIs;
+            return Outcome::Differs;
         }
         logInfo(lcServer) << "model file" << plan.key << "replacing it"
                           << (r.ok ? "(sha256 differs from this version's file)"
@@ -1205,17 +1268,14 @@ Outcome installFile(Job& job, const Plan& plan, std::string* reason)
                                     static_cast<long long>(file.size));
     }
 
-    if (exists(plan.dest)) {
-        std::string why;
-        if (!removeFile(plan.dest, &why)) {
-            *reason = "the file there could not be replaced: " + why;
-            return Outcome::Failed;
-        }
-    }
+    // Nothing is deleted first: the new file comes to the .part and is
+    // renamed over the old one once checked, so a download that fails or
+    // is cancelled leaves the old one as it was. The cache's word on it
+    // goes: it vouched for none of this (or the file would be kept).
     job.cache.remove(plan.key);
 
     for (const Candidate& candidate : plan.candidates) {
-        const Outcome outcome = fromCandidate(job, plan, candidate);
+        const Outcome outcome = fromCandidate(job, plan, candidate, digest);
         if (outcome != Outcome::Failed)
             return outcome;
     }
@@ -1231,7 +1291,7 @@ Outcome installFile(Job& job, const Plan& plan, std::string* reason)
                           << (plan.candidates.empty() ? "not in the folder given;"
                                                       : "no good copy in the folder given;")
                           << "downloading it";
-    return download(job, plan, reason);
+    return download(job, plan, reason, digest);
 }
 
 std::string failureMessage(const std::vector<std::pair<std::string, std::string>>& failures,
@@ -1245,6 +1305,27 @@ std::string failureMessage(const std::vector<std::pair<std::string, std::string>
     return format("%d of %d model files could not be installed; the first, %s: %s.",
                   static_cast<int>(failures.size()), fileCount, key.c_str(), reason.c_str())
          + retry;
+}
+
+// The files of the model folder `folder` left as they were (their keys):
+// which, where, and that only the user's word replaces them.
+std::string differingMessage(const std::vector<std::string>& keys, const std::string& folder)
+{
+    const auto nameOf = [](const std::string& key) {
+        const size_t slash = key.find_last_of('/');
+        return slash == std::string::npos ? key : key.substr(slash + 1);
+    };
+    const std::string where = Paths::toNative(folder);
+    const std::string rule = "a file in your model folder is replaced only when you agree to it.";
+    if (keys.size() == 1)
+        return nameOf(keys.front()) + " in " + where
+             + " is not the version of that file this server needs (its contents differ). It was left as "
+               "it is: "
+             + rule;
+    return format("%d files in %s are not the versions this server needs (their contents differ), the "
+                  "first %s. They were left as they are: ",
+                  static_cast<int>(keys.size()), where.c_str(), nameOf(keys.front()).c_str())
+         + rule;
 }
 
 // Removes from the manifest's folders every *.safetensors (and .part of
@@ -1528,16 +1609,22 @@ ModelInstallResult ModelInstaller::run(
     }
 
     // The plan: what each file needs, from sizes and the cache alone.
-    // What each volume has to take, and gets back as wrong files go: the
-    // models folder's and the model folder's may be two.
+    // What each volume has to take at most on the way: the models folder's
+    // and the model folder's may be two. A file being replaced gives its
+    // room back only once its replacement is renamed over it, so what is
+    // needed is the most there is at one time, file by file in order.
     struct Room {
         // An existing folder on the volume, to ask it for its free space.
         std::string probe;
-        int64_t needed = 0;
-        int64_t reclaimed = 0;
+        int64_t running = 0;
+        int64_t peak = 0;
         bool modelFolder = false;
     };
     std::map<std::string, Room> rooms;
+    // The files of the model folder the user agreed to have replaced.
+    std::set<std::string> agreed;
+    for (const std::string& key : options.replaceInModelFolder)
+        agreed.insert(toLower(key));
 
     std::vector<Plan> plans(files.size());
     for (size_t i = 0; i < files.size(); ++i) {
@@ -1549,19 +1636,22 @@ ModelInstallResult ModelInstaller::run(
         plan.dest = place.pathOf(options.layout, file);
         plan.part = plan.dest + ".part";
         plan.present = fileSize(plan.dest);
+        plan.inModelFolder = inModelFolder;
+        plan.mayReplace = !inModelFolder || agreed.count(toLower(plan.key)) > 0;
         Room& room = rooms[targetVolumes[i]];
         if (room.probe.empty() || inModelFolder)
             room.probe = inModelFolder ? place.folder : modelsDir;
         room.modelFolder = room.modelFolder || inModelFolder;
 
         if (plan.present == file.size) {
-            const bool trusted = cache.isVerified(plan.key, plan.dest, file.sha256);
+            const bool trusted = cache.isVerified(plan.key, plan.dest, file.digests());
             plan.action = trusted && !options.verifyAll ? Action::Keep : Action::Check;
             plan.weight = plan.action == Action::Check ? file.size : 0;
+        } else if (plan.present >= 0 && !plan.mayReplace) {
+            // The user's file, of another size: theirs to replace.
+            plan.action = Action::Leave;
         } else {
             plan.action = Action::Fetch;
-            if (plan.present > 0)
-                room.reclaimed += plan.present;
         }
 
         const auto onTargetVolume = [&](const std::string& path) {
@@ -1602,18 +1692,22 @@ ModelInstallResult ModelInstaller::run(
         } else {
             plan.weight = 0;
         }
-        room.needed += plan.needs;
+        room.running += plan.needs;
+        room.peak = std::max(room.peak, room.running);
+        // The file there goes once this one is renamed over it.
+        if (plan.present > 0)
+            room.running -= plan.present;
     }
 
     // Enough room for what is still to come, before any of it comes.
     for (const auto& [volume, room] : rooms) {
         uint64_t available = 0;
-        if (room.needed <= 0 || !freeBytes(room.probe, &available))
+        if (room.peak <= 0 || !freeBytes(room.probe, &available))
             continue;
         const int64_t free = static_cast<int64_t>(
             std::min<uint64_t>(available,
                                static_cast<uint64_t>(std::numeric_limits<int64_t>::max())));
-        if (room.needed <= free + room.reclaimed)
+        if (room.peak <= free)
             continue;
         for (const Plan& plan : plans)
             if (plan.action == Action::Fetch)
@@ -1621,7 +1715,7 @@ ModelInstallResult ModelInstaller::run(
         const std::string root = volumeRoot(room.probe);
         const std::string drive = Paths::toNative(root.empty() ? room.probe : root);
         return stop("There is not enough free space on " + drive
-                    + " for the model files: they need " + gigabytes(room.needed - room.reclaimed)
+                    + " for the model files: they need " + gigabytes(room.peak)
                     + " more, and " + gigabytes(free) + " are free. Free some space, or "
                     + (room.modelFolder ? "choose a folder on another drive."
                                         : "install to another drive."));
@@ -1642,7 +1736,8 @@ ModelInstallResult ModelInstaller::run(
         }
         tracker.beginFile(static_cast<int>(next) + 1, plan.key, plan.weight);
         std::string reason;
-        const Outcome outcome = installFile(job, plan, &reason);
+        std::string digest;
+        const Outcome outcome = installFile(job, plan, &reason, &digest);
         tracker.endFile();
 
         switch (outcome) {
@@ -1655,16 +1750,21 @@ ModelInstallResult ModelInstaller::run(
             failures.emplace_back(plan.key, reason);
             result.failed.push_back(plan.key);
             break;
+        case Outcome::Differs:
+            result.differing.push_back(plan.key);
+            result.failed.push_back(plan.key);
+            break;
         case Outcome::Cancelled: wasCancelled = true; break;
         }
         if (wasCancelled)
             break;
 
-        if (outcome != Outcome::Failed) {
+        if (outcome != Outcome::Failed && outcome != Outcome::Differs) {
             // A download's leftover is no use once the file is right.
             removeFile(plan.part);
+            // The version found, which may be another the manifest accepts.
             if (plan.action != Action::Keep
-                && !cache.markVerified(plan.key, plan.dest, plan.file->sha256))
+                && !cache.markVerified(plan.key, plan.dest, digest.empty() ? plan.file->sha256 : digest))
                 logWarning(lcServer) << "model file" << plan.key
                                      << "could not be recorded as checked";
         }
@@ -1684,8 +1784,12 @@ ModelInstallResult ModelInstaller::run(
         return stopCancelled();
     }
 
-    if (!failures.empty())
-        return stop(failureMessage(failures, fileCount));
+    if (!failures.empty() || !result.differing.empty()) {
+        std::string message = failures.empty() ? std::string() : failureMessage(failures, fileCount);
+        if (!result.differing.empty())
+            message += (message.empty() ? "" : " ") + differingMessage(result.differing, place.folder);
+        return stop(message);
+    }
 
     // Only once every file is in place: after a switch of checkpoint the
     // other one's shards go here, and a run that failed part way keeps
@@ -1734,7 +1838,7 @@ ModelInstaller::Status ModelInstaller::inspect(const ServerLayout& layout,
         }
         ++status.present;
         status.bytesPresent += file.size;
-        if (cache.isVerified(file.key(), dest, file.sha256)) {
+        if (cache.isVerified(file.key(), dest, file.digests())) {
             ++status.trusted;
             status.bytesTrusted += file.size;
         }

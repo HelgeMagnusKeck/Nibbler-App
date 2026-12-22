@@ -239,8 +239,11 @@ public:
     ModelInstaller::Status inspectMistralModel(const std::string& folder) const;
     // Downloads what `folder` ("" its own) lacks; once every file is in
     // place and checked, that folder is the Mistral server's model folder.
-    // False, doing nothing, while a job runs.
-    bool installMistralModel(const std::string& folder);
+    // A file there that is not the checkpoint's is left as it is and named
+    // in the result (ModelInstallResult::differing) unless `replace` holds
+    // its key, as for the Qwen model's folder. False, doing nothing, while
+    // a job runs.
+    bool installMistralModel(const std::string& folder, const std::vector<std::string>& replace = {});
     bool mistralModelInstallRunning() const { return m_mistralModelJob && modelInstallRunning(); }
     Signal<ModelInstallProgress> mistralModelProgress;
     Signal<ModelInstallResult> mistralModelFinished;
@@ -327,21 +330,27 @@ public:
     // `modelFolder` says where the checkpoint's files are to be: not
     // given, where they are now (the model folder in use, or the
     // installation's own); "", the installation's own folder; a path,
-    // that folder -- a model folder, whose files are used where they are
-    // and completed there, and which settings.json names from then on
-    // (modelDir; the server is started with --model-dir). settings.json
-    // is written when the job has put every file in place -- at once
-    // where no model is in place yet, so that a download that is stopped
-    // goes on in the same folder after a restart. Going to a model
+    // that folder -- a model folder, whose files are checked and used where
+    // they are and completed there, and which settings.json names from
+    // then on (modelDir; the server is started with --model-dir).
+    // settings.json is written when the job has put every file in place --
+    // at once where no model is in place yet, so that a download that is
+    // stopped goes on in the same folder after a restart. Going to a model
     // folder, the copy in the installation's own folder is removed at the
     // job's end; leaving one, its files stay where they are and are taken
     // from there rather than downloaded.
+    //
+    // A file of the model folder that is not this version's is left as it
+    // is, and the job's result names it (ModelInstallResult::differing),
+    // unless `replace` holds its key: the files the user agreed to have
+    // replaced (ModelInstallOptions::replaceInModelFolder).
     //
     // False, doing nothing, without a manifest, for a checkpoint it does
     // not offer, for a model folder with a server that takes no
     // --model-dir, or while a job or the server runs.
     bool installModels(const std::string& sourceFolder, const std::string& checkpoint = {},
-                       const std::optional<std::string>& modelFolder = std::nullopt);
+                       const std::optional<std::string>& modelFolder = std::nullopt,
+                       const std::vector<std::string>& replace = {});
     // Whether the dense W4 side file is used: writes settings.json's w4
     // (as false, or the key left out for on) and goes by it at once -- off,
     // the file is no longer needed for the model to be in place (one that

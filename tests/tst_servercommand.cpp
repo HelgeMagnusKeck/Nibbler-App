@@ -4,6 +4,7 @@
 
 #include "core/utils/Paths.h"
 #include "core/utils/WideString.h"
+#include "server/ConsoleProgram.h"
 #include "server/ServerCommand.h"
 
 #ifdef _WIN32
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -186,6 +188,39 @@ const std::string kHelpKernelForms = kHelpNewDefaults
       "                         row instead of several (~3-7 % slower attention there; NIBBLER_PICK_PARTS=0;\n"
       "                         --pick-parts on)\n";
 
+// The server's master of 2026-12-22: the kernel forms, and Ultra mode, the
+// 16-bit state and block verification, the on switches at the lines'
+// starts and the off ones in passing, as its --help has them.
+const std::string kHelpUltra = kHelpKernelForms
+    + "  --gdn16                keep the linear attention layers' state in 16 bits (bf16): 31.5 MB less per slot\n"
+      "                         and per snapshot, the text changes slightly (default off; on with --ultra,\n"
+      "                         --no-gdn16 keeps it off there)\n"
+      "  --block-verify         sampled requests (temperature > 0) check the drafted block as a whole instead of\n"
+      "                         token by token (block verification, Sun et al. 2024): the same distribution of\n"
+      "                         text, at least as many drafts kept on average (default off; --no-block-verify)\n"
+      "  --ultra                Ultra mode: speed levers that change the written text a little (lossy; default\n"
+      "                         off, --no-ultra): greedy requests keep a drafted token that is among the model's\n"
+      "                         3 most likely with at least a tenth of the best one's probability. Also turns on\n"
+      "                         --gdn16. The start log's \"ultra mode\" line says what runs\n"
+      "  --ultra-accept K,A     with --ultra: the lossy acceptance's top K (1..16) and probability ratio A (0..1];\n"
+      "                         0 turns it off (default 3,0.1)\n"
+      "  --ultra-accept-sampled K,A\n"
+      "                         with --ultra: the same for sampled requests (default 3,0.1; 0 off)\n";
+
+// The server's master later that day: Ultra mode's, and the scale codes'
+// off switch at its line's start (the on form in passing, which the
+// application never passes) and the copy corpus with its off form in
+// passing, as its --help has them.
+const std::string kHelpCorpus = kHelpUltra
+    + "  --no-sc5               the routed experts' block scales as loaded (8-bit) instead of 5-bit codes: the same\n"
+      "                         tokens, ~4 % more expert bytes per round (NIBBLER_SC5=0; --sc5 on, the default)\n"
+      "  --copy-corpus N        keep N MiB (1..4096; 0 off, the default; --no-copy-corpus) of what earlier requests\n"
+      "                         read new and wrote, and let later requests draft from it: a retried request or a\n"
+      "                         file written again in another conversation copies the earlier reply (the same\n"
+      "                         tokens; 64 MiB hold ~4M tokens). Requests then run faster when their text matches\n"
+      "                         another client's, a timing side channel between users: requests with a\n"
+      "                         cache_salt neither add to it nor read from it\n";
+
 // A server from before pictures: none of their options.
 const char* const kHelpOld =
     "nibbler 0.1.4: the Nibbler server\r\n"
@@ -260,6 +295,19 @@ ServerOptions newDefaults()
 ServerOptions kernelForms()
 {
     return ServerOptions::parseHelp(kHelpKernelForms);
+}
+
+// A server with Ultra mode (2026-12-22).
+ServerOptions ultra()
+{
+    return ServerOptions::parseHelp(kHelpUltra);
+}
+
+// A server with the copy corpus and the scale codes' switch (2026-12-22,
+// after Ultra mode).
+ServerOptions corpus()
+{
+    return ServerOptions::parseHelp(kHelpCorpus);
 }
 
 // The server installed now.
@@ -1119,6 +1167,238 @@ NIBBLER_TEST_CASE(theKernelFormsAreTurnedOffOnlyWhereOffAndTaken)
     NIBBLER_COMPARE(valueOf(ServerCommand::arguments(layout, off, options), "--hc2-level"), std::string("2"));
 }
 
+// Ultra mode, block verification and the 16-bit state, as the start
+// scripts map settings.json: --ultra where true; --block-verify or
+// --no-block-verify, --gdn16 or --no-gdn16 where set either way; each only
+// to a server that takes it, after the other options as the start scripts
+// pass them; none where the file leaves them out. A server without them is
+// passed nothing of them, and they are said to be left out.
+NIBBLER_TEST_CASE(ultraModeBlockVerifyAndTheStateAreTheFilesWordWhereTaken)
+{
+    const ServerLayout layout("C:/N");
+    const ServerOptions options = ultra();
+    for (const char* flag : { "--gdn16", "--no-gdn16", "--block-verify", "--ultra" }) {
+        NIBBLER_DATA_ROW(std::string("listed ") + flag);
+        NIBBLER_VERIFY(options.supports(flag));
+        NIBBLER_VERIFY(!kernelForms().supports(flag));
+    }
+    NIBBLER_VERIFY(options.newDefaults());
+    // --gdn16, --block-verify, --ultra, --ultra-accept and
+    // --ultra-accept-sampled at their lines' starts, --no-gdn16,
+    // --no-block-verify and --no-ultra in passing.
+    NIBBLER_COMPARE(options.flags.size(), kernelForms().flags.size() + 8);
+
+    const std::vector<const char*> all = { "--gdn16", "--no-gdn16", "--block-verify", "--no-block-verify",
+                                           "--ultra", "--no-ultra" };
+    // Left out: nothing of them, to any server.
+    for (const ServerSettings& none : { ServerSettings(), ServerSettings::defaultsFor(true) }) {
+        const std::vector<std::string> args = ServerCommand::arguments(layout, none, options);
+        for (const char* flag : all) {
+            NIBBLER_DATA_ROW(std::string("unset ") + flag);
+            NIBBLER_VERIFY(!has(args, flag));
+        }
+        NIBBLER_VERIFY(ServerCommand::leftOut(none, options).empty());
+        NIBBLER_VERIFY(ServerCommand::leftOut(none, kernelForms()).empty());
+    }
+
+    struct Case {
+        const char* flag;
+        std::function<void(ServerSettings&)> set;
+    };
+    const Case cases[] = {
+        { "--ultra", [](ServerSettings& s) { s.ultra = true; } },
+        { "--block-verify", [](ServerSettings& s) { s.blockVerify = true; } },
+        { "--no-block-verify", [](ServerSettings& s) { s.blockVerify = false; } },
+        { "--gdn16", [](ServerSettings& s) { s.gdn16 = true; } },
+        { "--no-gdn16", [](ServerSettings& s) { s.gdn16 = false; } },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.flag);
+        ServerSettings s = ServerSettings::defaultsFor(true);
+        c.set(s);
+        const std::vector<std::string> args = ServerCommand::arguments(layout, s, options);
+        for (const char* flag : all)
+            NIBBLER_COMPARE(countOf(args, flag), std::string(flag) == c.flag ? 1 : 0);
+        NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, options).find(std::string(" ") + c.flag)
+                       != std::string::npos);
+        NIBBLER_VERIFY(ServerCommand::leftOut(s, options).empty());
+        // A server before them would end at it: left out, and said.
+        for (const ServerOptions& older : { kernelForms(), newDefaults(), everything(), installed048(), old() }) {
+            const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, s, older);
+            NIBBLER_VERIFY(!has(olderArgs, c.flag));
+            NIBBLER_VERIFY(has(olderArgs, "--port"));
+            const std::vector<std::string> left = ServerCommand::leftOut(s, older);
+            NIBBLER_VERIFY(has(left, c.flag));
+        }
+        // Nor before the server has said what it takes.
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), c.flag));
+    }
+
+    // All three, after the other options.
+    ServerSettings on = ServerSettings::defaultsFor(true);
+    on.ultra = true;
+    on.blockVerify = true;
+    on.gdn16 = false;
+    on.pickParts = false;
+    const std::vector<std::string> args = ServerCommand::arguments(layout, on, options);
+    const std::vector<std::string> tail = { "--no-pick-parts", "--no-gdn16", "--ultra", "--block-verify" };
+    NIBBLER_VERIFY(args.size() >= tail.size());
+    if (args.size() >= tail.size())
+        NIBBLER_COMPARE(std::vector<std::string>(args.end() - static_cast<ptrdiff_t>(tail.size()), args.end()), tail);
+    // To the dry run too: it plans the memory the start takes.
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, on, options).find(" --no-gdn16 --ultra --block-verify")
+                   != std::string::npos);
+}
+
+// The 16-bit state's rule is the start scripts': false passes --no-gdn16
+// with Ultra mode and without it (where it is the server's default
+// anyway), true --gdn16 either way, so one settings.json starts the same
+// server from the App and from the scripts. The Mistral 5 Nano server (the
+// stand-in as it) takes none of the three: a command line made for its
+// options carries none of them, and they are said to be left out.
+NIBBLER_TEST_CASE(theStateFollowsTheStartScriptsAndTheNanoServerTakesNoneOfThem)
+{
+    const ServerLayout layout("C:/N");
+    struct Case {
+        bool ultra;
+        std::optional<bool> gdn16;
+        std::vector<std::string> passed;
+    };
+    const Case cases[] = {
+        { true, std::nullopt, { "--ultra" } },
+        { true, false, { "--no-gdn16", "--ultra" } },
+        { true, true, { "--gdn16", "--ultra" } },
+        { false, false, { "--no-gdn16" } },
+        { false, true, { "--gdn16" } },
+        { false, std::nullopt, {} },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(std::string(c.ultra ? "ultra" : "no ultra") + ", gdn16 "
+                         + (c.gdn16 ? (*c.gdn16 ? "true" : "false") : "left out"));
+        ServerSettings s = ServerSettings::defaultsFor(true);
+        s.ultra = c.ultra;
+        s.gdn16 = c.gdn16;
+        std::vector<std::string> mine;
+        for (const std::string& argument : ServerCommand::arguments(layout, s, ultra()))
+            if (argument == "--ultra" || argument == "--gdn16" || argument == "--no-gdn16")
+                mine.push_back(argument);
+        NIBBLER_COMPARE(mine, c.passed);
+    }
+
+    std::string why;
+    setVariable("FAKE_NIBBLER_HELP", "nano");
+    const ServerOptions nano = ServerOptions::probe(FAKE_NIBBLER_EXE, &why);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(nano.known);
+    const std::vector<const char*> all = { "--ultra", "--no-ultra", "--gdn16", "--no-gdn16", "--block-verify",
+                                           "--no-block-verify" };
+    for (const char* flag : all) {
+        NIBBLER_DATA_ROW(std::string("nano ") + flag);
+        NIBBLER_VERIFY(!nano.supports(flag));
+    }
+    ServerSettings on = ServerSettings::defaultsFor(true);
+    on.ultra = true;
+    on.gdn16 = false;
+    on.blockVerify = true;
+    const std::vector<std::string> args = ServerCommand::arguments(layout, on, nano);
+    for (const char* flag : all)
+        NIBBLER_VERIFY(!has(args, flag));
+    const std::vector<std::string> left = ServerCommand::leftOut(on, nano);
+    for (const char* flag : { "--ultra", "--no-gdn16", "--block-verify" })
+        NIBBLER_VERIFY(has(left, flag));
+}
+
+// The copy corpus and the scale codes, from settings.json (no switch on
+// the settings page): --copy-corpus N for a corpus above 0 and --no-sc5
+// for the codes off, each only to a server that takes it, after Ultra
+// mode's as the start scripts pass them; nothing for 0 or the codes on
+// (--sc5 is never passed). A server without them -- Ultra mode's, of the
+// same day -- is passed nothing of them, and they are said to be left out.
+NIBBLER_TEST_CASE(theCopyCorpusAndTheScaleCodesAreTheFilesWordWhereTaken)
+{
+    const ServerLayout layout("C:/N");
+    const ServerOptions options = corpus();
+    for (const char* flag : { "--copy-corpus", "--no-copy-corpus", "--no-sc5" }) {
+        NIBBLER_DATA_ROW(std::string("listed ") + flag);
+        NIBBLER_VERIFY(options.supports(flag));
+        NIBBLER_VERIFY(!ultra().supports(flag));
+    }
+    NIBBLER_VERIFY(options.newDefaults());
+    // --no-sc5 and --copy-corpus at their lines' starts, --no-copy-corpus
+    // in passing; --sc5 in passing is no "--no-", and not taken up.
+    NIBBLER_VERIFY(!options.supports("--sc5"));
+    NIBBLER_COMPARE(options.flags.size(), ultra().flags.size() + 3);
+
+    const std::vector<const char*> all = { "--copy-corpus", "--no-copy-corpus", "--no-sc5", "--sc5" };
+    // Left out, or at their defaults: nothing of them, to any server.
+    ServerSettings zero = ServerSettings::defaultsFor(true);
+    zero.copyCorpusMib = 0;
+    zero.sc5 = true;
+    for (const ServerSettings& none : { ServerSettings(), ServerSettings::defaultsFor(true), zero }) {
+        NIBBLER_VERIFY(none.copyCorpusMib == 0 && none.sc5);
+        const std::vector<std::string> args = ServerCommand::arguments(layout, none, options);
+        for (const char* flag : all) {
+            NIBBLER_DATA_ROW(std::string("unset ") + flag);
+            NIBBLER_VERIFY(!has(args, flag));
+        }
+        NIBBLER_VERIFY(ServerCommand::leftOut(none, options).empty());
+        NIBBLER_VERIFY(ServerCommand::leftOut(none, ultra()).empty());
+    }
+
+    struct Case {
+        const char* flag;
+        const char* value;
+        std::function<void(ServerSettings&)> set;
+    };
+    const Case cases[] = {
+        { "--copy-corpus", "64", [](ServerSettings& s) { s.copyCorpusMib = 64; } },
+        { "--copy-corpus", "1", [](ServerSettings& s) { s.copyCorpusMib = 1; } },
+        { "--copy-corpus", "4096", [](ServerSettings& s) { s.copyCorpusMib = 4096; } },
+        { "--no-sc5", "", [](ServerSettings& s) { s.sc5 = false; } },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(std::string(c.flag) + " " + c.value);
+        ServerSettings s = ServerSettings::defaultsFor(true);
+        c.set(s);
+        const std::vector<std::string> args = ServerCommand::arguments(layout, s, options);
+        for (const char* flag : all)
+            NIBBLER_COMPARE(countOf(args, flag), std::string(flag) == c.flag ? 1 : 0);
+        const std::string expected = *c.value ? std::string(" ") + c.flag + " " + c.value : std::string(" ") + c.flag;
+        if (*c.value)
+            NIBBLER_COMPARE(valueOf(args, c.flag), std::string(c.value));
+        NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, options).find(expected) != std::string::npos);
+        NIBBLER_VERIFY(ServerCommand::leftOut(s, options).empty());
+        // A server before them would end at it: left out, and said.
+        for (const ServerOptions& older : { ultra(), kernelForms(), newDefaults(), everything(), installed048(), old() }) {
+            const std::vector<std::string> olderArgs = ServerCommand::arguments(layout, s, older);
+            NIBBLER_VERIFY(!has(olderArgs, c.flag));
+            NIBBLER_VERIFY(has(olderArgs, "--port"));
+            NIBBLER_VERIFY(has(ServerCommand::leftOut(s, older), c.flag));
+        }
+        // Nor before the server has said what it takes.
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), c.flag));
+    }
+
+    // Both, after Ultra mode's, in the start scripts' order.
+    ServerSettings on = ServerSettings::defaultsFor(true);
+    on.ultra = true;
+    on.blockVerify = true;
+    on.copyCorpusMib = 64;
+    on.sc5 = false;
+    const std::vector<std::string> args = ServerCommand::arguments(layout, on, options);
+    const std::vector<std::string> tail = { "--ultra", "--block-verify", "--copy-corpus", "64", "--no-sc5" };
+    NIBBLER_VERIFY(args.size() >= tail.size());
+    if (args.size() >= tail.size())
+        NIBBLER_COMPARE(std::vector<std::string>(args.end() - static_cast<ptrdiff_t>(tail.size()), args.end()), tail);
+    NIBBLER_VERIFY(ServerCommand::commandLine(layout, on, options)
+                       .find(" --ultra --block-verify --copy-corpus 64 --no-sc5")
+                   != std::string::npos);
+    // To Ultra mode's server, Ultra mode alone, and the two said.
+    const std::vector<std::string> ultraArgs = ServerCommand::arguments(layout, on, ultra());
+    NIBBLER_VERIFY(has(ultraArgs, "--ultra") && !has(ultraArgs, "--copy-corpus") && !has(ultraArgs, "--no-sc5"));
+    NIBBLER_COMPARE(ServerCommand::leftOut(on, ultra()), (std::vector<std::string>{ "--copy-corpus", "--no-sc5" }));
+}
+
 NIBBLER_TEST_CASE(shortPromptsOnTheEightBitPathArePassedOnlyWhenOnAndTaken)
 {
     const ServerLayout layout("C:/N");
@@ -1500,6 +1780,58 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
     NIBBLER_VERIFY(now.supports("--ngram-ssd"));
     NIBBLER_VERIFY(now.supports("--ngram-cache-mib"));
     NIBBLER_VERIFY(now.supports("--alias"));
+
+    // The master of 2026-12-22: Ultra mode, the 16-bit state and block
+    // verification too, each with its off switch.
+    setVariable("FAKE_NIBBLER_HELP", "ultra");
+    const ServerOptions withUltra = ServerOptions::probe(exe, &why);
+    setVariable("FAKE_NIBBLER_HELP", "kernelforms");
+    const ServerOptions withKernels = ServerOptions::probe(exe, &why);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(withUltra.known && withKernels.known);
+    for (const char* flag : { "--ultra", "--no-ultra", "--block-verify", "--no-block-verify", "--gdn16",
+                              "--no-gdn16", "--ultra-accept", "--ultra-accept-sampled" }) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(withUltra.supports(flag));
+        NIBBLER_VERIFY(!withKernels.supports(flag));
+        NIBBLER_VERIFY(!now.supports(flag));
+    }
+    NIBBLER_VERIFY(withUltra.supports("--no-pick-parts"));
+    NIBBLER_COMPARE(withUltra.flags.size(), withKernels.flags.size() + 8);
+
+    // Later that day: the copy corpus and the scale codes' off switch too;
+    // the fake's help is the real one's, so it parses as the test's.
+    setVariable("FAKE_NIBBLER_HELP", "corpus");
+    const ServerOptions withCorpus = ServerOptions::probe(exe, &why);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(withCorpus.known);
+    for (const char* flag : { "--copy-corpus", "--no-copy-corpus", "--no-sc5" }) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(withCorpus.supports(flag));
+        NIBBLER_VERIFY(!withUltra.supports(flag));
+        NIBBLER_VERIFY(!now.supports(flag));
+    }
+    NIBBLER_VERIFY(withCorpus.supports("--ultra"));
+    NIBBLER_COMPARE(withCorpus.flags.size(), withUltra.flags.size() + 3);
+    // And takes them as the real one does: a corpus it takes and the codes
+    // off run (its dry run here, which ends at once); a corpus beyond
+    // 4096 MiB or not a number, or either option given to Ultra mode's
+    // server, ends it with 2.
+    const auto exitOf = [&exe](const char* stage, const std::vector<std::string>& args) {
+        setVariable("FAKE_NIBBLER_HELP", stage);
+        ConsoleProgram::Options run;
+        run.timeoutMs = 10000;
+        run.captureErrors = true;
+        const ConsoleProgram::Result result = ConsoleProgram::run(exe, args, run);
+        setVariable("FAKE_NIBBLER_HELP", nullptr);
+        return result.started && !result.timedOut ? static_cast<int>(result.exitCode) : -1;
+    };
+    NIBBLER_COMPARE(exitOf("corpus", { "--plan", "--copy-corpus", "64", "--no-sc5" }), 0);
+    NIBBLER_COMPARE(exitOf("corpus", { "--plan", "--copy-corpus", "4096" }), 0);
+    NIBBLER_COMPARE(exitOf("corpus", { "--plan", "--copy-corpus", "4097" }), 2);
+    NIBBLER_COMPARE(exitOf("corpus", { "--plan", "--copy-corpus", "-1" }), 2);
+    NIBBLER_COMPARE(exitOf("ultra", { "--plan", "--copy-corpus", "64" }), 2);
+    NIBBLER_COMPARE(exitOf("ultra", { "--plan", "--no-sc5" }), 2);
 
     // 0.4.7 and 0.4.8: all but the side file's switch and the n-gram table
     // on the SSD.

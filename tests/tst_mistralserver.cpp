@@ -595,6 +595,34 @@ NIBBLER_TEST_CASE(theTmaSwitchGoesOnlyToAServerThatTakesIt)
     }
 }
 
+// Ultra mode, its 16-bit state and block verification are the Qwen
+// server's: a Qwen settings.json with them gives the Nano server none of
+// them (the stand-in, which ends at an option it does not know, runs).
+NIBBLER_TEST_CASE(theQwenServersUltraModeIsNotGivenToTheNanoServer)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    writeText(ServerLayout(two.qwenRoot).settingsFile(),
+              "{\"port\": " + std::to_string(two.qwenPort)
+                  + ", \"ctx\": 4096, \"slots\": 2, \"ultra\": true, \"gdn16\": false, \"blockVerify\": true}");
+    two.settings.server()->setServerKind("mistral");
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_VERIFY(!controller.serverOptions().supports("--ultra"));
+    controller.start();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    const std::string log = two.logOfMistral();
+    NIBBLER_VERIFY(contains(log, "fake: arguments: --port [" + std::to_string(two.nanoPort) + "]"));
+    for (const char* flag : { "--ultra", "--gdn16", "--no-gdn16", "--block-verify", "--no-block-verify" }) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(!contains(log, flag));
+    }
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+}
+
 NIBBLER_TEST_CASE(aSwitchToAServerWithoutItsModelSaysWhy)
 {
     TwoServers two;

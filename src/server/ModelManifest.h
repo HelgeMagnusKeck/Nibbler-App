@@ -17,8 +17,16 @@ struct ModelFile {
     std::string dir;
     std::string name;
     int64_t size = 0;
-    // 64 lower-case hex digits.
+    // 64 lower-case hex digits: the file at the source's commit, which a
+    // download is.
     std::string sha256;
+    // Other versions of the same file that serve the server as well
+    // (models.json's optional "sha256Also"): a later revision of the
+    // checkpoint that changed only tensors the server never reads. A file
+    // on the disk with one of these is right and kept; a download still
+    // fetches the file of `sha256`. Each 64 lower-case hex digits, none
+    // `sha256` itself; empty where the manifest names none.
+    std::vector<std::string> sha256Also;
     // The file on Hugging Face: <repo> at <commit>, <path> inside it. Empty
     // for a bundled file.
     std::string repo;
@@ -31,6 +39,12 @@ struct ModelFile {
     // "dir/name": the file's key in models\.verified.json and in the logs,
     // as the server's own installer writes it.
     std::string key() const;
+    // Whether a file whose SHA-256 is `digest` (hex, either case) is this
+    // file: `sha256` or one of `sha256Also`. False for "". Every check of a
+    // file's bytes goes through it.
+    bool accepts(const std::string& digest) const;
+    // `sha256`, then `sha256Also`: the digests accepts() takes.
+    std::vector<std::string> digests() const;
     // <base>/<repo>/resolve/<commit>/<path>, each part percent-encoded
     // where a URL needs it. Empty for a bundled file.
     std::string url(const std::string& base = "https://huggingface.co") const;
@@ -120,7 +134,8 @@ struct ModelManifest {
     ModelManifest sideFileOnly() const;
 
     // Reads models.json's text. Anything malformed -- a field missing or of
-    // the wrong type, a hash that is not 64 hex digits, a name that is not
+    // the wrong type, a hash that is not 64 hex digits (in "sha256", or in
+    // a "sha256Also" list where a file has one), a name that is not
     // one plain file name, the same file twice, a format newer than this
     // code reads, a "checkpoints" that is not as the files are (see
     // ModelCheckpoints; its files each in its folder, none twice in one

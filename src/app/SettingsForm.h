@@ -4,16 +4,19 @@
 #include "server/ServerLayout.h"
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace nibbler {
 
 // The Performance card's presets: each sets every switch of the card (the
-// RAM for evicted conversations aside, an amount the user picks, and the
+// RAM for evicted conversations aside, an amount the user picks; the
 // prompt slices, which trade one request's speed for the others' and are
-// a matter of how many run at once, not of what they do). Custom is what
-// any other mix of them is.
+// a matter of how many run at once, not of what they do; Ultra mode,
+// which changes the written text, a choice no preset makes for the user;
+// and block verification, which acts on sampled requests alone). Custom
+// is what any other mix of them is.
 enum class PerformancePreset {
     // The server's own defaults.
     Default,
@@ -26,7 +29,7 @@ enum class PerformancePreset {
     // verbatim stretches 128 tokens a step, and the 16-bit attention
     // index, on the defaults.
     Editing,
-    // Every switch on.
+    // Every switch of the presets on.
     Everything,
     Custom,
 };
@@ -61,6 +64,9 @@ enum class SettingsField {
     HostCacheGib,
     QsaKey16,
     PromptSliceMs,
+    Ultra,
+    Gdn16,
+    BlockVerify,
     K8Tma,
     Qfuse,
     Hc2Level,
@@ -158,6 +164,24 @@ struct SettingsForm {
     // `listen` is kept while `lan` does (0 where it had none).
     bool promptSlices = false;
     int promptSliceMs = 0;
+    // Ultra mode (ultra): faster writing for text that changes a little.
+    // Not the presets': a choice about the text, not about the kind of
+    // work.
+    bool ultra = false;
+    // The linear attention's state in 16 bits (gdn16), as settings.json
+    // has it: empty for the server's own (16-bit with Ultra mode, else
+    // 32-bit). Its switch shows only under Ultra mode, on unless this is
+    // false; turned off it writes false, turned on it leaves the key out,
+    // and a file's true stays until the switch is touched (as promptK8's
+    // "on"). Kept while Ultra mode is off, as the n-gram page cache is
+    // with its table in memory.
+    std::optional<bool> gdn16;
+    // Block verification of sampled requests' drafts (blockVerify), as
+    // settings.json has it: on writes true, off leaves the key out, a
+    // file's false stays until the switch is touched. Exact, so it is
+    // not about the text; not the presets' either, it acts only on
+    // sampled requests.
+    std::optional<bool> blockVerify;
     // The kernel forms of 2026-12-21, each on by default; off goes back
     // to the kernel before it (the same tokens, a little slower): k8Tma,
     // qfuse, hc2Level 3 (off: 2), sel8 "v3" (off: "v1") and pickParts.

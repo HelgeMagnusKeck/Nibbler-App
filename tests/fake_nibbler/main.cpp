@@ -69,6 +69,18 @@
 //                                   forms' ways back, --no-k8-tma,
 //                                   --no-qfuse, --hc2-level N, --sel8
 //                                   v3|v1 and --no-pick-parts
+//   FAKE_NIBBLER_HELP=ultra         is the server's master of 2026-12-22:
+//                                   all of kernelforms', and --gdn16,
+//                                   --block-verify, --ultra and
+//                                   --ultra-accept[-sampled], with
+//                                   --no-gdn16, --no-block-verify and
+//                                   --no-ultra named in passing
+//   FAKE_NIBBLER_HELP=corpus        is the server's master later that day:
+//                                   all of ultra's, and --no-sc5 and
+//                                   --copy-corpus N, with
+//                                   --no-copy-corpus named in passing;
+//                                   --copy-corpus outside 0..4096 ends it
+//                                   with 2, as the real one does
 //   FAKE_NIBBLER_HELP=nano          is the Mistral 5 Nano server (also where
 //                                   a file fake-nano lies beside the
 //                                   program, so that one test can run a
@@ -225,7 +237,7 @@ int environmentNumber(const char* name, int fallback)
 // (without any picture option); 0.4.1 has all but --no-prompt-k4x2, --prompt-hc2 and --plan, 0.4.2 all but
 // --prompt-hc2 and --plan, 0.4.6 all but --prompt-slice-ms and --no-w4, 0.4.8 all but --no-w4.
 enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042, kAfter046, kAfter048, kNewDefaults,
-             kKernelForms };
+             kKernelForms, kUltra, kCorpus };
 
 Since newest()
 {
@@ -248,6 +260,10 @@ Since newest()
         return kNewDefaults;
     if (help && std::string(help) == "kernelforms")
         return kKernelForms;
+    if (help && std::string(help) == "ultra")
+        return kUltra;
+    if (help && std::string(help) == "corpus")
+        return kCorpus;
     return kAfter048;
 }
 
@@ -288,6 +304,12 @@ constexpr Known kKnown[] = {
     { L"--no-qfuse", false, kKernelForms },  { L"--qfuse", false, kKernelForms },
     { L"--hc2-level", true, kKernelForms },  { L"--sel8", true, kKernelForms },
     { L"--no-pick-parts", false, kKernelForms }, { L"--pick-parts", false, kKernelForms },
+    { L"--gdn16", false, kUltra },          { L"--no-gdn16", false, kUltra },
+    { L"--block-verify", false, kUltra },   { L"--no-block-verify", false, kUltra },
+    { L"--ultra", false, kUltra },          { L"--no-ultra", false, kUltra },
+    { L"--ultra-accept", true, kUltra },    { L"--ultra-accept-sampled", true, kUltra },
+    { L"--no-sc5", false, kCorpus },         { L"--sc5", false, kCorpus },
+    { L"--copy-corpus", true, kCorpus },     { L"--no-copy-corpus", false, kCorpus },
 };
 
 // The Mistral 5 Nano server's options, as its --help lists them.
@@ -536,6 +558,32 @@ void usage()
                     "  --no-pick-parts        writing beyond 256K tokens of context picks the attended groups in one block per\n"
                     "                         row instead of several (~3-7 %% slower attention there; NIBBLER_PICK_PARTS=0;\n"
                     "                         --pick-parts on)\n");
+    // As the real one lists them: the on switches at the lines' starts, the
+    // off forms in passing.
+    if (newest() >= kUltra)
+        std::printf("  --gdn16                keep the linear attention layers' state in 16 bits (bf16): 31.5 MB less per slot\n"
+                    "                         and per snapshot, the text changes slightly (default off; on with --ultra,\n"
+                    "                         --no-gdn16 keeps it off there)\n"
+                    "  --block-verify         sampled requests (temperature > 0) check the drafted block as a whole instead of\n"
+                    "                         token by token: the same distribution of text, at least as many drafts kept on\n"
+                    "                         average (default off; --no-block-verify)\n"
+                    "  --ultra                Ultra mode: speed levers that change the written text a little (lossy; default\n"
+                    "                         off, --no-ultra). Also turns on --gdn16.\n"
+                    "  --ultra-accept K,A     with --ultra: the lossy acceptance's top K (1..16) and probability ratio A (0..1];\n"
+                    "                         0 turns it off (default 3,0.1)\n"
+                    "  --ultra-accept-sampled K,A\n"
+                    "                         with --ultra: the same for sampled requests (default 3,0.1; 0 off)\n");
+    // As the real one lists them: the scale codes' off switch at its line's
+    // start, the on form in passing; the corpus's off form in passing.
+    if (newest() >= kCorpus)
+        std::printf("  --no-sc5               the routed experts' block scales as loaded (8-bit) instead of 5-bit codes: the same\n"
+                    "                         tokens, ~4 %% more expert bytes per round (NIBBLER_SC5=0; --sc5 on, the default)\n"
+                    "  --copy-corpus N        keep N MiB (1..4096; 0 off, the default; --no-copy-corpus) of what earlier requests\n"
+                    "                         read new and wrote, and let later requests draft from it: a retried request or a\n"
+                    "                         file written again in another conversation copies the earlier reply (the same\n"
+                    "                         tokens; 64 MiB hold ~4M tokens). Requests then run faster when their text matches\n"
+                    "                         another client's, a timing side channel between users: requests with a\n"
+                    "                         cache_salt neither add to it nor read from it\n");
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 
@@ -914,6 +962,15 @@ int run(int argc, wchar_t** argv)
             // As the real one: checked with the other arguments.
             if (memory.ngramCacheMib < 64 || memory.ngramCacheMib > 65536) {
                 std::fprintf(stderr, "nibbler: --ngram-cache-mib must be 64..65536\n");
+                return 2;
+            }
+        }
+        else if (name == L"--copy-corpus") {
+            // As the real one: up to four digits, 0..4096, or it ends.
+            const bool digits = !value.empty() && value.size() <= 4
+                && value.find_first_not_of(L"0123456789") == std::wstring::npos;
+            if (!digits || std::wcstol(value.c_str(), nullptr, 10) > 4096) {
+                std::fprintf(stderr, "nibbler: --copy-corpus takes MiB 0..4096 (0 off), not %s\n", narrow(value).c_str());
                 return 2;
             }
         }

@@ -214,6 +214,9 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.qsaKey16 = s.qsaKey16;
     form.promptSlices = s.promptSliceMs > 0;
     form.promptSliceMs = s.promptSliceMs;
+    form.ultra = s.ultra;
+    form.gdn16 = s.gdn16;
+    form.blockVerify = s.blockVerify;
     form.k8Tma = s.k8Tma;
     form.qfuse = s.qfuse;
     form.hc2Level3 = s.hc2Level != 2;
@@ -291,6 +294,11 @@ bool SettingsForm::isDefault(SettingsField field) const
     }
     case SettingsField::QsaKey16: return qsaKey16 == d.qsaKey16;
     case SettingsField::PromptSliceMs: return promptSlices == d.promptSlices;
+    case SettingsField::Ultra: return ultra == d.ultra;
+    // The key left out, as promptK8's: a file's word that says the
+    // server's own is still the file's.
+    case SettingsField::Gdn16: return !gdn16;
+    case SettingsField::BlockVerify: return !blockVerify;
     case SettingsField::K8Tma: return k8Tma == d.k8Tma;
     case SettingsField::Qfuse: return qfuse == d.qfuse;
     case SettingsField::Hc2Level: return hc2Level3 == d.hc2Level3;
@@ -347,6 +355,9 @@ void SettingsForm::resetField(SettingsField field)
     case SettingsField::HostCacheGib: hostCacheGib.clear(); break;
     case SettingsField::QsaKey16: qsaKey16 = d.qsaKey16; break;
     case SettingsField::PromptSliceMs: promptSlices = d.promptSlices; break;
+    case SettingsField::Ultra: ultra = d.ultra; break;
+    case SettingsField::Gdn16: gdn16.reset(); break;
+    case SettingsField::BlockVerify: blockVerify.reset(); break;
     case SettingsField::K8Tma: k8Tma = d.k8Tma; break;
     case SettingsField::Qfuse: qfuse = d.qfuse; break;
     case SettingsField::Hc2Level: hc2Level3 = d.hc2Level3; break;
@@ -484,6 +495,9 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& side
     case SettingsField::NgramSsd:
     case SettingsField::W4:
     case SettingsField::PromptSliceMs:
+    case SettingsField::Ultra:
+    case SettingsField::Gdn16:
+    case SettingsField::BlockVerify:
     case SettingsField::K8Tma:
     case SettingsField::Qfuse:
     case SettingsField::Hc2Level:
@@ -603,6 +617,9 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     // The number settings.json had while the switch says the same of it;
     // the switch's own once it is turned on from off.
     s.promptSliceMs = !promptSlices ? 0 : promptSliceMs > 0 ? promptSliceMs : L::kPromptSliceMs;
+    s.ultra = ultra;
+    s.gdn16 = gdn16;
+    s.blockVerify = blockVerify;
     s.k8Tma = k8Tma;
     s.qfuse = qfuse;
     s.hc2Level = hc2Level3 ? 3 : 2;
@@ -643,6 +660,10 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::NgramCacheMib: return "--ngram-cache-mib";
     case SettingsField::W4: return "--no-w4";
     case SettingsField::PromptSliceMs: return "--prompt-slice-ms";
+    case SettingsField::Ultra: return "--ultra";
+    // What its switch exists to say: the 32-bit state under Ultra mode.
+    case SettingsField::Gdn16: return "--no-gdn16";
+    case SettingsField::BlockVerify: return "--block-verify";
     case SettingsField::K8Tma: return "--no-k8-tma";
     case SettingsField::Qfuse: return "--no-qfuse";
     case SettingsField::Hc2Level: return "--hc2-level";
@@ -664,7 +685,8 @@ const std::vector<SettingsField>& SettingsForm::allFields()
         SettingsField::PromptR16,      SettingsField::PromptHc2,    SettingsField::PromptGdnc,
         SettingsField::PromptK4x2,     SettingsField::PromptA16,    SettingsField::PromptK8Min,
         SettingsField::CopyWide,       SettingsField::SnapStride,   SettingsField::HostCacheGib,
-        SettingsField::QsaKey16,       SettingsField::PromptSliceMs, SettingsField::K8Tma,
+        SettingsField::QsaKey16,       SettingsField::PromptSliceMs, SettingsField::Ultra,
+        SettingsField::Gdn16,          SettingsField::BlockVerify,  SettingsField::K8Tma,
         SettingsField::Qfuse,          SettingsField::Hc2Level,     SettingsField::Sel8,
         SettingsField::PickParts,      SettingsField::Images,       SettingsField::ImageFetch,
         SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib, SettingsField::ThinkingLoop,

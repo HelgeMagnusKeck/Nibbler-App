@@ -67,7 +67,19 @@ first step, *Choose models*, takes Qwen4-35B-A3B, Mistral 5 Nano or both
    earlier installation, say): every file is checked by its SHA-256, a
    file on the same drive is hard linked rather than copied, and whatever
    is missing is downloaded. A download that stops resumes where it left
-   off.
+   off. A folder used where it is (the model folder, settings.json's
+   `modelDir`) is the user's: the job deletes nothing in it and writes
+   only missing files and their `.part`s. A file there under one of
+   models.json's names that is not a version models.json accepts (another
+   size, or another SHA-256) is left as it is
+   (`ModelInstallResult::differing`); the info bar names it, and its
+   *Replace it* is the user's word for that file
+   (`ModelInstallOptions::replaceInModelFolder`). Nibbler's own folder is
+   repaired without asking, as before. Nothing is deleted before its
+   replacement is there: a new file, downloaded, copied or hard linked,
+   comes to the `.part` and is renamed over the old one once its SHA-256
+   is right, so a download that fails or is cancelled leaves the old file
+   as it was.
 4. *Done*: whether the model fits this PC's memory as it is, and whether
    to load it now, and whenever Nibbler starts. The card asks the
    installed server's dry run (`nibbler.exe --plan` with the saved
@@ -157,7 +169,15 @@ is touched), larger prompt chunks, the 8-bit conversation
 cache, 16-bit streams while reading, faster hyper-connections while
 reading (a row that is off until the 16-bit streams are on, as the
 pictures' rows are without pictures), chunked linear attention, 8-bit
-reading for short prompts, agents' long prompts read in slices),
+reading for short prompts, agents' long prompts read in slices, Ultra
+mode (off; it changes the written text a little, so no preset turns it
+on) with its 16-bit linear-attention state, a row shown only while Ultra
+mode is on and on there (off writes `"gdn16": false`, which keeps the
+32-bit state under Ultra mode), and block verification for sampled
+requests (off, and no preset's either); each of the three is switched
+off for a server whose `--help` does not name its option (`--ultra`,
+`--no-gdn16`, `--block-verify`; the Mistral 5 Nano server names none of
+them), and the 16-bit state's row is hidden for one without `--ultra`),
 *Pictures* (on or off,
 pictures from web links, the largest picture, the picture cache), *Thinking* (the thinking loop,
 the answer room) and *Compatibility* (the model's name in the API, the
@@ -491,9 +511,11 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   file hashed, a cache in `<mistralRoot>/models/.verified.json`. It goes
   to `<mistralRoot>/models/mistral-5-nano`, or to a folder the user picks
   (a folder `mistralai-NemoChonk-Nano-95B-A7B-Preview` in it, or the
-  folder itself where it holds the files already). Or a folder of files
-  the user has (`params.json`, `tekken.json` and the shards its index
-  names), used where it is, never copied. The step links the licence.
+  folder itself where it holds the files already); a file there of
+  another version is left as it is, and the download button turns into
+  *Replace it*. Or a folder of files the user has (`params.json`,
+  `tekken.json` and the shards its index names), used where it is, never
+  copied. The step links the licence.
   There is no memory check: the Mistral server's `--plan` answers
   ok:false, and the Done step says so.
 - *Start.* The Mistral server has no settings.json: its options are kept
@@ -591,7 +613,8 @@ Everything else is vendored.
 ## The benchmark's groups
 
 `BenchmarkPage` shows a card for each `BenchmarkGroup` (`src/server/Benchmark.h`):
-Writing code (the C++ / C# / JS tasks), **Writing prose**, Prefill and Several
+Writing code (the C++ / C# / JS tasks), **Writing prose**, **Files with line
+numbers**, Prefill, **Time to first token**, **Agent turns** and Several
 requests at once. Prose has the six tasks of the Nibbler server's
 `tools/prosebench.py`, with its texts and token limits (the paragraph in
 `BenchmarkSamples::proseSource()`): short story, essay, explain, letter,
@@ -600,9 +623,47 @@ coding tasks are (same body, thinking off, one at a time) and judged by the
 writing speed, so they also work against another server, whose tokens are
 counted from the stream and the usage chunk. The group's average and peak are
 its own: the prose average does not join the writing (code) average, so
-earlier coding averages stay comparable. A new group goes in the enum, the
-tests in `makeTests()` in the order the cards should show, and in the page's
-switches on the group.
+earlier coding averages stay comparable.
+
+**Files with line numbers** has the cases of the server's
+`tools/numbered_replay.py` on the C++ sample: the header as agents' read
+tools show a file -- numbered as `cat -n` numbers it (`"     1\t"`), behind
+an arrow (`"     1→"`), a colon (`"1: "`) or a bar (`"   1 | "`), and as it is
+-- asked back whole with one name changed (a rewrite) and with only two
+functions changed (an edit). The answer has no numbers, so the server copies
+the file past them; judged by the writing speed, with the share of drafts
+taken. **Time to first token** times the request from sent to its first text
+(thinking, answer or tool call; else the first timings of a written token):
+a one-line prompt and a ~31K-token one read cold, the next turn of a
+~16K-token conversation with the cache on for both turns (the next turn's
+first token is the figure, the cached tokens beside it), and four prompts of
+1K / 4K / 8K / 16K tokens sent at once (their median, each beside it). Its
+card has no chart and no header figures.
+
+**Agent turns** replays a coding agent's session, one request a step, the
+way agents talk to a server: a system prompt of about 12,000 tokens
+(`BenchmarkAgent.cpp`: rules, project notes, three files open in the
+editor), five tools (`read_file`, `edit_file`, `write_file`,
+`search_files`, `run_command`), the user's task about the C++ sample, then
+each step the one before with the next tool call and its result added --
+the file with `cat -n` numbers, an edit of the whole function, a build that
+fails on a missing include, the fix and a passing test run. The tool calls
+are scripted (`benchmarkAgentBody()`), not the model's own, so every run
+sends the same requests; one session mark per run, the cache on, seed 42,
+thinking off, 256 to 1,024 tokens a step. Each row shows the step's first
+token, its writing speed, the tokens read and those the cache gave, and its
+time; the header the mean first token of steps 2-5 and the session's time.
+A step picked alone reads the session so far cold.
+
+Every request of a test sent at the same moment has a seed of its own: 42,
+43, 44, ... in the order sent (one seed would have them all write the same
+text in step). The server's `tools/appbench.py` sends the same tests from a
+script, with the samples and the agent's texts read from
+`BenchmarkSamples.cpp` and `BenchmarkAgent.cpp`; `--list` checks its test
+names against `Benchmark.cpp`.
+
+A new group goes in the enum, the tests in `makeTests()` in the order the
+cards should show, and in the page's switches on the group.
 
 ## Building
 
@@ -795,6 +856,15 @@ one only. A manifest without `"checkpoints"` works as before, and older
 versions of the app ignore the key and install `"files"`, which names
 NVIDIA's files too.
 
+An entry may also list `"sha256Also"`: other versions of the same file
+that serve as well, each 64 hex digits, as when a checkpoint is revised
+upstream only in tensors the server does not load. A file with one of
+those digests is kept, wherever it is, and `.verified.json` records the
+digest found (`ModelFile::accepts()`); a download still fetches the file
+of `"sha256"`. A malformed list refuses the manifest, as a malformed
+`"sha256"` does. A manifest without the key works as before, and older
+versions of the app ignore it: to them such a file is not the right one.
+
 `settings.json` is the server's own: its installer writes the first five
 keys, and the app reads it as the server's start script does. A key left
 out is the server's default, and its option is not passed. The app
@@ -840,6 +910,11 @@ the file's order.
 | `ngramCacheMib` | `--ngram-cache-mib` with `ngramSsd`, where not 1024 | the n-gram page cache, 64 to 65536 MiB; left out, `null` or empty: the server's 1024, and a number out of range reads as that (with a warning). Kept in the file while `ngramSsd` is off, as the picture cache is with pictures off; the settings page shows its row only while the switch is on and checks it only then |
 | `promptSliceMs` | `--prompt-slice-ms N` when above 0 | 0 to 60000 ms: while other requests write, a long prompt is read in slices of about N ms between their rounds rather than in one go, so many agents at once each get their first token sooner (8 agents: about 4.0 s rather than 18.5 s, the whole run about 10 % faster), while a single answer being written pauses up to about 0.7 s at each slice; no extra memory. The settings page's switch writes `600` or leaves the key out; another number above 0 shows on and is kept while the switch stays on; `0` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.6 |
 | `qsaKey16` | `--qsa-key16` when `true` | writing picks the attended parts of a long conversation from a 16-bit copy of the attention index: about 4 % faster at 128K tokens, 16 % at 512K, 30 % at 1M, the same tokens; the copy takes about 5 % of the conversation cache (660 bytes a token), so slightly fewer tokens fit; `false` or left out: off, and anything else reads as that (with a warning). Servers from 2026-12-17 on |
+| `gdn16` | `--gdn16` when `true`, `--no-gdn16` when `false` | the linear-attention layers' state in 16 bits: 31.5 MB less a slot and a resume point, the text slightly different; left out: the server's own choice (off, on with `ultra`), and anything else reads as left out (with a warning). Passed as the start script passes it, with or without `ultra` (`false` without it is the server's own off). The settings page shows its switch only while Ultra mode is on, on there: off writes `false` (the 32-bit state under Ultra mode), on leaves the key out. A file's `false` is kept while Ultra mode is off; a file's `true` without `ultra` is kept and passed though its row is hidden, and Reset to defaults takes either out. Passed only to a server whose `--help` names the option |
+| `ultra` | `--ultra` when `true` | Ultra mode: the server's speed levers that change the written text a little (a drafted token among the model's three most likely is kept, and the linear-attention state is in 16 bits unless `gdn16` is `false`); `false` or left out: off, and anything else reads as that (with a warning). The settings page's switch, off by default and in no preset, writes `true` or leaves the key out; a file's `false` is kept as it is. Passed only to a server whose `--help` names it |
+| `blockVerify` | `--block-verify` when `true`, `--no-block-verify` when `false` | sampled requests (temperature above 0) check a drafted block as a whole: the same distribution of text, at least as many drafts kept; requests at temperature 0 are not affected. Left out: off, the server's own, and anything else reads as left out (with a warning). The settings page's switch, off by default and in no preset, writes `true` or leaves the key out; a file's `false` is kept and passed as the start script passes it. Passed only to a server whose `--help` names the option |
+| `copyCorpusMib` | `--copy-corpus N` when above 0 | the copy corpus: N MiB of RAM, 1 to 4096 (64 hold about 4M tokens), that keep what earlier requests read new and wrote, as drafts for later ones: a retried request, or a file a subagent wrote and the parent writes again, comes faster; the same tokens. A request's speed then shows whether another user's text continued the same way, so it is off by default; requests with a `cache_salt` neither add to it nor read from it. `0`, left out, `null` or empty: off, and anything else (above 4096, not whole, `true`) reads as that (with a warning); a number written as text is taken; written only above 0. No switch on the settings page: set in the file, kept as it is on save. Passed only to a server whose `--help` names it (the server's master of 2026-12-22, after Ultra mode) |
+| `sc5` | `--no-sc5` when `false` | the routed experts' block scales as 5-bit codes, which the server makes at start: the same tokens, about 4 % fewer expert bytes a round. On by default: `true`, left out or `null` pass nothing; `false` keeps the scales as loaded, and anything else reads as on (with a warning); written only as `false`. No switch on the settings page, as `copyCorpusMib`. Passed only to a server whose `--help` names it (as `copyCorpusMib`) |
 
 The servers after 0.4.8 (the server's master of 2026-12-20) changed the
 defaults of eight of these: `kv8`, `promptR16`, `promptHc2`, `promptGdnc`,

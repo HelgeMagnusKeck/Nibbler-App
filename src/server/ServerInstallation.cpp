@@ -195,7 +195,9 @@ constexpr const char* kOptionKeys[] = { "alias",           "images",       "imag
                                         "snapshots",       "tablesGpu",    "promptSliceMs",
                                         "w4",              "ngramSsd",     "ngramCacheMib",
                                         "k8Tma",           "qfuse",        "hc2Level",
-                                        "sel8",            "pickParts" };
+                                        "sel8",            "pickParts",    "gdn16",
+                                        "ultra",           "blockVerify",  "copyCorpusMib",
+                                        "sc5" };
 
 bool isOptionKey(const std::string& key)
 {
@@ -295,6 +297,20 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
         return OrderedJson("v1");
     if (key == "pickParts" && !s.pickParts)
         return OrderedJson(false);
+    // Ultra mode, off by default: written only as true. The 16-bit state
+    // and block verification either way, as set.
+    if (key == "gdn16" && s.gdn16)
+        return OrderedJson(*s.gdn16);
+    if (key == "ultra" && s.ultra)
+        return OrderedJson(true);
+    if (key == "blockVerify" && s.blockVerify)
+        return OrderedJson(*s.blockVerify);
+    // The copy corpus, off by default: written only above 0. The scale
+    // codes, on by default: written only as false.
+    if (key == "copyCorpusMib" && s.copyCorpusMib > 0)
+        return OrderedJson(s.copyCorpusMib);
+    if (key == "sc5" && !s.sc5)
+        return OrderedJson(false);
     return std::nullopt;
 }
 
@@ -309,6 +325,10 @@ bool saysTheSame(const ServerSettings& s, const std::string& key, const OrderedJ
     // The server's installers write it either way.
     if (key == "w4")
         return value.is_boolean() && value.get<bool>() == s.w4;
+    // Ultra mode off, spelled out by hand: kept, so a file written for the
+    // start scripts comes through a save as it was.
+    if (key == "ultra")
+        return value.is_boolean() && value.get<bool>() == s.ultra;
     if (s.newDefaults)
         return false;
     const auto flag = [&value](bool setting) { return value.is_boolean() && value.get<bool>() == setting; };
@@ -546,6 +566,23 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bo
             problems.push_back("sel8 is not \"v3\" or \"v1\"");
     }
     readSwitch("pickParts", &settings.pickParts);
+    // Ultra mode: true or false, left out or null off; blockVerify and
+    // gdn16 true or false, left out or null the server's own. Anything
+    // else is read as left out, and said, where the start scripts pass
+    // nothing for it.
+    readSwitch("ultra", &settings.ultra);
+    if (bool blockVerify = false; readSwitch("blockVerify", &blockVerify))
+        settings.blockVerify = blockVerify;
+    if (bool gdn16 = false; readSwitch("gdn16", &gdn16))
+        settings.gdn16 = gdn16;
+    // The copy corpus: a whole number of MiB the server takes, a number
+    // written as text too (as the start scripts take it), 0 off as left
+    // out; anything else is read as off, and said. The scale codes: true
+    // or false, left out or null on, anything else read as on, and said.
+    std::optional<int> copyCorpusMib;
+    readOption(file, "copyCorpusMib", 0, L::kCopyCorpusMibMax, &copyCorpusMib, &problems);
+    settings.copyCorpusMib = copyCorpusMib.value_or(0);
+    readSwitch("sc5", &settings.sc5);
 
     if (warning && !problems.empty()) {
         std::string joined;

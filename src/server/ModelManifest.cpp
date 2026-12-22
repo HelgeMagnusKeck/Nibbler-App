@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <limits>
 #include <set>
 #include <string_view>
@@ -23,6 +24,12 @@ constexpr int kSupportedFormat = 1;
 bool isHexDigit(char c)
 {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+// A SHA-256 as hex: 64 digits, either case.
+bool isSha256(const std::string& text)
+{
+    return text.size() == 64 && std::all_of(text.begin(), text.end(), isHexDigit);
 }
 
 // A device name Windows reserves in every folder: CON, NUL, COM1 and so
@@ -163,14 +170,26 @@ bool readEntry(const Json& entry, const std::string& where, ModelFile* file, std
 
     if (!readString(entry, "sha256", &file->sha256))
         return fail(error, named + " has no \"sha256\"");
-    if (file->sha256.size() != 64)
+    if (!isSha256(file->sha256))
         return fail(error, named + ": \"sha256\" is not 64 hex digits");
-    for (const char c : file->sha256) {
-        if (!isHexDigit(c))
-            return fail(error, named + ": \"sha256\" is not 64 hex digits");
-    }
     // The server's installer compares lower-case hex, as Sha256 writes it.
     file->sha256 = toLower(file->sha256);
+
+    // Other versions of the file that serve as well; older manifests have
+    // none, and older applications pass the key over.
+    if (const auto also = entry.find("sha256Also"); also != entry.end()) {
+        if (!also->is_array())
+            return fail(error, named + ": \"sha256Also\" is not a list");
+        for (const Json& item : *also) {
+            if (!item.is_string() || !isSha256(item.get<std::string>()))
+                return fail(error, named + ": \"sha256Also\" holds something that is not 64 hex digits");
+            const std::string digest = toLower(item.get<std::string>());
+            if (digest != file->sha256
+                && std::find(file->sha256Also.begin(), file->sha256Also.end(), digest)
+                       == file->sha256Also.end())
+                file->sha256Also.push_back(digest);
+        }
+    }
 
     const auto source = entry.find("source");
     if (source == entry.end())
@@ -197,6 +216,23 @@ bool readEntry(const Json& entry, const std::string& where, ModelFile* file, std
 std::string ModelFile::key() const
 {
     return dir + "/" + name;
+}
+
+bool ModelFile::accepts(const std::string& digest) const
+{
+    if (digest.empty())
+        return false;
+    const std::string lower = toLower(digest);
+    return lower == toLower(sha256)
+        || std::any_of(sha256Also.begin(), sha256Also.end(),
+                       [&](const std::string& other) { return lower == toLower(other); });
+}
+
+std::vector<std::string> ModelFile::digests() const
+{
+    std::vector<std::string> all { sha256 };
+    all.insert(all.end(), sha256Also.begin(), sha256Also.end());
+    return all;
 }
 
 std::string ModelFile::url(const std::string& base) const

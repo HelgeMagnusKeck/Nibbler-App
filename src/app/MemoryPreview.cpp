@@ -369,7 +369,11 @@ namespace {
 // Kept plans are asked again after this: the free memory moves.
 constexpr auto kKeepFor = std::chrono::seconds(60);
 
-// Every option an application may pass, for the plans' keys.
+// Every option an application may pass, for the plans' keys. The 16-bit
+// linear-attention state and Ultra mode, which turns it on, change the
+// slots' and the resume points' memory, so they are part of what a plan
+// is had for; block verification and the kernel forms take none, and are
+// not.
 const ServerOptions& everyOption()
 {
     static const ServerOptions options = [] {
@@ -377,12 +381,12 @@ const ServerOptions& everyOption()
         all.known = true;
         for (const char* flag :
              { "--alias", "--allowed-host", "--answer-room", "--api-key", "--build-info", "--copy-wide", "--ctx",
-               "--host", "--host-cache-gib", "--image-cache-mib", "--image-max-pixels", "--kv-gib", "--kv8",
+               "--gdn16", "--host", "--host-cache-gib", "--image-cache-mib", "--image-max-pixels", "--kv-gib", "--kv8",
                "--late-system-as-user", "--model-dir", "--models", "--ngram-cache-mib", "--ngram-ssd",
-               "--no-image-fetch", "--no-prompt-k4x2",
+               "--no-gdn16", "--no-image-fetch", "--no-prompt-k4x2",
                "--no-vision", "--no-w4", "--port", "--prompt-a16", "--prompt-chunk", "--prompt-gdnc", "--prompt-hc2",
                "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16", "--qsa-key16", "--slots", "--snap-stride",
-               "--snapshots", "--tables-gpu", "--thinking-loop", "--trusted-origin", "--w4-file" })
+               "--snapshots", "--tables-gpu", "--thinking-loop", "--trusted-origin", "--ultra", "--w4-file" })
             all.flags.push_back(flag);
         std::sort(all.flags.begin(), all.flags.end());
         return all;

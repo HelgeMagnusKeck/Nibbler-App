@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace nibbler {
 
@@ -104,13 +105,36 @@ std::string modelInPlace(const std::string& checkpointName, const std::string& f
                          int64_t byteCount, int files);
 
 // A folder of the user's own to be used where it is, for the line under
-// it: of the checkpoint's `files`, `found` are in it, `byteCount` in
-// all. "Found all 7 files (43.7 GB). They are used where they are.";
-// "Found 3 of 7 files (20.1 GB). The others are downloaded to this
-// folder."; "None of the model's files were found in this folder."
-// `foreign` names a *.safetensors there that is not the checkpoint's:
-// the folder is refused (modelFolderRefused()).
+// it: of the checkpoint's `files`, `found` are in it by name and size,
+// `byteCount` in all. None of them is used unchecked, and none replaced
+// without the user's word: "Found all 7 files (43.7 GB). Each is checked,
+// then used where it is; none is replaced without asking you."; "Found 3
+// of 7 files (20.1 GB). Each is checked, then used where it is; the
+// others are downloaded to this folder."; "None of the model's files were
+// found in this folder." `foreign` names a *.safetensors there that is not
+// the checkpoint's: the folder is refused (modelFolderRefused()).
 std::string modelFolderUse(int files, int found, int64_t byteCount, const std::string& foreign);
+// The hint under "Use model files I already have" before a folder is
+// chosen; `inPlace`: the files are used where they are (the server can
+// be told of a model folder), else copied.
+std::string modelFolderHint(bool inPlace);
+
+// Files of the user's model folder `folder` that a job left as they were,
+// since they are not the versions this server needs
+// (ModelInstallResult::differing), for the info bar that offers to
+// replace them: its title, its words and its button. `names` are the
+// files' names, `byteCount` what replacing them fetches, and
+// `otherFailures` how many other files the job could not put in place.
+// "A file in your model folder differs from Nibbler's" / "model-00004-
+// of-00004.safetensors in D:\Models\checkpoint is not the version this
+// server needs (its contents differ), so it was left as it is and the
+// model is not in place yet. To use Nibbler's version (5.95 GB), choose
+// Replace it: yours stays until that one is complete and checked." /
+// "Replace it".
+std::string modelFilesDifferTitle(int count);
+std::string modelFilesDiffer(const std::vector<std::string>& names, const std::string& folder,
+                             int64_t byteCount, int otherFailures);
+std::string modelFilesReplace(int count);
 // Why a folder that also holds `foreign`, a *.safetensors that is not the
 // checkpoint's, cannot be the model folder.
 std::string modelFolderRefused(const std::string& foreign);

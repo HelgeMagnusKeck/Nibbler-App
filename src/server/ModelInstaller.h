@@ -68,16 +68,27 @@ struct ModelInstallOptions {
     // it at the installer's own. It must outlive the job.
     const std::atomic<bool>* abort = nullptr;
     // The checkpoint's files in a folder of the user's own rather than in
-    // <root>\models: they are kept, checked, taken from the source folder
-    // and downloaded there by the same rules, and the folder is made
-    // where it is missing. It is the user's, though: nothing but the
-    // manifest's own files (and the .part of one being downloaded) is
-    // ever written or deleted there, and a job is refused before it
-    // begins where the folder holds a *.safetensors the manifest does not
-    // name -- the server loads every one it finds, and it is not this
-    // job's to delete. A folder that is <root>\models\<dir> itself is no
-    // model folder.
+    // <root>\models: they are checked there and used where they are, a
+    // file missing there is taken from the source folder or downloaded
+    // into it, and the folder is made where it is missing. It is the
+    // user's, though: no file of it is ever deleted, and the only files
+    // written there are the manifest's own that are missing (and the
+    // .part of one on its way). A file there under one of the manifest's
+    // names that is not this version's -- its size differs, or its
+    // SHA-256 is none the manifest accepts -- is left as it is unless
+    // `replaceInModelFolder` names it: the job goes on with the others,
+    // and ends not ok with the file in ModelInstallResult::differing. A
+    // job is refused before it begins where the folder holds a
+    // *.safetensors the manifest does not name -- the server loads every
+    // one it finds, and it is not this job's to delete. A folder that is
+    // <root>\models\<dir> itself is no model folder.
     ModelFolder modelFolder;
+    // With a model folder: the keys ("dir/name") of its files the user has
+    // agreed to have replaced, having been told they differ (the setup's
+    // Replace). Each that is not this version's is then replaced as a file
+    // in <root>\models is: the new one is written beside it as its .part
+    // and renamed over it once checked. Empty: none is.
+    std::vector<std::string> replaceInModelFolder;
     // With a model folder: the file names a copy of the checkpoint in
     // <root>\models\<dir> may be made of -- those of every checkpoint the
     // manifest offers. Each of that copy's files with the right size is a
@@ -138,6 +149,10 @@ struct ModelInstallResult {
     // The keys of the files that are missing or wrong at the end: those
     // that failed, and on a cancel those not reached.
     std::vector<std::string> failed;
+    // Of those, the files of the model folder that are there but not this
+    // version's and were left as they are, since the user has not agreed
+    // to have them replaced (ModelInstallOptions::replaceInModelFolder).
+    std::vector<std::string> differing;
     // Files already right and left alone; files hard linked, copied and
     // downloaded into place.
     int kept = 0;
@@ -156,12 +171,19 @@ struct ModelInstallResult {
 //
 //   * a file there with the right size that the cache trusts is kept; one
 //     the cache does not trust is hashed, kept when right and replaced
-//     when not; one of the wrong size is replaced;
+//     when not; one of the wrong size is replaced. Right is the
+//     manifest's SHA-256, or one of the other versions it accepts for the
+//     file (ModelFile::sha256Also), and the cache records the one found
+//     (an install.ps1 that knows no "sha256Also" hashes such a file again
+//     and replaces it);
 //   * a file to get comes from the package's bundle (for a file marked
 //     "bundled") or the source folder, hard linked or copied and hashed,
 //     and failing those from Hugging Face; a download goes to <file>.part,
 //     resumes what an earlier run left there, and is renamed into place
-//     only once its hash is right;
+//     only once its hash is right. A link or a copy goes to the .part
+//     too. Nothing is deleted to make room first: a file being replaced
+//     stays where it is until its replacement is renamed over it, so a
+//     download that fails or is cancelled leaves it as it was;
 //   * the cache is saved after every file, so a run that is cut short
 //     keeps what it got;
 //   * at the end, once every file is in place, any *.safetensors the
@@ -173,9 +195,11 @@ struct ModelInstallResult {
 //     for a switch back.
 //
 // The checkpoint's files may be in a folder of the user's own instead
-// (ModelInstallOptions::modelFolder): the same rules there, but nothing
-// else in that folder is touched, and the copy in <root>\models goes once
-// the folder's files are right.
+// (ModelInstallOptions::modelFolder): checked there by the same rules and
+// completed there, but a file of the user's that is not this version's is
+// left as it is and named (ModelInstallResult::differing) unless the user
+// has agreed to have it replaced, nothing else in that folder is touched,
+// and the copy in <root>\models goes once the folder's files are right.
 //
 // Beyond the installer, it checks first that the target's volume can hold
 // what is still to fetch, and drops a download's leftover .part once its

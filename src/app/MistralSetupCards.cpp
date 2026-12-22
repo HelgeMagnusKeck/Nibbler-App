@@ -157,6 +157,14 @@ MistralSetupCards::MistralSetupCards(ServerController* controller, ServerAppSett
     });
     m_controller->mistralModelFinished.connect(this, [this](const ModelInstallResult& result) {
         m_modelError = result.ok || result.cancelled ? std::string() : result.error;
+        // Files of the folder left as they were: the button offers to
+        // replace them. A cancelled job tells nothing new of them.
+        if (result.ok) {
+            forgetDiffering();
+        } else if (!result.cancelled) {
+            m_differing = result.differing;
+            m_differingFolder = m_differing.empty() ? std::string() : m_jobTarget;
+        }
         // In place: the folder it went to, checked as a folder the user
         // picks is.
         if (result.ok && m_settings) {
@@ -324,6 +332,7 @@ void MistralSetupCards::reset()
 {
     m_serverError.clear();
     m_modelError.clear();
+    forgetDiffering();
     m_sourceTouched = false;
     m_serverChanging = false;
     m_modelChanging = false;
@@ -547,6 +556,7 @@ void MistralSetupCards::changeModel(bool open)
 {
     m_modelChanging = open && modelOk();
     m_modelError.clear();
+    forgetDiffering();
     emitChanged();
 }
 
@@ -554,6 +564,7 @@ void MistralSetupCards::useModelFolder(const std::string& folder)
 {
     m_modelFolder = ModelFolder::normalized(folder);
     m_modelError.clear();
+    forgetDiffering();
     m_modelSource->setSelectedIndex(1);
     // Names and sizes only: quick enough for the click.
     m_model = MistralCheck::checkModel(m_modelFolder);
@@ -565,8 +576,29 @@ void MistralSetupCards::useModelFolder(const std::string& folder)
 void MistralSetupCards::useDownloadFolder(const std::string& folder)
 {
     m_downloadPicked = ModelFolder::normalized(folder);
+    forgetDiffering();
     m_modelSource->setSelectedIndex(0);
     emitChanged();
+}
+
+void MistralSetupCards::forgetDiffering()
+{
+    m_differing.clear();
+    m_differingFolder.clear();
+    m_replaceAgreed.clear();
+    m_replaceFolder.clear();
+}
+
+bool MistralSetupCards::offersReplace() const
+{
+    const std::string target = downloadTarget();
+    return !m_differing.empty() && !target.empty() && ModelFolder::same(target, m_differingFolder)
+        && !(ModelFolder::same(target, m_replaceFolder) && m_replaceAgreed == m_differing);
+}
+
+std::string MistralSetupCards::downloadButtonText() const
+{
+    return m_downloadButton ? m_downloadButton->text() : std::string();
 }
 
 std::string MistralSetupCards::downloadTarget() const
@@ -585,6 +617,12 @@ void MistralSetupCards::downloadModel()
         m_queued = false;
         emitChanged();
         return;
+    }
+    // The button read Replace: the user's word for those files there,
+    // kept for every download into that folder until it changes.
+    if (offersReplace()) {
+        m_replaceAgreed = m_differing;
+        m_replaceFolder = m_differingFolder;
     }
     m_modelError.clear();
     if (m_controller->installing()) {
@@ -617,7 +655,12 @@ void MistralSetupCards::startDownload()
         m_downloadPhase->setText("Looking at the model's files");
         m_downloadProgress->setIndeterminate(true);
     }
-    if (!m_controller->installMistralModel(downloadTarget()))
+    m_jobTarget = downloadTarget();
+    const std::vector<std::string> replace = !m_jobTarget.empty() && !m_replaceFolder.empty()
+                                                     && ModelFolder::same(m_jobTarget, m_replaceFolder)
+                                                 ? m_replaceAgreed
+                                                 : std::vector<std::string>();
+    if (!m_controller->installMistralModel(m_jobTarget, replace))
         m_modelError = "The model's files can't be downloaded while another job runs. Try again in a moment.";
     emitChanged();
 }
@@ -795,6 +838,12 @@ void MistralSetupCards::refreshModel()
     if (running || m_queued) {
         m_downloadButton->setText("Cancel");
         m_downloadButton->setKind(PushButton::Kind::Standard);
+        m_downloadButton->setIcon(std::string());
+    } else if (offersReplace()) {
+        // Files there left as they were: the line under the card names
+        // them, and only this click replaces them.
+        m_downloadButton->setText(DisplayText::modelFilesReplace(static_cast<int>(m_differing.size())));
+        m_downloadButton->setKind(PushButton::Kind::Accent);
         m_downloadButton->setIcon(std::string());
     } else {
         m_downloadButton->setText(there.complete() ? "Check" : have > 0 ? "Resume" : "Download");

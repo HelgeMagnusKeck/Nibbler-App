@@ -758,6 +758,257 @@ NIBBLER_TEST_CASE(theKernelFormsAreOnUnlessTheFileTurnsThemOff)
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
 }
 
+// Ultra mode (the server's master of 2026-12-22): true or false, left out
+// or null off, written only as true, a file's false kept as it is;
+// blockVerify and gdn16 true or false, left out or null the server's own,
+// written as they are set. Anything else is read as left out, and said. A
+// file's keys survive a write of the settings read from it, and go once
+// off (blockVerify, gdn16: unset) again.
+NIBBLER_TEST_CASE(ultraModeAndBlockVerifyAreKeptAsTheFileSetsThem)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+
+    const ServerSettings defaults;
+    NIBBLER_VERIFY(!defaults.ultra && !defaults.blockVerify && !defaults.gdn16);
+
+    struct Case {
+        const char* json;
+        bool ultra;
+        std::optional<bool> blockVerify;
+        std::optional<bool> gdn16;
+        const char* warned;
+    };
+    const Case cases[] = {
+        { "{}", false, std::nullopt, std::nullopt, "" },
+        { R"({"ultra": null, "blockVerify": null, "gdn16": null})", false, std::nullopt, std::nullopt, "" },
+        { R"({"ultra": true})", true, std::nullopt, std::nullopt, "" },
+        { R"({"ultra": false})", false, std::nullopt, std::nullopt, "" },
+        { R"({"blockVerify": true})", false, true, std::nullopt, "" },
+        { R"({"blockVerify": false})", false, false, std::nullopt, "" },
+        { R"({"gdn16": true})", false, std::nullopt, true, "" },
+        { R"({"gdn16": false})", false, std::nullopt, false, "" },
+        { R"({"ultra": true, "blockVerify": true, "gdn16": false})", true, true, false, "" },
+        { R"({"ultra": "on"})", false, std::nullopt, std::nullopt, "ultra" },
+        { R"({"blockVerify": 1})", false, std::nullopt, std::nullopt, "blockVerify" },
+        { R"({"gdn16": "no"})", false, std::nullopt, std::nullopt, "gdn16" },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), c.json));
+        std::string warning;
+        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_COMPARE(settings.ultra, c.ultra);
+        NIBBLER_VERIFY(settings.blockVerify == c.blockVerify);
+        NIBBLER_VERIFY(settings.gdn16 == c.gdn16);
+        NIBBLER_COMPARE(warning.empty(), std::string(c.warned).empty());
+        if (*c.warned)
+            NIBBLER_VERIFY(warning.find(c.warned) != std::string::npos);
+        // Nothing else read from them.
+        ServerSettings others = settings;
+        others.ultra = false;
+        others.blockVerify.reset();
+        others.gdn16.reset();
+        NIBBLER_VERIFY(others == ServerSettings());
+    }
+
+    // Off: none of the keys in a new file.
+    std::error_code removed;
+    std::filesystem::remove(Paths::toFsPath(layout.settingsFile()), removed);
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
+    for (const char* key : { "ultra", "blockVerify", "gdn16" }) {
+        NIBBLER_DATA_ROW(std::string("off, left out: ") + key);
+        NIBBLER_VERIFY(fileText(layout.settingsFile()).find(key) == std::string::npos);
+    }
+
+    // On: each written as the start scripts read it, after the others.
+    ServerSettings on;
+    on.ultra = true;
+    on.blockVerify = true;
+    on.gdn16 = false;
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"mine": 1, "port": 9000})"));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, on));
+    {
+        const std::string text = fileText(layout.settingsFile());
+        NIBBLER_COMPARE(keysOf(text), (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine",
+                                                                 "gdn16", "ultra", "blockVerify" }));
+        const nlohmann::json json = nlohmann::json::parse(text);
+        NIBBLER_VERIFY(json["ultra"].is_boolean() && json["ultra"].get<bool>());
+        NIBBLER_VERIFY(json["blockVerify"].is_boolean() && json["blockVerify"].get<bool>());
+        NIBBLER_VERIFY(json["gdn16"].is_boolean() && !json["gdn16"].get<bool>());
+    }
+    std::string warning;
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == on);
+    NIBBLER_COMPARE(warning, std::string());
+
+    // A file the server's installer or the user wrote: its keys where they
+    // were, through a write of what was read from it (as every save of the
+    // application's is).
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"ultra": true, "port": 9001, "gdn16": true, "blockVerify": true})"));
+    ServerSettings read = ServerInstallation::readSettings(layout);
+    read.ctx = 65536;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "ultra", "gdn16",
+                                               "blockVerify" }));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == read);
+
+    // Off again: those keys go, the rest stay.
+    read.ultra = false;
+    read.gdn16.reset();
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "blockVerify" }));
+    read.blockVerify.reset();
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
+}
+
+// A settings.json written by hand for the start scripts, with the three
+// keys in any mix of true and false, comes through a save of what was read
+// from it as it was: every key where it was, with its value -- a false
+// that says the default included -- and the other keys after them.
+NIBBLER_TEST_CASE(aHandWrittenUltraFileSurvivesASave)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+    const std::string head = R"({"port": 9001, "ctx": 65536, "slots": 4, "listen": "127.0.0.1", "apiKey": "", )";
+    const char* const bodies[] = {
+        R"("ultra": true, "gdn16": false, "blockVerify": true, "mine": "kept"})",
+        R"("ultra": false, "gdn16": false, "blockVerify": false})",
+        R"("ultra": true, "gdn16": true, "blockVerify": false})",
+        R"("blockVerify": true, "mine": 1, "ultra": false, "gdn16": true})",
+        R"("gdn16": false, "ultra": true})",
+    };
+    for (const char* body : bodies) {
+        NIBBLER_DATA_ROW(body);
+        const std::string text = head + body;
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), text));
+        std::string warning;
+        const ServerSettings read = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_COMPARE(warning, std::string());
+        NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
+        const nlohmann::ordered_json before = nlohmann::ordered_json::parse(text);
+        const nlohmann::ordered_json after = nlohmann::ordered_json::parse(fileText(layout.settingsFile()));
+        NIBBLER_COMPARE(after.dump(), before.dump());
+        NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == read);
+    }
+}
+
+// The copy corpus and the scale codes (the server's master of 2026-12-22,
+// after Ultra mode): copyCorpusMib a whole number of MiB from 0 to 4096,
+// as a number or as text that is one, left out, null, empty or 0 off,
+// written only above 0; sc5 true or false, left out or null on, written
+// only as false. Anything else is read as the default, and said. A file's
+// keys survive a write of the settings read from it -- the settings page
+// has no switch for them -- and go once back at their defaults.
+NIBBLER_TEST_CASE(theCopyCorpusAndTheScaleCodesAreKeptAsTheFileSetsThem)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+
+    const ServerSettings defaults;
+    NIBBLER_COMPARE(defaults.copyCorpusMib, 0);
+    NIBBLER_VERIFY(defaults.sc5);
+
+    struct Case {
+        const char* json;
+        int copyCorpusMib;
+        bool sc5;
+        const char* warned;
+    };
+    const Case cases[] = {
+        { "{}", 0, true, "" },
+        { R"({"copyCorpusMib": null, "sc5": null})", 0, true, "" },
+        { R"({"copyCorpusMib": ""})", 0, true, "" },
+        { R"({"copyCorpusMib": 0})", 0, true, "" },
+        { R"({"copyCorpusMib": 64})", 64, true, "" },
+        { R"({"copyCorpusMib": "64"})", 64, true, "" },
+        { R"({"copyCorpusMib": 4096})", 4096, true, "" },
+        { R"({"copyCorpusMib": 4097})", 0, true, "copyCorpusMib" },
+        { R"({"copyCorpusMib": -1})", 0, true, "copyCorpusMib" },
+        { R"({"copyCorpusMib": 1.5})", 0, true, "copyCorpusMib" },
+        { R"({"copyCorpusMib": true})", 0, true, "copyCorpusMib" },
+        { R"({"sc5": true})", 0, true, "" },
+        { R"({"sc5": false})", 0, false, "" },
+        { R"({"sc5": "no"})", 0, true, "sc5" },
+        { R"({"sc5": 0})", 0, true, "sc5" },
+        { R"({"copyCorpusMib": 128, "sc5": false})", 128, false, "" },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), c.json));
+        std::string warning;
+        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_COMPARE(settings.copyCorpusMib, c.copyCorpusMib);
+        NIBBLER_COMPARE(settings.sc5, c.sc5);
+        NIBBLER_COMPARE(warning.empty(), std::string(c.warned).empty());
+        if (*c.warned)
+            NIBBLER_VERIFY(warning.find(c.warned) != std::string::npos);
+        // Nothing else read from them.
+        ServerSettings others = settings;
+        others.copyCorpusMib = 0;
+        others.sc5 = true;
+        NIBBLER_VERIFY(others == ServerSettings());
+    }
+
+    // At their defaults: neither key in a new file.
+    std::error_code removed;
+    std::filesystem::remove(Paths::toFsPath(layout.settingsFile()), removed);
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
+    for (const char* key : { "copyCorpusMib", "sc5" }) {
+        NIBBLER_DATA_ROW(std::string("default, left out: ") + key);
+        NIBBLER_VERIFY(fileText(layout.settingsFile()).find(key) == std::string::npos);
+    }
+
+    // Set: each written as the start scripts read it, after the others.
+    ServerSettings set;
+    set.copyCorpusMib = 64;
+    set.sc5 = false;
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"mine": 1, "port": 9000})"));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, set));
+    {
+        const std::string text = fileText(layout.settingsFile());
+        NIBBLER_COMPARE(keysOf(text), (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine",
+                                                                 "copyCorpusMib", "sc5" }));
+        const nlohmann::json json = nlohmann::json::parse(text);
+        NIBBLER_VERIFY(json["copyCorpusMib"].is_number_integer() && json["copyCorpusMib"].get<int>() == 64);
+        NIBBLER_VERIFY(json["sc5"].is_boolean() && !json["sc5"].get<bool>());
+    }
+    std::string warning;
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == set);
+    NIBBLER_COMPARE(warning, std::string());
+
+    // A file the server's installer or the user wrote: its keys where they
+    // were, through a write of what was read from it (as every save of the
+    // application's is), with Ultra mode's beside them.
+    NIBBLER_VERIFY(writeText(layout.settingsFile(),
+                             R"({"sc5": false, "port": 9001, "copyCorpusMib": 128, "ultra": true})"));
+    ServerSettings read = ServerInstallation::readSettings(layout);
+    read.ctx = 65536;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "sc5", "copyCorpusMib",
+                                               "ultra" }));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == read);
+
+    // Back at their defaults: those keys go, the rest stay; a 0 in the file
+    // is off, and goes the same way.
+    read.copyCorpusMib = 0;
+    read.sc5 = true;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "ultra" }));
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"copyCorpusMib": 0, "sc5": true, "port": 9002})"));
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerInstallation::readSettings(layout)));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
+}
+
 // snapshots: a whole number from 0 (none) to the settings' most is kept,
 // 0 as a value; left out, null, empty or "auto" is the server's own
 // choice, quietly; anything else is the server's own choice, and said. At

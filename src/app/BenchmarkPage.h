@@ -51,7 +51,10 @@ class XyChart;
 //
 // The output's card and each group's close down to their headers with a
 // click on the header, and open again with one; a group's header goes on
-// showing its figures.
+// showing its figures. The time to first token's card has no chart: its
+// rows show each test's milliseconds. Nor has the agent turns' card: its
+// header shows the mean first token of the steps after the first and the
+// whole session's time, its rows each step's first token and speed.
 //
 // The trick under the page's intro: how to point the same tests at another
 // engine -- whatever answers an OpenAI API on this PC at the port set.
@@ -69,6 +72,8 @@ public:
     ~BenchmarkPage() override;
 
 private:
+    // One for each BenchmarkGroup.
+    static constexpr size_t kGroups = 7;
     struct Row {
         CardPart* part;
         CheckBox* check;
@@ -84,7 +89,10 @@ private:
     };
     // A group's card: its header -- the speed now, the average and the
     // peak of its tests, its button -- its chart, and where in the run it
-    // began (its chart's zero), -1 before.
+    // began (its chart's zero), -1 before. The time to first token's card
+    // has neither the chart nor the speeds: its rows say what it measured;
+    // the agent turns' has no chart and the session's figures in the
+    // average's and the peak's place.
     struct Group {
         ExpanderHeader* head = nullptr;
         HeadFigure now;
@@ -94,6 +102,7 @@ private:
         // At the header's left, with the group's name: checks or clears
         // every test of the group; checked while all those offered are.
         CheckBox* all = nullptr;
+        // Null for the time to first token and the agent turns.
         XyChart* chart = nullptr;
         int series = 0;
         double start = -1.0;
@@ -118,6 +127,9 @@ private:
     void showLive();
     // The groups' averages and peaks in their headers.
     void updateSummary();
+    // The agent turns' header: the later steps' mean first token and the
+    // session's time.
+    void showAgentSummary();
     void addChartPoint(const BenchmarkRun::Totals& totals);
     // The reading chart's points: the run's steps of reading.
     void addReadSteps(const std::vector<std::pair<double, double>>& steps);
@@ -146,7 +158,7 @@ private:
     Label* m_state;
     ConsoleView* m_console;
     std::vector<Row> m_rows;
-    std::array<Group, 4> m_groups;
+    std::array<Group, kGroups> m_groups;
 
     std::unique_ptr<BenchmarkRun> m_run;
     Timer m_timer;

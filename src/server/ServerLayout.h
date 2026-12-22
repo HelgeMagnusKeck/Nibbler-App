@@ -267,6 +267,44 @@ struct ServerSettings {
     // Writing beyond 256K tokens of context picks the attended groups in
     // several blocks per row rather than one (pickParts).
     bool pickParts = true;
+    // Ultra mode and a lever beside it (the server's master of 2026-12-22,
+    // after 0.4.11), mapped as the start scripts map them, so a file works
+    // the same from either; each passed only where the server takes it.
+    // Ultra mode (ultra, --ultra): speed levers that change the written
+    // text a little -- a drafted token among the model's most likely ones
+    // is kept where the exact test refused it -- and the linear
+    // attention's state in 16 bits. Off by default, written only as true
+    // (a file's false is kept as it is).
+    bool ultra = false;
+    // Sampled requests' drafts checked as one block rather than token by
+    // token (blockVerify): true passes --block-verify, false
+    // --no-block-verify (off is the server's default today; said all the
+    // same, as the start scripts say it), empty neither. The same text
+    // distribution, at least as many drafts kept. Written as the file has
+    // it.
+    std::optional<bool> blockVerify;
+    // The linear attention layers' state in 16 bits (gdn16): true passes
+    // --gdn16, false --no-gdn16 (the 32-bit state under Ultra mode too),
+    // empty neither -- the server's own, 16-bit with ultra, else 32-bit.
+    // Each with or without ultra, as the start scripts pass them: without
+    // it --no-gdn16 is the server's default anyway. Written as the file
+    // has it.
+    std::optional<bool> gdn16;
+    // Two more of the same day, after Ultra mode (servers whose --help
+    // names them), as the start scripts take them and without a switch on
+    // the settings page either. The copy corpus (copyCorpusMib,
+    // --copy-corpus N): N MiB of RAM, 1 to ServerLimits::kCopyCorpusMibMax,
+    // that keep what earlier requests read new and wrote, as drafts for
+    // later ones -- a retried request or a file written again comes
+    // faster, the same tokens. A request's speed then shows whether
+    // another user's text was alike, so it is off by default: 0, which is
+    // neither written nor passed.
+    int copyCorpusMib = 0;
+    // The routed experts' block scales as 5-bit codes (sc5): the same
+    // tokens, about 4 % fewer expert bytes a round. On by default, as the
+    // server runs it untold; false passes --no-sc5, and is the only value
+    // written.
+    bool sc5 = true;
 
     // Settings.json with none of the keys, for a server of that generation
     // (newDefaults) and with or without the tables in the GPU share.
@@ -353,6 +391,8 @@ inline constexpr int kPromptSliceMsMax = 60000;
 inline constexpr int kNgramCacheMibMin = 64;
 inline constexpr int kNgramCacheMibMax = 65536;
 inline constexpr int kNgramCacheMibDefault = 1024;
+// The copy corpus in MiB: the server takes 0 (off) to 4096.
+inline constexpr int kCopyCorpusMibMax = 4096;
 // Text the server is given on its command line: a model name, a build
 // line, a key, a host name. Longer is a mistake, not a setting.
 inline constexpr int kTextMaxLength = 256;

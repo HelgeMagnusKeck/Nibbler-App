@@ -13,6 +13,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace nibbler {
 
@@ -39,7 +40,10 @@ class Window;
 //   Model   done: (v) "Mistral 5 Nano's model is in place", its folder and
 //           size, [Change]. To do: (o) Download the model -- its
 //           size, its licence, where it goes, [Download] -- or ( ) a folder
-//           of files the user has, used where it is, never copied.
+//           of files the user has, used where it is, never copied. A
+//           download into a folder of the user's leaves a file there that
+//           is not the checkpoint's as it is, names it, and turns its
+//           button into [Replace it]: only that click replaces it.
 //
 // The download where it can be had is the choice to begin with; the folder
 // is the other way. A download asked for while another job runs (the Qwen
@@ -103,9 +107,14 @@ public:
     // "" for Nibbler's own.
     void useDownloadFolder(const std::string& folder);
     std::string downloadTarget() const;
-    // The download's Download (Cancel while it runs, or while it waits).
+    // The download's Download (Cancel while it runs, or while it waits;
+    // Replace where files of its folder differ from the checkpoint's: the
+    // user's word to replace them).
     void downloadModel();
     std::string downloadText() const;
+    // The download's button as it reads now: "Download", "Resume",
+    // "Check", "Cancel", "Replace it".
+    std::string downloadButtonText() const;
     std::string modelText() const;
     bool modelOk() const { return m_model.ok; }
     bool modelChoiceOpen() const;
@@ -129,6 +138,12 @@ private:
     void chooseDownloadFolder();
     void startDownload();
     void emitChanged();
+    // Whether the download's button is Replace now: files of its folder
+    // were left as they were, and the user has not agreed yet.
+    bool offersReplace() const;
+    // Forgets those files and the agreement: another folder, or a fresh
+    // start.
+    void forgetDiffering();
 
     ServerController* m_controller;
     ServerAppSettings* m_settings;
@@ -199,6 +214,16 @@ private:
     bool m_probing = false;
     MistralCheck::ModelCheck m_model;
     std::string m_modelError;
+    // Where the download under way, or the last one, puts the files ("":
+    // Nibbler's own folder); the files of that folder it left as they
+    // were, since they are not the checkpoint's (ModelInstallResult::
+    // differing); and those the user agreed to have replaced there (the
+    // button's Replace), kept until the folder changes.
+    std::string m_jobTarget;
+    std::vector<std::string> m_differing;
+    std::string m_differingFolder;
+    std::vector<std::string> m_replaceAgreed;
+    std::string m_replaceFolder;
 };
 
 } // namespace nibbler

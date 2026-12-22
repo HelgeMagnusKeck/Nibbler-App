@@ -1,7 +1,9 @@
 #define NIBBLER_TEST_SUITE "TestBenchmark"
-// The benchmark's tests at once, as many as the server is set to take, a
-// card that leaves some of its rows out, and another engine on the port,
-// measured from its stream without Nibbler's timings.
+// The benchmark's tests at once, as many as the server is set to take and
+// each request at a seed of its own, a card that leaves some of its rows
+// out, another engine on the port, measured from its stream without
+// Nibbler's timings, the file with line numbers, the time to the first
+// token, and the agent's session.
 
 #include "NibblerTest.h"
 #include "LoopbackHttpServer.h"
@@ -20,9 +22,13 @@
 #include "widgets/CheckBox.h"
 #include "widgets/Label.h"
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -44,6 +50,48 @@ std::vector<int> offered(int slots)
     for (const BenchmarkTest& t : benchmarkTests())
         if (t.group == BenchmarkGroup::AtOnce && benchmarkShown(t, slots))
             out.push_back(t.requests);
+    return out;
+}
+
+// The index of the test named `name`, -1 for none.
+int testNamed(const std::string& name)
+{
+    for (size_t i = 0; i < benchmarkTests().size(); ++i)
+        if (benchmarkTests()[i].name == name)
+            return static_cast<int>(i);
+    return -1;
+}
+
+// Runs `tests` against the server on `port` until the run ends (at most
+// `seconds`): what it gave.
+std::vector<std::pair<int, BenchmarkResult>> runAll(int port, const std::vector<int>& tests, int seconds,
+                                                    std::string* log = nullptr)
+{
+    BenchmarkRun run(port, "", tests);
+    std::vector<std::pair<int, BenchmarkResult>> results;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    while (std::chrono::steady_clock::now() < until) {
+        BenchmarkRun::Update u = run.take();
+        if (log)
+            for (const BenchmarkRun::Output& o : u.output)
+                *log += o.text;
+        for (auto& r : u.results)
+            results.push_back(r);
+        if (u.finished)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return results;
+}
+
+// The chat requests a server was sent, their bodies as JSON, in the order
+// they came.
+std::vector<nlohmann::json> chatBodies(const LoopbackHttpServer& server)
+{
+    std::vector<nlohmann::json> out;
+    for (const LoopbackHttpServer::Request& r : server.requests())
+        if (r.path == "/v1/chat/completions")
+            out.push_back(nlohmann::json::parse(r.body, nullptr, false));
     return out;
 }
 
@@ -408,8 +456,13 @@ NIBBLER_TEST_CASE(aGroupsHeaderBoxPicksAllItsTests)
     CheckBox* writing = nullptr;
     CheckBox* reading = nullptr;
     CheckBox* prose = nullptr;
-    std::vector<CheckBox*> writingRows, proseRows, readingRows;
+    CheckBox* numbered = nullptr;
+    CheckBox* firstToken = nullptr;
+    CheckBox* agent = nullptr;
+    std::vector<CheckBox*> writingRows, proseRows, readingRows, numberedRows, firstTokenRows, agentRows;
     std::vector<CheckBox*>* rows = nullptr;
+    // The cards' titles, in the page's order.
+    std::vector<std::string> titles;
     for (CheckBox* box : boxes) {
         if (box->text() == "Writing code") {
             writing = box;
@@ -417,19 +470,39 @@ NIBBLER_TEST_CASE(aGroupsHeaderBoxPicksAllItsTests)
         } else if (box->text() == "Writing prose") {
             prose = box;
             rows = &proseRows;
+        } else if (box->text() == "Files with line numbers") {
+            numbered = box;
+            rows = &numberedRows;
         } else if (box->text() == "Prefill: reading a long prompt") {
             reading = box;
             rows = &readingRows;
+        } else if (box->text() == "Time to first token") {
+            firstToken = box;
+            rows = &firstTokenRows;
+        } else if (box->text() == "Agent turns") {
+            agent = box;
+            rows = &agentRows;
         } else if (box->text() == "Several requests at once") {
             rows = nullptr;
         } else if (rows) {
             rows->push_back(box);
+            continue;
+        } else {
+            continue;
         }
+        titles.push_back(box->text());
     }
-    NIBBLER_VERIFY(writing && reading && prose);
+    NIBBLER_VERIFY(writing && reading && prose && numbered && firstToken && agent);
+    NIBBLER_COMPARE(titles, (std::vector<std::string> { "Writing code", "Writing prose", "Files with line numbers",
+                                                        "Prefill: reading a long prompt", "Time to first token",
+                                                        "Agent turns", "Several requests at once" }));
     NIBBLER_VERIFY(writingRows.size() > 1 && !readingRows.empty());
     NIBBLER_COMPARE(proseRows.size(), static_cast<size_t>(6));
+    NIBBLER_COMPARE(numberedRows.size(), static_cast<size_t>(10));
+    NIBBLER_COMPARE(firstTokenRows.size(), static_cast<size_t>(4));
+    NIBBLER_COMPARE(agentRows.size(), static_cast<size_t>(5));
     NIBBLER_VERIFY(writing->isChecked());
+    NIBBLER_VERIFY(numbered->isChecked() && firstToken->isChecked() && agent->isChecked());
 
     writing->setChecked(false);
     for (CheckBox* row : writingRows)
@@ -595,4 +668,505 @@ NIBBLER_TEST_CASE(theProseTestsRunAgainstAnotherServer)
         NIBBLER_VERIFY(std::abs(benchmarkMetric(benchmarkTests()[static_cast<size_t>(index)], r)
                                 - r.writePerSecond) < 1e-9);
     }
+}
+
+// A test sent several times at the same moment sends each request at a seed
+// of its own, 42, 43, 44, ...: with one seed they would write the same text
+// in step, and the second would come nearly free. The first stays at 42, so
+// a test of one request sends what it always sent.
+NIBBLER_TEST_CASE(eachRequestAtOnceHasASeedOfItsOwn)
+{
+    std::string stream;
+    const auto chunk = [&stream](const std::string& json) { stream += "data: " + json + "\n\n"; };
+    chunk(R"({"choices":[{"index":0,"delta":{"content":"public sealed class Cache"}}]})");
+    chunk(R"({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})");
+    chunk(R"({"choices":[],"usage":{"prompt_tokens":60,"completion_tokens":5}})");
+    stream += "data: [DONE]\n\n";
+    LoopbackHttpServer server([&stream](const LoopbackHttpServer::Request& request) {
+        LoopbackHttpServer::Reply reply;
+        if (request.path == "/v1/models") {
+            reply.contentType = "application/json";
+            reply.body = R"({"object":"list","data":[{"id":"other-engine","object":"model"}]})";
+        } else if (request.path == "/v1/chat/completions") {
+            reply.contentType = "text/event-stream";
+            reply.body = stream;
+        } else {
+            reply.status = 404;
+        }
+        return reply;
+    });
+    const int one = testNamed("1 at once");
+    const int four = testNamed("4 at once");
+    NIBBLER_VERIFY(one >= 0 && four >= 0);
+    const auto results = runAll(server.port(), { one, four }, 20);
+    NIBBLER_COMPARE(results.size(), static_cast<size_t>(2));
+
+    const std::vector<nlohmann::json> bodies = chatBodies(server);
+    NIBBLER_COMPARE(bodies.size(), static_cast<size_t>(5));
+    if (bodies.size() != 5)
+        return;
+    for (const nlohmann::json& body : bodies) {
+        NIBBLER_VERIFY(body.is_object());
+        NIBBLER_VERIFY(body.value("cache_prompt", true) == false);
+        // The same request each time: only the seed differs.
+        NIBBLER_COMPARE(body["messages"].dump(), bodies.front()["messages"].dump());
+    }
+    NIBBLER_COMPARE(bodies[0]["seed"].get<int>(), 42);
+    std::set<int> seeds;
+    for (size_t i = 1; i < bodies.size(); ++i)
+        seeds.insert(bodies[i]["seed"].get<int>());
+    NIBBLER_COMPARE(seeds, (std::set<int> { 42, 43, 44, 45 }));
+    // And the page says so.
+    for (const BenchmarkTest& t : benchmarkTests())
+        if (t.group == BenchmarkGroup::AtOnce && t.requests > 1)
+            NIBBLER_VERIFY(t.description.find("its own seed") != std::string::npos);
+}
+
+// The file with line numbers: the C++ sample as agents' read tools show it
+// -- numbered as cat -n numbers it, behind an arrow, a colon or a bar, and
+// as it is -- asked back whole with one name changed, and with two of its
+// functions changed; the numbered ones ask for the code without the
+// numbers. One request each, as the writing tests, between prose and the
+// reads.
+NIBBLER_TEST_CASE(theNumberedTestsShowTheFileAsReadToolsDo)
+{
+    std::vector<const BenchmarkTest*> numbered;
+    for (const BenchmarkTest& t : benchmarkTests())
+        if (t.group == BenchmarkGroup::Numbered)
+            numbered.push_back(&t);
+    const std::vector<std::string> names = { "Rewrite, cat -n numbers", "Rewrite, arrow numbers",
+                                             "Rewrite, colon numbers",  "Rewrite, bar numbers",
+                                             "Rewrite, no numbers",     "Edit, cat -n numbers",
+                                             "Edit, arrow numbers",     "Edit, colon numbers",
+                                             "Edit, bar numbers",       "Edit, no numbers" };
+    NIBBLER_COMPARE(numbered.size(), names.size());
+    if (numbered.size() != names.size())
+        return;
+
+    std::string file = BenchmarkSamples::cpp();
+    file.erase(std::remove(file.begin(), file.end(), '\r'), file.end());
+    // The names the tasks change are the sample's.
+    for (const char* name : { "doc_lengths_", "avg_length", "std::vector<Hit> search(", "document_count() const" })
+        NIBBLER_VERIFY(file.find(name) != std::string::npos);
+    const int lines = static_cast<int>(std::count(file.begin(), file.end(), '\n')) + 1;
+    const std::string last = file.substr(file.rfind('\n') + 1);
+    struct Form {
+        std::string first;
+        std::string lastLine;
+    };
+    const std::string n = std::to_string(lines);
+    const Form forms[] = {
+        { "     1\t#pragma once\n", std::string(6 - n.size(), ' ') + n + "\t" + last + "\n" },
+        { "     1\xe2\x86\x92#pragma once\n", std::string(6 - n.size(), ' ') + n + "\xe2\x86\x92" + last + "\n" },
+        { "\n1: #pragma once\n", "\n" + n + ": " + last + "\n" },
+        { "   1 | #pragma once\n", std::string(4 - n.size(), ' ') + n + " | " + last + "\n" },
+        { "\n\n" + file + "\n\n", "\n\n" + file + "\n\n" },
+    };
+    for (size_t i = 0; i < numbered.size(); ++i) {
+        const BenchmarkTest& t = *numbered[i];
+        NIBBLER_DATA_ROW(t.name);
+        NIBBLER_COMPARE(t.name, names[i]);
+        NIBBLER_COMPARE(t.requests, 1);
+        NIBBLER_VERIFY(!t.think);
+        NIBBLER_COMPARE(t.maxTokens, 4096);
+        NIBBLER_VERIFY(!t.description.empty());
+        NIBBLER_VERIFY(benchmarkShown(t, 1, 4096));
+        const Form& form = forms[i % 5];
+        NIBBLER_VERIFY(t.prompt.find(form.first) != std::string::npos);
+        NIBBLER_VERIFY(t.prompt.find(form.lastLine) != std::string::npos);
+        const bool hasNumbers = i % 5 != 4;
+        NIBBLER_COMPARE(t.prompt.find("without the line numbers") != std::string::npos, hasNumbers);
+        NIBBLER_COMPARE(t.prompt.find("with line numbers:") != std::string::npos, hasNumbers);
+        const bool rewrite = i < 5;
+        NIBBLER_COMPARE(t.prompt.find("Rename `doc_lengths_` to `lengths_` everywhere") != std::string::npos, rewrite);
+        NIBBLER_COMPARE(t.prompt.find("Change only the functions `search` and `document_count`") != std::string::npos,
+                        !rewrite);
+        // How far along it is: the file back, or about a third of it.
+        NIBBLER_VERIFY(t.expectedTokens > 0 && t.expectedTokens <= t.maxTokens);
+        if (!rewrite)
+            NIBBLER_VERIFY(t.expectedTokens < numbered[i - 5]->expectedTokens);
+    }
+    // Every line numbered once: the cat -n form has as many tabs as lines.
+    NIBBLER_COMPARE(static_cast<int>(std::count(numbered[0]->prompt.begin(), numbered[0]->prompt.end(), '\t')),
+                    lines + static_cast<int>(std::count(file.begin(), file.end(), '\t')));
+    // After prose, before the reads.
+    const int lastProse = testNamed("Translate");
+    const int firstNumbered = testNamed(names.front());
+    const int lastNumbered = testNamed(names.back());
+    const int firstRead = testNamed("Read 4K tokens of code");
+    NIBBLER_VERIFY(lastProse < firstNumbered && lastNumbered < firstRead);
+    // Judged by their writing speed.
+    BenchmarkResult r;
+    r.writePerSecond = 812.5;
+    NIBBLER_COMPARE(benchmarkMetric(*numbered[0], r), 812.5);
+}
+
+// The time to first token: a short prompt and a long one read fresh, a
+// conversation's next turn with the cache on for both turns (the first
+// turn's answer sent back in it), and four prompts of different lengths at
+// once, at seeds of their own, judged by the median of their first tokens.
+// Every prompt starts with a new mark; the first token is the first text
+// that comes, not the role chunk before it.
+NIBBLER_TEST_CASE(theFirstTokenTestsTimeTheFirstToken)
+{
+    // The role at once, then 200 bytes of comment a piece at a time before
+    // the first text: some tens of milliseconds.
+    std::string stream = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n";
+    stream += ": " + std::string(196, '.') + "\n\n";
+    stream += R"(data: {"choices":[{"index":0,"delta":{"content":"TextIndex"}}],)"
+              R"("timings":{"cache_n":16000,"prompt_n":50,"prompt_ms":10,"prompt_per_second":5000,)"
+              R"("predicted_n":1,"predicted_per_second":100}})" "\n\n";
+    stream += "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+    stream += "data: [DONE]\n\n";
+    const size_t before = stream.find("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\"");
+    LoopbackHttpServer server([&stream](const LoopbackHttpServer::Request& request) {
+        LoopbackHttpServer::Reply reply;
+        if (request.path == "/props") {
+            reply.contentType = "application/json";
+            reply.body = R"({"build_info":"test","total_slots":4,"nibbler":{}})";
+        } else if (request.path == "/v1/chat/completions") {
+            reply.contentType = "text/event-stream";
+            reply.body = stream;
+            reply.chunkSize = 50;
+            reply.delayMs = 15;
+        } else {
+            reply.status = 404;
+        }
+        return reply;
+    });
+    const std::vector<std::string> names = { "Short prompt, cold", "Next turn, cached", "Long prompt, cold",
+                                             "Four prompts at once" };
+    std::vector<int> tests;
+    for (const std::string& name : names) {
+        tests.push_back(testNamed(name));
+        NIBBLER_VERIFY(tests.back() >= 0);
+        NIBBLER_COMPARE(benchmarkTests()[static_cast<size_t>(tests.back())].group, BenchmarkGroup::FirstToken);
+    }
+    std::string log;
+    const auto results = runAll(server.port(), tests, 30, &log);
+    NIBBLER_COMPARE(results.size(), names.size());
+    // The first text came after at least three pieces 15 ms apart.
+    const double least = static_cast<double>(before / 50) * 15.0 * 0.8;
+    for (const auto& [index, r] : results) {
+        const BenchmarkTest& t = benchmarkTests()[static_cast<size_t>(index)];
+        NIBBLER_DATA_ROW(t.name);
+        NIBBLER_COMPARE(static_cast<int>(r.status), static_cast<int>(BenchmarkResult::Status::Ok));
+        NIBBLER_VERIFY(r.firstTokenMs >= least);
+        NIBBLER_VERIFY(r.firstTokenMs < r.seconds * 1000.0);
+        NIBBLER_COMPARE(benchmarkMetric(t, r), r.firstTokenMs);
+        for (const double ms : r.firstTokens)
+            NIBBLER_VERIFY(ms >= least && ms < r.seconds * 1000.0);
+        if (t.name == "Four prompts at once") {
+            NIBBLER_COMPARE(r.firstTokens.size(), static_cast<size_t>(4));
+            std::vector<double> sorted = r.firstTokens;
+            std::sort(sorted.begin(), sorted.end());
+            NIBBLER_VERIFY(std::abs(r.firstTokenMs - (sorted[1] + sorted[2]) / 2.0) < 1e-9);
+            // Every prompt read: their tokens together.
+            NIBBLER_COMPARE(r.promptTokens, static_cast<int64_t>(200));
+        } else if (t.name == "Next turn, cached") {
+            // The first turn's, then the next's, which is the figure.
+            NIBBLER_COMPARE(r.firstTokens.size(), static_cast<size_t>(2));
+            NIBBLER_COMPARE(r.firstTokenMs, r.firstTokens[1]);
+            NIBBLER_COMPARE(r.cachedTokens, static_cast<int64_t>(16000));
+            NIBBLER_COMPARE(r.promptTokens, static_cast<int64_t>(50));
+        } else {
+            NIBBLER_COMPARE(r.firstTokens.size(), static_cast<size_t>(1));
+            NIBBLER_COMPARE(r.firstTokenMs, r.firstTokens[0]);
+        }
+    }
+    NIBBLER_VERIFY(log.find("ms to the first token") != std::string::npos);
+    NIBBLER_VERIFY(log.find("The next turn") != std::string::npos);
+
+    // What was sent: the short prompt, the conversation's two turns, the
+    // long prompt, then the four at once.
+    const std::vector<nlohmann::json> bodies = chatBodies(server);
+    NIBBLER_COMPARE(bodies.size(), static_cast<size_t>(8));
+    if (bodies.size() != 8)
+        return;
+    const auto user = [](const nlohmann::json& body, size_t i) {
+        return body["messages"][i]["content"].get<std::string>();
+    };
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        NIBBLER_DATA_ROW("request " + std::to_string(i));
+        NIBBLER_VERIFY(bodies[i].is_object());
+        NIBBLER_VERIFY(user(bodies[i], 0).rfind("Run ", 0) == 0);
+        // The cache only for the conversation.
+        NIBBLER_COMPARE(bodies[i]["cache_prompt"].get<bool>(), i == 1 || i == 2);
+        NIBBLER_VERIFY(bodies[i]["stream"].get<bool>());
+    }
+    NIBBLER_VERIFY(user(bodies[0], 0).find("what does a mutex protect against?") != std::string::npos);
+    NIBBLER_COMPARE(bodies[0]["seed"].get<int>(), 42);
+    // The next turn: the first one as it was sent, its answer, the question.
+    const nlohmann::json& next = bodies[2];
+    NIBBLER_COMPARE(next["messages"].size(), static_cast<size_t>(3));
+    NIBBLER_COMPARE(next["messages"][0].dump(), bodies[1]["messages"][0].dump());
+    NIBBLER_COMPARE(next["messages"][1]["role"].get<std::string>(), std::string("assistant"));
+    NIBBLER_COMPARE(next["messages"][1]["content"].get<std::string>(), std::string("TextIndex"));
+    NIBBLER_COMPARE(next["messages"][2]["role"].get<std::string>(), std::string("user"));
+    NIBBLER_VERIFY(user(next, 2).find("reserves stock") != std::string::npos);
+    NIBBLER_VERIFY(user(bodies[1], 0).size() > 16000 * 3);
+    NIBBLER_VERIFY(user(bodies[3], 0).size() > 31000 * 3);
+    // The four at once: each of its own length, at seeds of their own.
+    std::set<int> seeds;
+    std::set<size_t> lengths;
+    for (size_t i = 4; i < 8; ++i) {
+        seeds.insert(bodies[i]["seed"].get<int>());
+        lengths.insert(user(bodies[i], 0).size());
+    }
+    NIBBLER_COMPARE(seeds, (std::set<int> { 42, 43, 44, 45 }));
+    NIBBLER_COMPARE(lengths.size(), static_cast<size_t>(4));
+}
+
+// A first token test is offered where its longest prompt fits the context,
+// as a read is (97 % of a step): the short prompt always, the 16K ones from
+// a context of 16K on, the long one from 32K; all where the context is not
+// known.
+NIBBLER_TEST_CASE(theFirstTokenTestsShownAreThoseThatFitTheContext)
+{
+    const auto shown = [](int ctx) {
+        std::vector<std::string> out;
+        for (const BenchmarkTest& t : benchmarkTests())
+            if (t.group == BenchmarkGroup::FirstToken && benchmarkShown(t, 8, ctx))
+                out.push_back(t.name);
+        return out;
+    };
+    using V = std::vector<std::string>;
+    const V all = { "Short prompt, cold", "Next turn, cached", "Long prompt, cold", "Four prompts at once" };
+    NIBBLER_COMPARE(shown(0), all);
+    NIBBLER_COMPARE(shown(4096), (V { "Short prompt, cold" }));
+    NIBBLER_COMPARE(shown(8192), (V { "Short prompt, cold" }));
+    NIBBLER_COMPARE(shown(16384), (V { "Short prompt, cold", "Next turn, cached", "Four prompts at once" }));
+    NIBBLER_COMPARE(shown(32767 - 1700), (V { "Short prompt, cold", "Next turn, cached", "Four prompts at once" }));
+    NIBBLER_COMPARE(shown(32768), all);
+    NIBBLER_COMPARE(shown(196608), all);
+    // Each has its line.
+    for (const BenchmarkTest& t : benchmarkTests())
+        if (t.group == BenchmarkGroup::FirstToken)
+            NIBBLER_VERIFY(!t.description.empty());
+}
+
+// The agent's steps, in their order.
+static std::vector<const BenchmarkTest*> agentSteps()
+{
+    std::vector<const BenchmarkTest*> out;
+    for (const BenchmarkTest& t : benchmarkTests())
+        if (t.group == BenchmarkGroup::Agent)
+            out.push_back(&t);
+    return out;
+}
+
+// What the agent session sends: each step the one before with a tool call
+// and its answer added -- the file read, the edit, the build, the fix and
+// the build again -- the same tools and system prompt every time, the
+// cache on, seed 42; the scripted calls fit the file they work on.
+NIBBLER_TEST_CASE(theAgentSessionGrowsStepByStep)
+{
+    const std::vector<const BenchmarkTest*> steps = agentSteps();
+    NIBBLER_COMPARE(steps.size(), static_cast<size_t>(5));
+    std::string file = BenchmarkSamples::cpp();
+    file.erase(std::remove(file.begin(), file.end(), '\r'), file.end());
+    const auto count = [](const std::string& text, const std::string& part) {
+        size_t n = 0;
+        for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1))
+            ++n;
+        return n;
+    };
+    nlohmann::json before;
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const BenchmarkTest& t = *steps[i];
+        NIBBLER_DATA_ROW(t.name);
+        NIBBLER_COMPARE(t.agentStep, static_cast<int>(i));
+        NIBBLER_VERIFY(!t.description.empty());
+        NIBBLER_VERIFY(t.prompt.empty());
+        const nlohmann::json body = nlohmann::json::parse(benchmarkAgentBody(t.agentStep, "abc123"), nullptr, false);
+        NIBBLER_VERIFY(body.is_object());
+        NIBBLER_VERIFY(body["cache_prompt"].get<bool>());
+        NIBBLER_COMPARE(body["seed"].get<int>(), 42);
+        NIBBLER_VERIFY(body["stream"].get<bool>());
+        NIBBLER_VERIFY(!body["chat_template_kwargs"]["enable_thinking"].get<bool>());
+        NIBBLER_COMPARE(body["max_tokens"].get<int>(), t.maxTokens);
+        NIBBLER_VERIFY(t.maxTokens >= 256 && t.maxTokens <= 1024);
+        std::vector<std::string> tools;
+        for (const nlohmann::json& tool : body["tools"])
+            tools.push_back(tool["function"]["name"].get<std::string>());
+        NIBBLER_COMPARE(tools, (std::vector<std::string> { "read_file", "edit_file", "write_file", "search_files",
+                                                           "run_command" }));
+        const nlohmann::json& messages = body["messages"];
+        NIBBLER_COMPARE(messages[0]["role"].get<std::string>(), std::string("system"));
+        NIBBLER_VERIFY(messages[0]["content"].get<std::string>().rfind("Session abc123.\n\n", 0) == 0);
+        NIBBLER_COMPARE(messages[1]["role"].get<std::string>(), std::string("user"));
+        NIBBLER_VERIFY(messages[1]["content"].get<std::string>().find("min_score") != std::string::npos);
+        if (i == 0) {
+            // A long system prompt, as agents send: over 10,000 tokens.
+            NIBBLER_COMPARE(messages.size(), static_cast<size_t>(2));
+            NIBBLER_VERIFY(messages[0]["content"].get<std::string>().size() > 40000);
+            NIBBLER_VERIFY(benchmarkPromptTokens(t) > 10000);
+        } else {
+            // The step before as it was, then the next call and its answer.
+            NIBBLER_VERIFY(messages.size() > before["messages"].size());
+            for (size_t m = 0; m < before["messages"].size(); ++m)
+                NIBBLER_COMPARE(messages[m].dump(), before["messages"][m].dump());
+            NIBBLER_COMPARE(body["tools"].dump(), before["tools"].dump());
+            NIBBLER_COMPARE(messages[messages.size() - 1]["role"].get<std::string>(), std::string("tool"));
+            NIBBLER_VERIFY(benchmarkPromptTokens(t) > benchmarkPromptTokens(*steps[i - 1]));
+        }
+        // Every call answered by the message after it, under its id.
+        for (size_t m = 2; m + 1 < messages.size(); m += 2) {
+            const nlohmann::json& call = messages[m];
+            const nlohmann::json& answer = messages[m + 1];
+            NIBBLER_COMPARE(call["role"].get<std::string>(), std::string("assistant"));
+            NIBBLER_VERIFY(call["content"].is_null());
+            NIBBLER_COMPARE(call["tool_calls"].size(), static_cast<size_t>(1));
+            NIBBLER_COMPARE(answer["role"].get<std::string>(), std::string("tool"));
+            NIBBLER_COMPARE(answer["tool_call_id"].get<std::string>(), call["tool_calls"][0]["id"].get<std::string>());
+            const nlohmann::json arguments =
+                nlohmann::json::parse(call["tool_calls"][0]["function"]["arguments"].get<std::string>(), nullptr, false);
+            NIBBLER_VERIFY(arguments.is_object());
+        }
+        before = body;
+    }
+    const nlohmann::json& last = before["messages"];
+    NIBBLER_COMPARE(last.size(), static_cast<size_t>(12));
+    if (last.size() != 12)
+        return;
+    std::vector<std::string> calls;
+    std::set<std::string> ids;
+    for (size_t m = 2; m < last.size(); m += 2) {
+        calls.push_back(last[m]["tool_calls"][0]["function"]["name"].get<std::string>());
+        ids.insert(last[m]["tool_calls"][0]["id"].get<std::string>());
+    }
+    NIBBLER_COMPARE(calls, (std::vector<std::string> { "read_file", "edit_file", "run_command", "edit_file",
+                                                       "run_command" }));
+    NIBBLER_COMPARE(ids.size(), static_cast<size_t>(5));
+    // The file as the read tool shows it, numbered as cat -n does.
+    const std::string read = last[3]["content"].get<std::string>();
+    NIBBLER_VERIFY(read.rfind("     1\t#pragma once\n     2\t#include <algorithm>\n", 0) == 0);
+    NIBBLER_COMPARE(count(read, "\n"), static_cast<size_t>(count(file, "\n") + 1));
+    // The edit: the whole function, found once in the file, changed in its
+    // signature, its start and its loop.
+    const nlohmann::json edit = nlohmann::json::parse(
+        last[4]["tool_calls"][0]["function"]["arguments"].get<std::string>(), nullptr, false);
+    const std::string oldCode = edit["old_string"].get<std::string>();
+    const std::string newCode = edit["new_string"].get<std::string>();
+    NIBBLER_COMPARE(count(file, oldCode), static_cast<size_t>(1));
+    NIBBLER_VERIFY(oldCode.rfind("    std::vector<Hit> search(", 0) == 0);
+    NIBBLER_VERIFY(oldCode.size() > 1000 && oldCode.substr(oldCode.size() - 5) == "    }");
+    NIBBLER_VERIFY(newCode.find("std::size_t limit = 10, double min_score = 0.0) const {\n"
+                                "        if (limit == 0) return {};\n") != std::string::npos);
+    NIBBLER_VERIFY(newCode.find("if (score >= min_score) hits.push_back({doc, score});") != std::string::npos);
+    NIBBLER_COMPARE(count(newCode, "\n"), count(oldCode, "\n") + 3);
+    // The build's error names the line the edited file has it on; the fix
+    // adds the include it asks for.
+    NIBBLER_VERIFY(last[7]["content"].get<std::string>().find("text_index.h:93:21: error") != std::string::npos);
+    NIBBLER_VERIFY(file.find("        return std::log(") != std::string::npos);
+    const nlohmann::json fix = nlohmann::json::parse(
+        last[8]["tool_calls"][0]["function"]["arguments"].get<std::string>(), nullptr, false);
+    NIBBLER_COMPARE(count(file, fix["old_string"].get<std::string>()), static_cast<size_t>(1));
+    NIBBLER_VERIFY(fix["new_string"].get<std::string>().find("#include <cmath>") != std::string::npos);
+    NIBBLER_VERIFY(last[11]["content"].get<std::string>().find("100% tests passed") != std::string::npos);
+    // Another session: its own mark, the rest the same.
+    const std::string other = benchmarkAgentBody(4, "def456");
+    const std::string mine = benchmarkAgentBody(4, "abc123");
+    NIBBLER_COMPARE(other.size(), mine.size());
+    NIBBLER_VERIFY(other != mine);
+}
+
+// A run of the agent's steps: one session for all of them, a new one for
+// the next run; each step's first token, the cache's part of its prompt,
+// and its tool call in the console.
+NIBBLER_TEST_CASE(theAgentStepsRunInOneSession)
+{
+    std::string stream = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n";
+    stream += ": " + std::string(96, '.') + "\n\n";
+    stream += R"(data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function",)"
+              R"("function":{"name":"read_file","arguments":""}}]}}],)"
+              R"("timings":{"cache_n":9000,"prompt_n":500,"prompt_ms":60,"prompt_per_second":8300,)"
+              R"("predicted_n":1,"predicted_per_second":100}})" "\n\n";
+    stream += R"(data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,)"
+              R"("function":{"arguments":"{\"path\": \"x.h\"}"}}]}}],)"
+              R"("timings":{"cache_n":9000,"prompt_n":500,"prompt_ms":60,"prompt_per_second":8300,)"
+              R"("predicted_n":12,"predicted_per_second":200,"draft_n":10,"draft_n_accepted":8}})" "\n\n";
+    stream += "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n";
+    stream += "data: [DONE]\n\n";
+    LoopbackHttpServer server([&stream](const LoopbackHttpServer::Request& request) {
+        LoopbackHttpServer::Reply reply;
+        if (request.path == "/props") {
+            reply.contentType = "application/json";
+            reply.body = R"({"build_info":"test","total_slots":4,"nibbler":{}})";
+        } else if (request.path == "/v1/chat/completions") {
+            reply.contentType = "text/event-stream";
+            reply.body = stream;
+            reply.chunkSize = 40;
+            reply.delayMs = 10;
+        } else {
+            reply.status = 404;
+        }
+        return reply;
+    });
+    std::vector<int> tests;
+    for (const BenchmarkTest* t : agentSteps())
+        tests.push_back(testNamed(t->name));
+    std::string log;
+    const auto results = runAll(server.port(), tests, 30, &log);
+    NIBBLER_COMPARE(results.size(), static_cast<size_t>(5));
+    for (const auto& [index, r] : results) {
+        const BenchmarkTest& t = benchmarkTests()[static_cast<size_t>(index)];
+        NIBBLER_DATA_ROW(t.name);
+        NIBBLER_COMPARE(static_cast<int>(r.status), static_cast<int>(BenchmarkResult::Status::Ok));
+        // The tool call's first piece is the first token: after the
+        // comment's pieces 10 ms apart.
+        NIBBLER_VERIFY(r.firstTokenMs >= 20.0);
+        NIBBLER_VERIFY(r.firstTokenMs < r.seconds * 1000.0);
+        NIBBLER_COMPARE(benchmarkMetric(t, r), r.firstTokenMs);
+        NIBBLER_COMPARE(r.cachedTokens, static_cast<int64_t>(9000));
+        NIBBLER_COMPARE(r.promptTokens, static_cast<int64_t>(500));
+        NIBBLER_COMPARE(r.outputTokens, static_cast<int64_t>(12));
+        NIBBLER_VERIFY(std::abs(r.writePerSecond - 200.0) < 1e-9);
+        NIBBLER_VERIFY(std::abs(r.accepted - 0.8) < 1e-9);
+    }
+    NIBBLER_VERIFY(log.find("[read_file] {\"path\": \"x.h\"}") != std::string::npos);
+    NIBBLER_VERIFY(log.find("ms to the first token") != std::string::npos);
+    NIBBLER_VERIFY(log.find("9,000 from the cache") != std::string::npos);
+
+    // One mark for the run's steps, each step's messages more than the one
+    // before's.
+    const std::vector<nlohmann::json> bodies = chatBodies(server);
+    NIBBLER_COMPARE(bodies.size(), static_cast<size_t>(5));
+    if (bodies.size() != 5)
+        return;
+    const auto mark = [](const nlohmann::json& body) {
+        const std::string system = body["messages"][0]["content"].get<std::string>();
+        return system.substr(0, system.find('\n'));
+    };
+    std::vector<size_t> sizes;
+    for (const nlohmann::json& body : bodies) {
+        NIBBLER_COMPARE(mark(body), mark(bodies[0]));
+        sizes.push_back(body["messages"].size());
+    }
+    NIBBLER_COMPARE(sizes, (std::vector<size_t> { 2, 4, 6, 8, 12 }));
+    NIBBLER_VERIFY(mark(bodies[0]).rfind("Session ", 0) == 0);
+
+    // The next run: a session of its own, read fresh.
+    runAll(server.port(), { tests[0] }, 10);
+    const std::vector<nlohmann::json> again = chatBodies(server);
+    NIBBLER_COMPARE(again.size(), static_cast<size_t>(6));
+    if (again.size() == 6)
+        NIBBLER_VERIFY(mark(again[5]) != mark(bodies[0]));
+}
+
+// An agent step is offered where its whole request fits the context: none
+// in 8K, all in 32K (the last step is about 14,000 tokens), and all where
+// the context is not known.
+NIBBLER_TEST_CASE(theAgentStepsShownAreThoseThatFitTheContext)
+{
+    const auto shown = [](int ctx) {
+        size_t n = 0;
+        for (const BenchmarkTest* t : agentSteps())
+            n += benchmarkShown(*t, 8, ctx) ? 1 : 0;
+        return n;
+    };
+    NIBBLER_COMPARE(shown(0), static_cast<size_t>(5));
+    NIBBLER_COMPARE(shown(8192), static_cast<size_t>(0));
+    NIBBLER_COMPARE(shown(32768), static_cast<size_t>(5));
+    NIBBLER_COMPARE(shown(196608), static_cast<size_t>(5));
 }

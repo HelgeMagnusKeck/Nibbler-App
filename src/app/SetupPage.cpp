@@ -348,6 +348,13 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
     m_controller->modelInstallFinished.connect(this, [this](const ModelInstallResult& result) {
         m_modelCancelled = result.cancelled;
         m_modelError = result.ok || result.cancelled ? std::string() : result.error;
+        // Files of the model folder left as they were: named, with the way
+        // to replace them. A cancelled job tells nothing new of them.
+        if (!result.cancelled) {
+            m_differing = result.ok ? std::vector<std::string>() : result.differing;
+            m_differingFolder = m_differing.empty() ? std::string() : m_jobTarget;
+            m_otherFailures = static_cast<int>(result.failed.size() - result.differing.size());
+        }
         // In place now: the choice follows the installation again, and
         // what was picked for the job is done with.
         if (result.ok) {
@@ -356,6 +363,7 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
             m_downloadPicked.reset();
             m_sourceFolder.clear();
             m_scan.reset();
+            forgetDiffering();
         }
         refresh();
     });
@@ -703,6 +711,7 @@ void SetupPage::buildModelStep(Widget* step)
         m_changing = true;
         m_modelError.clear();
         m_modelCancelled = false;
+        forgetDiffering();
         refresh();
     });
     m_modelKeep->clicked.connect(this, [this] {
@@ -710,6 +719,7 @@ void SetupPage::buildModelStep(Widget* step)
         m_downloadPicked.reset();
         m_modelError.clear();
         m_modelCancelled = false;
+        forgetDiffering();
         refresh();
     });
     m_modelAction->clicked.connect(this, [this] {
@@ -728,7 +738,14 @@ void SetupPage::buildModelStep(Widget* step)
             startModelJob();
         }
     });
-    m_modelInfo->actionClicked.connect(this, [this] { startModelJob(); });
+    // "Try again" after an error; "Replace it" for files of the model
+    // folder that differ -- the user's word to replace them.
+    m_modelInfo->actionClicked.connect(this, [this] {
+        if (m_infoReplaces)
+            replaceDiffering();
+        else
+            startModelJob();
+    });
 }
 
 void SetupPage::buildDoneStep(Widget* page)
@@ -834,6 +851,7 @@ void SetupPage::restart(bool qwen, bool mistral)
 {
     m_serverError.clear();
     m_modelError.clear();
+    forgetDiffering();
     m_checkpointId.clear();
     m_changing = false;
     m_downloadPicked.reset();
@@ -861,6 +879,7 @@ void SetupPage::restart(bool qwen, bool mistral)
 void SetupPage::showSideFile()
 {
     m_modelError.clear();
+    forgetDiffering();
     m_sideFileError.clear();
     m_checkpointId.clear();
     m_changing = false;
@@ -1468,11 +1487,7 @@ void SetupPage::refreshModel()
 
     // ---- A folder of files the user has.
     m_folderBody->setVisible(useFolder);
-    m_folderHint->setText(folders ? "From an earlier installation, or files you downloaded yourself. "
-                                    "They are checked and used where they are; whatever is missing "
-                                    "is downloaded."
-                                  : "From an earlier installation, or files you downloaded yourself. "
-                                    "Every file is checked, and whatever is missing is downloaded.");
+    m_folderHint->setText(DisplayText::modelFolderHint(folders));
     m_folderHint->setVisible(m_sourceFolder.empty());
     if (m_sourceFolder.empty()) {
         m_modelFolder->setText("No folder chosen");
@@ -1555,7 +1570,39 @@ void SetupPage::refreshModel()
         m_modelAction->setEnabled(enabled);
     }
 
-    if (!running && !m_modelError.empty()) {
+    // Files of the folder the job on offer works on that the last job left
+    // as they were: the user decides on them, and nothing else is said
+    // before that (their Replace tries the other files again too).
+    const bool differs = !running && !m_differing.empty() && !target.empty()
+                      && ModelFolder::same(m_differingFolder, target);
+    m_infoReplaces = differs;
+    if (differs) {
+        std::vector<std::string> names;
+        int64_t replaceBytes = 0;
+        if (installed.manifest) {
+            for (const ModelFile& file : installed.manifest->filesFor(selected)) {
+                const std::string key = toLower(file.key());
+                for (const std::string& differing : m_differing)
+                    if (toLower(differing) == key) {
+                        names.push_back(file.name);
+                        replaceBytes += file.size;
+                    }
+            }
+        }
+        // A key the manifest no longer has (read anew since): by its name.
+        if (names.size() < m_differing.size()) {
+            names.clear();
+            for (const std::string& key : m_differing)
+                names.push_back(Paths::fileName(key));
+        }
+        const int count = static_cast<int>(names.size());
+        m_modelInfo->setSeverity(InfoBar::Severity::Warning);
+        m_modelInfo->setTitle(DisplayText::modelFilesDifferTitle(count));
+        m_modelInfo->setMessage(
+            DisplayText::modelFilesDiffer(names, m_differingFolder, replaceBytes, m_otherFailures));
+        m_modelInfo->setAction(DisplayText::modelFilesReplace(count));
+        m_modelInfo->show();
+    } else if (!running && !m_modelError.empty()) {
         m_modelInfo->setSeverity(InfoBar::Severity::Error);
         m_modelInfo->setTitle("The model's files couldn't all be put in place");
         m_modelInfo->setMessage(m_modelError);
@@ -1992,6 +2039,7 @@ void SetupPage::useModelFolder(const std::string& folder)
 {
     m_sourceFolder = folder;
     m_scan.reset();
+    forgetDiffering();
     m_source->setSelectedIndex(1);
     m_controller->scanModelSource(m_sourceFolder, selectedCheckpoint());
     refresh();
@@ -2011,8 +2059,29 @@ void SetupPage::chooseDownloadFolder()
 void SetupPage::useDownloadFolder(const std::string& folder)
 {
     m_downloadPicked = folder;
+    forgetDiffering();
     m_source->setSelectedIndex(0);
     refresh();
+}
+
+void SetupPage::forgetDiffering()
+{
+    m_differing.clear();
+    m_differingFolder.clear();
+    m_otherFailures = 0;
+    m_replaceAgreed.clear();
+    m_replaceFolder.clear();
+}
+
+void SetupPage::replaceDiffering()
+{
+    if (m_differing.empty())
+        return;
+    // The user's word, for these files in this folder: kept for every job
+    // into it until the choice of folder changes.
+    m_replaceAgreed = m_differing;
+    m_replaceFolder = m_differingFolder;
+    startModelJob();
 }
 
 std::string SetupPage::downloadFolder() const
@@ -2093,8 +2162,15 @@ void SetupPage::startModelJob()
     const std::string target = !useFolder ? downloadFolder()
                              : inPlaceUse ? m_scan->modelFolder
                                           : std::string();
+    m_jobTarget = target;
+    // The files of that folder the user agreed to have replaced; none
+    // in any other.
+    const std::vector<std::string> replace = !target.empty() && !m_replaceFolder.empty()
+                                                     && ModelFolder::same(target, m_replaceFolder)
+                                                 ? m_replaceAgreed
+                                                 : std::vector<std::string>();
     if (!m_controller->installModels(useFolder ? m_sourceFolder : std::string(),
-                                     selectedCheckpoint(), target))
+                                     selectedCheckpoint(), target, replace))
         m_modelError = "The model's files could not be changed now. Try again in a moment.";
     refresh();
 }

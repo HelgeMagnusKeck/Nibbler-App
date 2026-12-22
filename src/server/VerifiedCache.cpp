@@ -153,6 +153,19 @@ bool VerifiedCache::isVerified(const std::string& key, const std::string& path,
 #endif
 }
 
+bool VerifiedCache::isVerified(const std::string& key, const std::string& path,
+                               const std::vector<std::string>& sha256s) const
+{
+    const Entry* recorded = entry(key);
+    if (!recorded)
+        return false;
+    // The one recorded, if it is among them: what the stamps then vouch for.
+    for (const std::string& sha256 : sha256s)
+        if (!sha256.empty() && toLower(recorded->sha256) == toLower(sha256))
+            return isVerified(key, path, sha256);
+    return false;
+}
+
 bool VerifiedCache::markVerified(const std::string& key, const std::string& path,
                                  const std::string& sha256)
 {
