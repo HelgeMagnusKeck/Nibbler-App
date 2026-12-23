@@ -25,15 +25,26 @@ class ToggleSwitch;
 // again), then the cards, each row a setting's name with a line on it and
 // its control at the right:
 //
-//   Network         Port, Local network, API key
-//   Configuration   Context, Requests at once
+//   Network         Port, Local network, API key, allowed hosts, trusted
+//                   web pages
+//   Configuration   Context length, Requests at once: sliders, as on the
+//                   Qwen server's page (the context's steps 8K to 2M);
+//                   exact context
 //   Performance     8-bit trunk, 8-bit head, head screen, 8-bit prompt
-//                   rows, 4-bit trunk with its groups and side file,
-//                   two-term FP4 prompt rows, prompt experts on FP4, FP8
-//                   caches, sparse experts, MTP drafts, frequent ids, copy
-//                   drafts
+//                   rows, TMA tiles, 4-bit trunk with its groups, blocks
+//                   left out and side file, two-term FP4 prompt rows,
+//                   prompt experts on FP4, FP8 caches, sparse experts and
+//                   their 2-bit scales, MTP drafts, frequent ids, MTP
+//                   drafts as they pay, copy drafts, wide copy rounds
 //   Cache           Conversation cache, snapshots, snapshot stride, prompt
-//                   rows per round
+//                   rows per pass and per round
+//   Pictures        Pictures, from links, from private addresses, largest
+//                   picture, picture cache
+//   Thinking        Thinking loop, answer room
+//   Compatibility   Model name, unknown tool calls as text, build info
+//
+// Every option of the server's --help but its tests' (--fake..., --plan)
+// and those the setup's folders give (--models).
 //   -----------------------------------------------------------------
 //   [Reset to defaults]                  [Discard changes] [ Save ]
 //
@@ -67,6 +78,11 @@ public:
     // switched as the user would, and what it shows.
     void typeInto(const std::string& field, const std::string& text);
     void switchTo(const std::string& field, bool on);
+    // The context's and the requests' sliders ("ctx", "slots"): moved to a
+    // step as by a drag, where the thumb stands, and the value beside it.
+    void moveSlider(const std::string& field, int index);
+    int sliderValue(const std::string& field) const;
+    std::string sliderReadout(const std::string& field) const;
     bool rowEnabled(const std::string& field) const;
     std::string rowLine(const std::string& field) const;
     bool rowInvalid(const std::string& field) const;
@@ -86,6 +102,8 @@ private:
     void refresh();
     // The controls from the form, as on a reload.
     void fill();
+    // A slider and its readout from the form.
+    void showSlider(Row& r);
     Row* row(const std::string& field);
     const Row* row(const std::string& field) const;
 

@@ -54,23 +54,6 @@ bool blank(const std::string& text)
 // The context length's steps, 4K to 1M tokens (the benchmark reads the same).
 constexpr const auto& kContextSteps = ServerLimits::kCtxSteps;
 
-// A step as the readout says it: "4K", "192K", "1M".
-std::string stepText(int tokens)
-{
-    constexpr int kMega = 1024 * 1024;
-    return tokens % kMega == 0 ? std::to_string(tokens / kMega) + "M"
-                               : std::to_string(tokens / 1024) + "K";
-}
-
-// A number off the steps, its thousands apart: "128,000".
-std::string withThousands(long long value)
-{
-    std::string digits = std::to_string(value < 0 ? -value : value);
-    for (int at = static_cast<int>(digits.size()) - 3; at > 0; at -= 3)
-        digits.insert(static_cast<size_t>(at), 1, ',');
-    return value < 0 ? "-" + digits : digits;
-}
-
 // The form's context length as a number, where it is one.
 std::optional<long long> tokensOf(const std::string& text)
 {
@@ -85,18 +68,6 @@ std::optional<long long> tokensOf(const std::string& text)
     if (error != std::errc() || stop != end)
         return std::nullopt;
     return value;
-}
-
-// The step nearest a number of tokens.
-int nearestStep(long long tokens)
-{
-    int best = 0;
-    for (int i = 1; i < static_cast<int>(kContextSteps.size()); ++i) {
-        if (std::llabs(kContextSteps[static_cast<size_t>(i)] - tokens)
-            < std::llabs(kContextSteps[static_cast<size_t>(best)] - tokens))
-            best = i;
-    }
-    return best;
 }
 
 // The network's fields are Home's (its Server card): this page leaves
@@ -130,6 +101,9 @@ std::string* textOf(SettingsForm& form, SettingsField field)
     case SettingsField::KvGib: return &form.kvGib;
     case SettingsField::Snapshots: return &form.snapshots;
     case SettingsField::HostCacheGib: return &form.hostCacheGib;
+    case SettingsField::CopyCorpusMib: return &form.copyCorpusMib;
+    case SettingsField::UltraAccept: return &form.ultraAccept;
+    case SettingsField::UltraAcceptSampled: return &form.ultraAcceptSampled;
     case SettingsField::NgramCacheMib: return &form.ngramCacheMib;
     case SettingsField::W4File: return &form.w4File;
     case SettingsField::ImageMaxPixels: return &form.imageMaxPixels;
@@ -137,7 +111,6 @@ std::string* textOf(SettingsForm& form, SettingsField field)
     case SettingsField::ThinkingLoop: return &form.thinkingLoop;
     case SettingsField::AnswerRoom: return &form.answerRoom;
     case SettingsField::Alias: return &form.alias;
-    case SettingsField::BuildInfo: return &form.buildInfo;
     default: return nullptr;
     }
 }
@@ -149,14 +122,10 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::Lan: return &form.lan;
     case SettingsField::Images: return &form.images;
     case SettingsField::ImageFetch: return &form.imageFetch;
-    case SettingsField::LateSystemAsUser: return &form.lateSystemAsUser;
+    case SettingsField::ImageFetchPrivate: return &form.imageFetchPrivate;
+    case SettingsField::UnknownCallsAsText: return &form.unknownCallsAsText;
     case SettingsField::PromptChunk: return &form.largePromptChunks;
     case SettingsField::Kv8: return &form.kv8;
-    case SettingsField::PromptR16: return &form.promptR16;
-    case SettingsField::PromptHc2: return &form.promptHc2;
-    case SettingsField::PromptGdnc: return &form.promptGdnc;
-    case SettingsField::PromptK4x2: return &form.promptK4x2;
-    case SettingsField::PromptA16: return &form.promptA16;
     case SettingsField::PromptK8Min: return &form.shortPromptsK8;
     case SettingsField::CopyWide: return &form.copyWide;
     case SettingsField::SnapStride: return &form.snapStride;
@@ -165,11 +134,10 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::NgramSsd: return &form.ngramSsd;
     case SettingsField::W4: return &form.w4;
     case SettingsField::PromptSliceMs: return &form.promptSlices;
+    case SettingsField::AgentSliceMs: return &form.agentSlices;
     case SettingsField::Ultra: return &form.ultra;
     case SettingsField::K8Tma: return &form.k8Tma;
     case SettingsField::Qfuse: return &form.qfuse;
-    case SettingsField::Hc2Level: return &form.hc2Level3;
-    case SettingsField::Sel8: return &form.sel8V3;
     case SettingsField::PickParts: return &form.pickParts;
     default: return nullptr;
     }
@@ -314,6 +282,9 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "GPU's memory.");
     addSwitchRow(pictures, SettingsField::ImageFetch, "Pictures from links",
                  "Fetches pictures from web links the model is given, so it can see them.");
+    addSwitchRow(pictures, SettingsField::ImageFetchPrivate, "Pictures from the local network",
+                 "Lets picture links lead to any address, this PC and the local network included. Without it, "
+                 "pictures come only from public addresses. Default: off.");
     addTextRow(pictures, SettingsField::ImageMaxPixels, "Largest picture",
                "Larger pictures are made this small, in pixels. Empty: 4194304, 2048 x 2048.",
                kNumberWidth, "4194304");
@@ -333,11 +304,9 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     addTextRow(compatibility, SettingsField::Alias, "Model name",
                "The model's name in the API. Empty: the server's own.", cards.textBoxWidth,
                ServerLimits::kDefaultAlias);
-    addTextRow(compatibility, SettingsField::BuildInfo, "Build information",
-               "What the server says it is (/props). Empty: the server's own.", cards.textBoxWidth,
-               "The server's own");
-    addSwitchRow(compatibility, SettingsField::LateSystemAsUser, "Late system messages as the user's",
-                 "System messages after the first one are passed on as the user's.");
+    addSwitchRow(compatibility, SettingsField::UnknownCallsAsText, "Unknown tool calls as text",
+                 "Sends a call to a tool the request does not offer as the text the model wrote, not as a tool "
+                 "call. Off, an agent gets it as a call and can answer that the tool does not exist. Default: off.");
 
     // The presets at the header's right: each sets the card's switches at
     // once; the box shows Custom for any other mix (formChanged()).
@@ -410,6 +379,13 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                "18 s), with the same answers. 1 GiB holds about 92K tokens with the 8-bit cache. "
                "In GiB, up to 32; 8 is a good start. Empty or 0: off.",
                kNumberWidth, "Off");
+    // An amount of RAM as well. No preset's: off by default, since a
+    // request's speed can tell one user something of another's text.
+    addTextRow(speed, SettingsField::CopyCorpusMib, "Drafts from earlier requests",
+               "RAM that keeps what earlier requests read and wrote as drafts, in MiB up to 4096: a retried "
+               "request or a file written again comes faster, with the same answers. A request's speed can then "
+               "show that another user's text was alike. Empty or 0: off.",
+               kNumberWidth, "Off");
     addSwitchRow(speed, SettingsField::QsaKey16, "Faster writing in long conversations",
                  "Keeps a compact 16-bit copy of the attention index so the server finds the "
                  "relevant parts of a long conversation with less memory traffic. Writing gets "
@@ -427,10 +403,14 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "faster; but a single answer being written pauses for up to about 0.7 s at a time "
                  "while another long prompt is read. No extra memory, the same answers. "
                  "Default: off.");
+    addSwitchRow(speed, SettingsField::AgentSliceMs, "Agents: read long prompts in slices, but never pause a chat",
+                 "Like the switch above, but only while every answer being written goes to an agent or is sent "
+                 "whole, so a chat's answer never pauses. Recommended for PCs that serve coding agents. "
+                 "Default: off.");
     // Ultra mode: no preset turns it on, since it changes the written text;
-    // the user's own choice. The 16-bit state is a part of it, shown only
-    // while it is on (refreshRows()), to keep the rest of it with the
-    // 32-bit state.
+    // the user's own choice. The 16-bit state and the acceptances are parts
+    // of it, shown only while it is on (refreshRows()): the state to keep
+    // the rest of it with the 32-bit state, the acceptances to tune it.
     addSwitchRow(speed, SettingsField::Ultra, "Ultra mode",
                  "Writes faster by keeping more of the drafted tokens: a drafted token among the model's three most "
                  "likely, with at least a tenth of the best one's probability, is kept even where the exact check "
@@ -443,12 +423,12 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "32, 31.5 MB less memory for each request at once and each resume point; the text changes "
                  "slightly. Off keeps the 32-bit state while the rest of Ultra mode stays on. Default: on with "
                  "Ultra mode.");
-    // Exact, but for sampled requests alone: no preset's either.
-    addSwitchRow(speed, SettingsField::BlockVerify, "Block verification",
-                 "For sampled requests (temperature above 0): checks a drafted block of tokens as a whole instead "
-                 "of token by token, which keeps at least as many of the drafted tokens on average. Exact: the "
-                 "text follows the same distribution as without it. Requests with temperature 0 are not "
-                 "affected. Default: off.");
+    addTextRow(speed, SettingsField::UltraAccept, "Ultra mode: acceptance for greedy requests",
+               "K,A keeps a drafted token among the model's K most likely with at least A times the best one's "
+               "probability; 0 turns it off. Empty: 3,0.1.",
+               kNumberWidth, "3,0.1");
+    addTextRow(speed, SettingsField::UltraAcceptSampled, "Ultra mode: acceptance for sampled requests",
+               "The same for requests with a temperature above 0. Empty: 3,0.1.", kNumberWidth, "3,0.1");
     {
         // The kernel forms of 2026-12-21, under a header of their own in
         // the card, closed at first: each switch is a way back to the
@@ -474,13 +454,6 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     addSwitchRow(speed, SettingsField::Qfuse, "Fused 8-bit rows for long prompts",
                  "Off: falls back to a separate pass that makes the 8-bit rows if this kernel misbehaves; "
                  "the same output, long prompts read about 2 % slower. Default: on.");
-    // Its row is off while the faster hyper-connections are (refreshRows).
-    addSwitchRow(speed, SettingsField::Hc2Level, "Hyper-connection kernels level 3",
-                 "Off: falls back to level 2, the older kernels, if level 3 misbehaves; the same output, long "
-                 "prompts read 2-3 % slower. Acts with faster hyper-connections while reading. Default: on.");
-    addSwitchRow(speed, SettingsField::Sel8, "prompt_sel8 v3",
-                 "Off: falls back to v1, the older 8-bit attention kernel for long prompts, if v3 misbehaves; "
-                 "the same output, 32K-token prompts read 2-3 % slower. Default: on.");
     addSwitchRow(speed, SettingsField::PickParts, "Split attention picks beyond 256K tokens",
                  "Off: falls back to one block per row when writing beyond 256K tokens of context, if this "
                  "kernel misbehaves; the same output, attention there 3-7 % slower. Default: on.");
@@ -548,46 +521,9 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
             formChanged();
         });
     }
-    addSwitchRow(prompts, SettingsField::PromptR16, "16-bit streams while reading",
-                 "Reads prompts of 4,096 tokens or more about 5 % faster by keeping the model's "
-                 "inner streams in 16-bit instead of 32-bit while it reads them. Takes no extra "
-                 "memory. It passed Nibbler's quality checks, but an answer after a long prompt "
-                 "can differ a little from one with it off. Default: on (servers up to 0.4.8: off).");
-    // Its row is off while the 16-bit streams are (refreshRows).
-    addSwitchRow(prompts, SettingsField::PromptHc2, "Faster hyper-connections while reading",
-                 "Needs 16-bit streams while reading. Reads prompts of 4,096 tokens or more with "
-                 "faster GPU code for the hyper-connections, the steps that mix the model's inner "
-                 "streams into each layer's input: 8K- to 16K-token prompts were read about 4 % "
-                 "faster in Nibbler's tests. Takes no extra memory. It passed Nibbler's quality "
-                 "checks, but an answer after a long prompt can differ a little from one with it "
-                 "off. Default: on (servers up to 0.4.8: off).");
-    addSwitchRow(prompts, SettingsField::PromptGdnc, "Chunked linear attention",
-                 "Reads prompts of 4,096 tokens or more about 4-5 % faster by running the model's "
-                 "linear-attention layers 16 tokens at a time on the tensor cores instead of one "
-                 "token after another; shorter prompts are read as before. Takes no extra memory. "
-                 "It passed Nibbler's quality checks, but an answer after a long prompt can differ "
-                 "a little from one with it off, and a long conversation continued from the prompt "
-                 "cache is no longer exactly the same as one read fresh. Default: on (servers up to "
-                 "0.4.8: off).");
-    addSwitchRow(prompts, SettingsField::PromptK4x2, "Two-term 4-bit experts for long prompts",
-                 "Reads prompts of 4,096 tokens or more with the routed experts' inputs as two "
-                 "4-bit parts each instead of one 8-bit part: 32K-token prompts were read about "
-                 "4-5 % faster in Nibbler's tests. Takes no extra memory. An answer after a long "
-                 "prompt can differ a little from one with it off, closer to the full-precision "
-                 "model than without it. Default: on.");
-    addSwitchRow(prompts, SettingsField::PromptA16, "16-bit attention for long prompts",
-                 "Needs the 8-bit conversation cache. Runs the attention of prompts of 4,096 "
-                 "tokens or more in one 16-bit pass instead of two: 32K-token prompts were read "
-                 "about 1-2 % faster in Nibbler's tests. Takes no extra memory. An answer after a "
-                 "long prompt can differ a little from one with it off. Default: on (servers up to "
-                 "0.4.8: off).");
     addSwitchRow(prompts, SettingsField::PromptK8Min, "8-bit reading for short prompts",
                  "Reads every prompt on the 8-bit path, not only those of 4,096 tokens or more: "
-                 "prompts of 1,000-3,000 tokens are read 10-20 % faster, and in Nibbler's writing "
-                 "tests answers were written about as fast as without it. The 16-bit streams, "
-                 "faster hyper-connections, chunked linear attention, two-term 4-bit experts and "
-                 "16-bit attention options then also apply to every prompt. Takes no extra "
-                 "memory. For testing. Default: off.");
+                 "prompts of 1,000-3,000 tokens are read 10-20 % faster. For testing. Default: off.");
 
     rows->addWidget(PageKit::stretch(m_content), 1);
     // Every card's outer corners rounded, now that its parts are all in.
@@ -824,9 +760,6 @@ ToggleSwitch* SettingsPage::addSwitchRow(Widget* group, SettingsField field, con
             // On is the server's own under Ultra mode: the key left out,
             // so the state goes back to 32 bits with Ultra mode off.
             m_form.gdn16 = on ? std::nullopt : std::optional<bool>(false);
-        } else if (field == SettingsField::BlockVerify) {
-            // Off is the server's own: the key left out.
-            m_form.blockVerify = on ? std::optional<bool>(true) : std::nullopt;
         } else if (bool* target = flagOf(m_form, field)) {
             *target = on;
         }
@@ -848,7 +781,7 @@ void SettingsPage::addContextRow(Widget* group)
     const FontMetrics metrics(Typography::body());
     int widest = 0;
     for (const int tokens : kContextSteps)
-        widest = std::max(widest, metrics.horizontalAdvance(stepText(tokens)));
+        widest = std::max(widest, metrics.horizontalAdvance(DisplayText::contextLength(tokens)));
     readout->setMinimumSize(widest, 0);
     line->layout()->addWidget(readout, 0, AlignVCenter);
     auto* slider = new Slider(line);
@@ -943,12 +876,12 @@ void SettingsPage::showContext()
     // A number on a step: the step's name. Off the steps: the thumb on the
     // nearest, the number itself in the readout. Not a number at all: the
     // thumb on the default, the text as it is.
-    int index = nearestStep(*tokensOf(SettingsForm::defaults().ctx));
+    int index = ServerLimits::nearestStep(kContextSteps, *tokensOf(SettingsForm::defaults().ctx));
     std::string text = m_form.ctx;
     if (const std::optional<long long> tokens = tokensOf(m_form.ctx)) {
-        index = nearestStep(*tokens);
+        index = ServerLimits::nearestStep(kContextSteps, *tokens);
         const int step = kContextSteps[static_cast<size_t>(index)];
-        text = step == *tokens ? stepText(step) : withThousands(*tokens);
+        text = step == *tokens ? DisplayText::contextLength(step) : DisplayText::count(*tokens);
     }
     const bool loading = m_loading;
     m_loading = true;
@@ -983,8 +916,6 @@ void SettingsPage::showForm()
                 row.toggle->setOn(m_form.promptK8 != "off");
             else if (field == SettingsField::Gdn16)
                 row.toggle->setOn(m_form.gdn16.value_or(true));
-            else if (field == SettingsField::BlockVerify)
-                row.toggle->setOn(m_form.blockVerify.value_or(false));
         }
     }
     showContext();
@@ -1074,27 +1005,20 @@ void SettingsPage::refreshRows()
         const std::string option = SettingsForm::optionOf(field);
         const bool supported = option.empty() || options.supports(option);
         const bool picturesOff = (field == SettingsField::ImageFetch
+                                  || field == SettingsField::ImageFetchPrivate
                                   || field == SettingsField::ImageMaxPixels
                                   || field == SettingsField::ImageCacheMib)
                               && !m_form.images;
-        // The faster hyper-connections read the 16-bit streams: off with
-        // them, as the pictures' rows are with the pictures.
-        const bool streamsOff = field == SettingsField::PromptHc2 && !m_form.promptR16;
-        // The hyper-connection kernels' level acts only with the faster
-        // hyper-connections, which need the 16-bit streams.
-        const bool hc2Off = field == SettingsField::Hc2Level && (!m_form.promptR16 || !m_form.promptHc2);
+        // Where links may lead matters only while they are followed.
+        const bool fetchOff = field == SettingsField::ImageFetchPrivate && !m_form.imageFetch;
         // The prompt options act on the 8-bit prompt path, which needs the
         // side file's 4-bit matrices: off, their values kept, while it is
         // off or not there.
-        const bool promptOption = field == SettingsField::PromptK8 || field == SettingsField::PromptR16
-                               || field == SettingsField::PromptHc2 || field == SettingsField::PromptGdnc
-                               || field == SettingsField::PromptK4x2 || field == SettingsField::PromptA16
-                               || field == SettingsField::PromptK8Min
+        const bool promptOption = field == SettingsField::PromptK8 || field == SettingsField::PromptK8Min
                                // The kernel forms on that path.
-                               || field == SettingsField::K8Tma || field == SettingsField::Qfuse
-                               || field == SettingsField::Hc2Level || field == SettingsField::Sel8;
+                               || field == SettingsField::K8Tma || field == SettingsField::Qfuse;
         const bool noEffect = promptOption && !block.empty();
-        row.card->setEnabled(supported && !picturesOff && !streamsOff && !hc2Off && !noEffect);
+        row.card->setEnabled(supported && !picturesOff && !fetchOff && !noEffect);
 
         std::string message;
         TextRole role = TextRole::Critical;
@@ -1106,10 +1030,6 @@ void SettingsPage::refreshRows()
         } else if (noEffect) {
             message = block;
             role = TextRole::Caution;
-        } else if (hc2Off) {
-            // Its cause is in the other section: said here.
-            message = "No effect while the faster hyper-connections while reading are off (W4 side file section).";
-            role = TextRole::Secondary;
         } else if (field == SettingsField::W4File && !m_w4PickMessage.empty()) {
             // The folder just picked held no side file: said first, the
             // field as it was.
@@ -1133,10 +1053,14 @@ void SettingsPage::refreshRows()
         if (ExpanderHeader* head = part->owner())
             head->setPartShown(part, m_form.ngramSsd && options.supports("--ngram-ssd"));
     }
-    if (const auto it = m_rows.find(SettingsField::Gdn16); it != m_rows.end()) {
-        // The 16-bit state is a part of Ultra mode: its row only with it on,
-        // and only for a server that has it (a file's word is kept either
-        // way, as the page cache's size is).
+    for (const SettingsField field :
+         { SettingsField::Gdn16, SettingsField::UltraAccept, SettingsField::UltraAcceptSampled }) {
+        // The 16-bit state and the acceptances are parts of Ultra mode:
+        // their rows only with it on, and only for a server that has it (a
+        // file's word is kept either way, as the page cache's size is).
+        const auto it = m_rows.find(field);
+        if (it == m_rows.end())
+            continue;
         CardPart* part = it->second.card;
         if (ExpanderHeader* head = part->owner())
             head->setPartShown(part, m_form.ultra && options.supports("--ultra"));

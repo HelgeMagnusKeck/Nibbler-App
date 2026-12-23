@@ -26,6 +26,7 @@
 #include "core/settings/SettingsManager.h"
 #include "core/utils/Sha256.h"
 #include "server/ConsoleProgram.h"
+#include "server/ServerLayout.h"
 #include "theme/ThemeManager.h"
 #include "ui/Application.h"
 #include "widgets/CheckBox.h"
@@ -1285,6 +1286,66 @@ NIBBLER_TEST_CASE(theSettingsPageChecksAndSavesTheStartOptions)
     NIBBLER_VERIFY(!page.form().head8);
 }
 
+// The context and the requests at once on sliders, as the Qwen server's
+// page has them: the readout names the step, a number off the steps (a
+// hand-edited setting) stays until the slider moves, and Save keeps it.
+NIBBLER_TEST_CASE(theContextAndTheRequestsAtOnceAreSliders)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setServerKind("mistral");
+    ServerController controller(two.settings.server());
+    MistralSettingsPage page(&controller);
+
+    // As kept (TwoServers: 16K, 2 at once).
+    NIBBLER_COMPARE(page.sliderReadout("ctx"), std::string("16K"));
+    NIBBLER_COMPARE(page.sliderValue("ctx"), 1);
+    NIBBLER_COMPARE(page.sliderReadout("slots"), std::string("2"));
+    NIBBLER_COMPARE(page.sliderValue("slots"), 1);
+    NIBBLER_VERIFY(!page.rowInvalid("ctx"));
+
+    // Moved: the form takes the step, Save keeps it.
+    page.moveSlider("ctx", static_cast<int>(MistralLimits::kCtxSteps.size()) - 1);
+    NIBBLER_COMPARE(page.form().ctx, 2097152);
+    NIBBLER_COMPARE(page.sliderReadout("ctx"), std::string("2M"));
+    page.moveSlider("slots", 31);
+    NIBBLER_COMPARE(page.form().slots, 32);
+    NIBBLER_COMPARE(page.sliderReadout("slots"), std::string("32"));
+    NIBBLER_VERIFY(page.canSave());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(controller.mistralSettings().ctx, 2097152);
+    NIBBLER_COMPARE(controller.mistralSettings().slots, 32);
+
+    // Off the steps: the number itself (128,000 too, a whole number of K), the
+    // thumb on the nearest step, and
+    // the form as it was until the slider moves; let go on the step shown,
+    // it takes that step.
+    page.typeInto("ctx", "100000");
+    NIBBLER_COMPARE(page.sliderReadout("ctx"), std::string("100,000"));
+    NIBBLER_COMPARE(page.sliderValue("ctx"), ServerLimits::nearestStep(MistralLimits::kCtxSteps, 100000));
+    NIBBLER_COMPARE(page.sliderValue("ctx"), 4);
+    NIBBLER_COMPARE(page.form().ctx, 100000);
+    page.moveSlider("ctx", page.sliderValue("ctx"));
+    NIBBLER_COMPARE(page.form().ctx, 131072);
+    NIBBLER_COMPARE(page.sliderReadout("ctx"), std::string("128K"));
+    page.typeInto("ctx", "128000");
+    NIBBLER_COMPARE(page.sliderReadout("ctx"), std::string("128,000"));
+
+    // Past the ends: the first and the last step.
+    page.moveSlider("slots", 99);
+    NIBBLER_COMPARE(page.form().slots, 32);
+    page.moveSlider("slots", -5);
+    NIBBLER_COMPARE(page.form().slots, 1);
+    NIBBLER_COMPARE(page.sliderReadout("slots"), std::string("1"));
+
+    // Discard puts the saved values back on the sliders.
+    page.discard();
+    NIBBLER_COMPARE(page.sliderReadout("ctx"), std::string("2M"));
+    NIBBLER_COMPARE(page.sliderReadout("slots"), std::string("32"));
+    NIBBLER_COMPARE(page.sliderValue("slots"), 31);
+}
+
 // The TMA prompt tiles' switch: on by default, greyed where it does not
 // act (no 8-bit trunk, prompt rows not a scale per 32 values) and where
 // the server does not take --no-k8-tma (the stand-in as 0.4.8; fake-nano
@@ -1331,6 +1392,99 @@ NIBBLER_TEST_CASE(theTmaSwitchFollowsThePromptRowsAndTheServer)
     }
 }
 
+// The rows of 2026-12-23's options: each greyed where it does not act
+// (wide copy rounds below 16 copy drafts, the picture options with
+// pictures off, ...) and where the server's --help does not list it (the
+// stand-in as 0.4.8; fake-nano saying current: as the build of that
+// day). The host names as a list joined by commas.
+NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
+{
+    for (const bool newer : { false, true }) {
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        two.setUpMistral();
+        if (newer)
+            writeText(two.nanoFolder + "/bin/fake-nano", "current");
+        two.settings.server()->setServerKind("mistral");
+        ServerController controller(two.settings.server());
+        MistralSettingsPage page(&controller);
+        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+        if (!newer) {
+            NIBBLER_VERIFY(!page.rowEnabled("mtpAuto"));
+            NIBBLER_COMPARE(page.rowLine("mtpAuto"), std::string("This server does not take --mtp-auto."));
+            NIBBLER_VERIFY(!page.rowEnabled("imageSize"));
+            NIBBLER_VERIFY(!page.rowEnabled("ctxStrict"));
+            continue;
+        }
+        for (const char* field : { "copyWide", "mtpAuto", "expertS2", "ctxStrict", "unknownCallsAsText", "vision",
+                                   "imageFetch", "imageFetchPrivate", "imageSize", "imageCacheMib", "thinkingLoop",
+                                   "answerRoom", "alias", "buildInfo", "allowedHosts", "trustedOrigins",
+                                   "promptChunk" })
+            NIBBLER_VERIFY(page.rowEnabled(field));
+        NIBBLER_VERIFY(contains(page.rowLine("copyWide"), "128 tokens"));
+
+        page.typeInto("copy", "15");
+        NIBBLER_VERIFY(!page.rowEnabled("copyWide"));
+        page.typeInto("copy", "16");
+        NIBBLER_VERIFY(page.rowEnabled("copyWide"));
+        page.typeInto("mtp", "0");
+        NIBBLER_VERIFY(!page.rowEnabled("mtpAuto"));
+        page.typeInto("mtp", "3");
+        NIBBLER_VERIFY(page.rowEnabled("mtpAuto"));
+        page.switchTo("moeSparse", false);
+        NIBBLER_VERIFY(!page.rowEnabled("expertS2"));
+        page.switchTo("moeSparse", true);
+        NIBBLER_VERIFY(!page.rowEnabled("trunk4Skip"));
+        page.switchTo("trunk4", true);
+        NIBBLER_VERIFY(page.rowEnabled("trunk4Skip"));
+        page.typeInto("trunk4Skip", "0-50");
+        NIBBLER_VERIFY(page.rowInvalid("trunk4Skip"));
+        NIBBLER_VERIFY(!page.canSave());
+        page.typeInto("trunk4Skip", "");
+        page.switchTo("trunk4", false);
+        page.switchTo("imageFetch", false);
+        NIBBLER_VERIFY(!page.rowEnabled("imageFetchPrivate"));
+        page.switchTo("imageFetch", true);
+        page.switchTo("vision", false);
+        for (const char* field : { "imageFetch", "imageFetchPrivate", "imageSize", "imageCacheMib" })
+            NIBBLER_VERIFY(!page.rowEnabled(field));
+        page.switchTo("vision", true);
+        page.typeInto("imageSize", "2000");
+        NIBBLER_VERIFY(page.rowInvalid("imageSize"));
+        page.typeInto("imageSize", "");
+        NIBBLER_VERIFY(!page.rowInvalid("imageSize"));
+
+        page.switchTo("copyWide", true);
+        page.switchTo("mtpAuto", true);
+        page.switchTo("expertS2", false);
+        page.switchTo("ctxStrict", true);
+        page.switchTo("unknownCallsAsText", true);
+        page.switchTo("imageFetchPrivate", true);
+        page.typeInto("imageCacheMib", "64");
+        page.typeInto("thinkingLoop", "0");
+        page.typeInto("alias", "nano");
+        page.typeInto("allowedHosts", " box.local, ,*");
+        NIBBLER_VERIFY(page.canSave());
+        NIBBLER_VERIFY(page.save());
+        const MistralSettings kept = controller.mistralSettings();
+        NIBBLER_VERIFY(kept.copyWide && kept.mtpAuto && !kept.expertS2 && kept.ctxStrict);
+        NIBBLER_VERIFY(kept.unknownCallsAsText && kept.imageFetchPrivate);
+        NIBBLER_COMPARE(kept.copy, 16);
+        NIBBLER_COMPARE(kept.mtp, 3);
+        NIBBLER_COMPARE(kept.imageCacheMib, std::optional<int>(64));
+        NIBBLER_COMPARE(kept.imageSize, std::optional<int>());
+        NIBBLER_COMPARE(kept.thinkingLoop, std::optional<int>(0));
+        NIBBLER_COMPARE(kept.alias, std::string("nano"));
+        NIBBLER_COMPARE(kept.allowedHosts, (std::vector<std::string> { "box.local", "*" }));
+        // Shown again as kept.
+        page.reload();
+        NIBBLER_VERIFY(page.form() == kept);
+        page.resetToDefaults();
+        NIBBLER_VERIFY(!page.form().copyWide && page.form().expertS2 && page.form().vision);
+        NIBBLER_COMPARE(page.form().allowedHosts, kept.allowedHosts);
+    }
+}
+
 // The Qwen server's settings page over the Nano server (the application
 // hides it then): Ultra mode's rows are off, as the Nano server takes none
 // of them, and the 16-bit state's stays hidden with the card open, even
@@ -1356,7 +1510,7 @@ NIBBLER_TEST_CASE(theQwenPagesUltraRowsAreOffForTheNanoServer)
     if (!head)
         return;
     head->setOpen(true);
-    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16, SettingsField::BlockVerify }) {
+    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16 }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.row(field)->isEnabled());
     }

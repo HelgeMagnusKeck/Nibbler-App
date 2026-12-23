@@ -55,9 +55,9 @@ InstalledServer inspect(const ServerLayout& layout);
 // number out of the server's range (ServerLimits), or a value of the
 // wrong kind, is warned about and leaves the default.
 //
-// `newDefaults`: the installed server is one whose kv8, promptR16,
-// promptHc2, promptGdnc, promptA16, copyWide, snapStride and qsaKey16 are
-// on by default (ServerSettings::newDefaults, which the answer carries):
+// `newDefaults`: the installed server is one whose kv8, copyWide,
+// snapStride and qsaKey16 are on by default (ServerSettings::newDefaults,
+// which the answer carries):
 // a key left out is on then -- copyWide and qsaKey16 off with tablesGpu --
 // and false (copyWide, snapStride: 0) is off. Otherwise left out is off.
 ServerSettings readSettings(const ServerLayout& layout, std::string* warning = nullptr,
@@ -72,7 +72,7 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning = n
 //
 // The options are written where the file has them, those new to it at the
 // end; an option back at its default leaves the file, so the server's own
-// default holds again. The eight switches whose defaults depend on the
+// default holds again. The four switches whose defaults depend on the
 // server (see readSettings) go by settings.newDefaults and tablesGpu: off
 // away from an on default is written as false (copyWide, snapStride: 0).
 // Settings for an older server keep a key of theirs that the file has and

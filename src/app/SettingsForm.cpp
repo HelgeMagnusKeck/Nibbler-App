@@ -163,6 +163,14 @@ int chunkOf(bool large, int kept)
     return large ? L::kPromptChunkLarge : 0;
 }
 
+// The prompt slices to save: the number settings.json had (`kept`) while
+// the switch says the same of it, the switch's own once it is turned on
+// from off.
+int sliceOf(bool on, int kept)
+{
+    return !on ? 0 : kept > 0 ? kept : L::kPromptSliceMs;
+}
+
 std::string tooLong()
 {
     return "At most " + std::to_string(L::kTextMaxLength) + " characters.";
@@ -192,35 +200,32 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.promptK8 = s.promptK8;
     form.images = s.images;
     form.imageFetch = s.imageFetch;
+    form.imageFetchPrivate = s.imageFetchPrivate;
     form.imageMaxPixels = optionalText(s.imageMaxPixels);
     form.imageCacheMib = optionalText(s.imageCacheMib);
     form.thinkingLoop = optionalText(s.thinkingLoop);
     form.answerRoom = optionalText(s.answerRoom);
     form.alias = s.alias;
-    form.buildInfo = s.buildInfo;
-    form.lateSystemAsUser = s.lateSystemAsUser;
+    form.unknownCallsAsText = s.unknownCallsAsText;
     form.largePromptChunks = s.promptChunk == L::kPromptChunkLarge;
     form.promptChunk = s.promptChunk;
     form.kv8 = s.kv8;
-    form.promptR16 = s.promptR16;
-    form.promptHc2 = s.promptHc2;
-    form.promptGdnc = s.promptGdnc;
-    form.promptK4x2 = s.promptK4x2;
-    form.promptA16 = s.promptA16;
     form.shortPromptsK8 = s.promptK8Min == 0;
     form.copyWide = s.copyWide;
     form.snapStride = s.snapStride;
     form.hostCacheGib = s.hostCacheGib > 0 ? ServerCommand::numberText(s.hostCacheGib) : std::string();
+    form.copyCorpusMib = s.copyCorpusMib > 0 ? std::to_string(s.copyCorpusMib) : std::string();
     form.qsaKey16 = s.qsaKey16;
     form.promptSlices = s.promptSliceMs > 0;
     form.promptSliceMs = s.promptSliceMs;
+    form.agentSlices = s.agentSliceMs > 0;
+    form.agentSliceMs = s.agentSliceMs;
     form.ultra = s.ultra;
     form.gdn16 = s.gdn16;
-    form.blockVerify = s.blockVerify;
+    form.ultraAccept = s.ultraAccept;
+    form.ultraAcceptSampled = s.ultraAcceptSampled;
     form.k8Tma = s.k8Tma;
     form.qfuse = s.qfuse;
-    form.hc2Level3 = s.hc2Level != 2;
-    form.sel8V3 = s.sel8 != "v1";
     form.pickParts = s.pickParts;
     form.newDefaults = s.newDefaults;
     return form;
@@ -268,22 +273,17 @@ bool SettingsForm::isDefault(SettingsField field) const
     case SettingsField::PromptK8: return promptK8.empty();
     case SettingsField::Images: return images == d.images;
     case SettingsField::ImageFetch: return imageFetch == d.imageFetch;
+    case SettingsField::ImageFetchPrivate: return imageFetchPrivate == d.imageFetchPrivate;
     case SettingsField::ImageMaxPixels: return trimmed(imageMaxPixels).empty();
     case SettingsField::ImageCacheMib: return trimmed(imageCacheMib).empty();
     case SettingsField::ThinkingLoop: return trimmed(thinkingLoop).empty();
     case SettingsField::AnswerRoom: return trimmed(answerRoom).empty();
     case SettingsField::Alias: return trimmed(alias).empty();
-    case SettingsField::BuildInfo: return trimmed(buildInfo).empty();
-    case SettingsField::LateSystemAsUser: return lateSystemAsUser == d.lateSystemAsUser;
+    case SettingsField::UnknownCallsAsText: return unknownCallsAsText == d.unknownCallsAsText;
     case SettingsField::PromptChunk:
         // As saved: a smaller chunk kept is no default.
         return chunkOf(largePromptChunks, promptChunk) == 0;
     case SettingsField::Kv8: return kv8 == d.kv8;
-    case SettingsField::PromptR16: return promptR16 == d.promptR16;
-    case SettingsField::PromptHc2: return promptHc2 == d.promptHc2;
-    case SettingsField::PromptGdnc: return promptGdnc == d.promptGdnc;
-    case SettingsField::PromptK4x2: return promptK4x2 == d.promptK4x2;
-    case SettingsField::PromptA16: return promptA16 == d.promptA16;
     case SettingsField::PromptK8Min: return shortPromptsK8 == d.shortPromptsK8;
     case SettingsField::CopyWide: return copyWide == d.copyWide;
     case SettingsField::SnapStride: return snapStride == d.snapStride;
@@ -292,17 +292,21 @@ bool SettingsForm::isDefault(SettingsField field) const
         const std::optional<double> gib = decimalNumber(hostCacheGib);
         return trimmed(hostCacheGib).empty() || (gib && *gib == 0);
     }
+    case SettingsField::CopyCorpusMib: {
+        const std::optional<long long> mib = wholeNumber(copyCorpusMib);
+        return trimmed(copyCorpusMib).empty() || (mib && *mib == 0);
+    }
     case SettingsField::QsaKey16: return qsaKey16 == d.qsaKey16;
     case SettingsField::PromptSliceMs: return promptSlices == d.promptSlices;
+    case SettingsField::AgentSliceMs: return agentSlices == d.agentSlices;
     case SettingsField::Ultra: return ultra == d.ultra;
     // The key left out, as promptK8's: a file's word that says the
     // server's own is still the file's.
     case SettingsField::Gdn16: return !gdn16;
-    case SettingsField::BlockVerify: return !blockVerify;
+    case SettingsField::UltraAccept: return trimmed(ultraAccept).empty();
+    case SettingsField::UltraAcceptSampled: return trimmed(ultraAcceptSampled).empty();
     case SettingsField::K8Tma: return k8Tma == d.k8Tma;
     case SettingsField::Qfuse: return qfuse == d.qfuse;
-    case SettingsField::Hc2Level: return hc2Level3 == d.hc2Level3;
-    case SettingsField::Sel8: return sel8V3 == d.sel8V3;
     case SettingsField::PickParts: return pickParts == d.pickParts;
     }
     return true;
@@ -332,36 +336,32 @@ void SettingsForm::resetField(SettingsField field)
     case SettingsField::PromptK8: promptK8.clear(); break;
     case SettingsField::Images: images = d.images; break;
     case SettingsField::ImageFetch: imageFetch = d.imageFetch; break;
+    case SettingsField::ImageFetchPrivate: imageFetchPrivate = d.imageFetchPrivate; break;
     case SettingsField::ImageMaxPixels: imageMaxPixels.clear(); break;
     case SettingsField::ImageCacheMib: imageCacheMib.clear(); break;
     case SettingsField::ThinkingLoop: thinkingLoop.clear(); break;
     case SettingsField::AnswerRoom: answerRoom.clear(); break;
     case SettingsField::Alias: alias.clear(); break;
-    case SettingsField::BuildInfo: buildInfo.clear(); break;
-    case SettingsField::LateSystemAsUser: lateSystemAsUser = d.lateSystemAsUser; break;
+    case SettingsField::UnknownCallsAsText: unknownCallsAsText = d.unknownCallsAsText; break;
     case SettingsField::PromptChunk:
         largePromptChunks = d.largePromptChunks;
         promptChunk = d.promptChunk;
         break;
     case SettingsField::Kv8: kv8 = d.kv8; break;
-    case SettingsField::PromptR16: promptR16 = d.promptR16; break;
-    case SettingsField::PromptHc2: promptHc2 = d.promptHc2; break;
-    case SettingsField::PromptGdnc: promptGdnc = d.promptGdnc; break;
-    case SettingsField::PromptK4x2: promptK4x2 = d.promptK4x2; break;
-    case SettingsField::PromptA16: promptA16 = d.promptA16; break;
     case SettingsField::PromptK8Min: shortPromptsK8 = d.shortPromptsK8; break;
     case SettingsField::CopyWide: copyWide = d.copyWide; break;
     case SettingsField::SnapStride: snapStride = d.snapStride; break;
     case SettingsField::HostCacheGib: hostCacheGib.clear(); break;
+    case SettingsField::CopyCorpusMib: copyCorpusMib.clear(); break;
     case SettingsField::QsaKey16: qsaKey16 = d.qsaKey16; break;
     case SettingsField::PromptSliceMs: promptSlices = d.promptSlices; break;
+    case SettingsField::AgentSliceMs: agentSlices = d.agentSlices; break;
     case SettingsField::Ultra: ultra = d.ultra; break;
     case SettingsField::Gdn16: gdn16.reset(); break;
-    case SettingsField::BlockVerify: blockVerify.reset(); break;
+    case SettingsField::UltraAccept: ultraAccept.clear(); break;
+    case SettingsField::UltraAcceptSampled: ultraAcceptSampled.clear(); break;
     case SettingsField::K8Tma: k8Tma = d.k8Tma; break;
     case SettingsField::Qfuse: qfuse = d.qfuse; break;
-    case SettingsField::Hc2Level: hc2Level3 = d.hc2Level3; break;
-    case SettingsField::Sel8: sel8V3 = d.sel8V3; break;
     case SettingsField::PickParts: pickParts = d.pickParts; break;
     }
 }
@@ -423,6 +423,21 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& side
             return "Enter a number of GiB from 0 to 32, or leave it empty.";
         return {};
     }
+    case SettingsField::CopyCorpusMib:
+        if (!trimmed(copyCorpusMib).empty() && !inRange(copyCorpusMib, 0, L::kCopyCorpusMibMax))
+            return "Enter a whole number of MiB from 0 to " + std::to_string(L::kCopyCorpusMibMax)
+                 + ", or leave it empty.";
+        return {};
+    case SettingsField::UltraAccept:
+    case SettingsField::UltraAcceptSampled: {
+        // Their rows show only under Ultra mode: off, what they hold is not
+        // held against Save.
+        const std::string& text = field == SettingsField::UltraAccept ? ultraAccept : ultraAcceptSampled;
+        if (ultra && !trimmed(text).empty() && !L::ultraAcceptOf(text))
+            return "Enter K,A such as 3,0.1 (K from 0 to " + std::to_string(L::kUltraAcceptTopKMax)
+                 + ", A above 0 up to 1), 0 for off, or leave it empty.";
+        return {};
+    }
     case SettingsField::W4File: {
         const std::string path = unquoted(w4File);
         if (path.empty())
@@ -467,26 +482,14 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& side
             return tooLong();
         return {};
     }
-    case SettingsField::BuildInfo: {
-        const std::string info = trimmed(buildInfo);
-        if (hasControl(info))
-            return "Enter one line of text.";
-        if (static_cast<int>(info.size()) > L::kTextMaxLength)
-            return tooLong();
-        return {};
-    }
     case SettingsField::Lan:
     case SettingsField::PromptK8:
     case SettingsField::Images:
     case SettingsField::ImageFetch:
-    case SettingsField::LateSystemAsUser:
+    case SettingsField::ImageFetchPrivate:
+    case SettingsField::UnknownCallsAsText:
     case SettingsField::PromptChunk:
     case SettingsField::Kv8:
-    case SettingsField::PromptR16:
-    case SettingsField::PromptHc2:
-    case SettingsField::PromptGdnc:
-    case SettingsField::PromptK4x2:
-    case SettingsField::PromptA16:
     case SettingsField::PromptK8Min:
     case SettingsField::CopyWide:
     case SettingsField::SnapStride:
@@ -495,13 +498,11 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& side
     case SettingsField::NgramSsd:
     case SettingsField::W4:
     case SettingsField::PromptSliceMs:
+    case SettingsField::AgentSliceMs:
     case SettingsField::Ultra:
     case SettingsField::Gdn16:
-    case SettingsField::BlockVerify:
     case SettingsField::K8Tma:
     case SettingsField::Qfuse:
-    case SettingsField::Hc2Level:
-    case SettingsField::Sel8:
     case SettingsField::PickParts:
         return {};
     }
@@ -520,6 +521,15 @@ std::string SettingsForm::caution(SettingsField field) const
         && promptSliceMs != L::kPromptSliceMs)
         return "settings.json sets " + std::to_string(promptSliceMs) + " ms rather than "
              + std::to_string(L::kPromptSliceMs) + "; kept while this is on.";
+    if (field == SettingsField::AgentSliceMs && agentSlices) {
+        // The server gives agents their own slice only where it is the
+        // longer one.
+        if (sliceOf(promptSlices, promptSliceMs) >= sliceOf(agentSlices, agentSliceMs))
+            return "No effect while \"Agents: read long prompts in slices\" is on.";
+        if (agentSliceMs > 0 && agentSliceMs != L::kPromptSliceMs)
+            return "settings.json sets " + std::to_string(agentSliceMs) + " ms rather than "
+                 + std::to_string(L::kPromptSliceMs) + "; kept while this is on.";
+    }
     return {};
 }
 
@@ -574,6 +584,7 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     s.promptK8 = promptK8 == "on" || promptK8 == "off" ? promptK8 : std::string();
     s.images = images;
     s.imageFetch = imageFetch;
+    s.imageFetchPrivate = imageFetchPrivate;
     const auto optional = [this, &ok](SettingsField field, const std::string& text, auto& target) {
         if (!ok(field))
             return;
@@ -588,21 +599,16 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     optional(SettingsField::AnswerRoom, answerRoom, s.answerRoom);
     if (ok(SettingsField::Alias))
         s.alias = trimmed(alias);
-    if (ok(SettingsField::BuildInfo))
-        s.buildInfo = trimmed(buildInfo);
-    s.lateSystemAsUser = lateSystemAsUser;
+    s.unknownCallsAsText = unknownCallsAsText;
     s.promptChunk = chunkOf(largePromptChunks, promptChunk);
     s.kv8 = kv8;
-    s.promptR16 = promptR16;
-    s.promptHc2 = promptHc2;
-    s.promptGdnc = promptGdnc;
-    s.promptK4x2 = promptK4x2;
-    s.promptA16 = promptA16;
     s.promptK8Min = shortPromptsK8 ? std::optional<int>(0) : std::nullopt;
     s.copyWide = copyWide;
     s.snapStride = snapStride;
     if (ok(SettingsField::HostCacheGib))
         s.hostCacheGib = trimmed(hostCacheGib).empty() ? 0.0 : *decimalNumber(hostCacheGib);
+    if (ok(SettingsField::CopyCorpusMib))
+        s.copyCorpusMib = trimmed(copyCorpusMib).empty() ? 0 : static_cast<int>(*wholeNumber(copyCorpusMib));
     s.qsaKey16 = qsaKey16;
     optional(SettingsField::Snapshots, snapshots, s.snapshots);
     s.tablesGpu = tablesGpu;
@@ -614,16 +620,22 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     else if (inRange(ngramCacheMib, L::kNgramCacheMibMin, L::kNgramCacheMibMax))
         s.ngramCacheMib = static_cast<int>(*wholeNumber(ngramCacheMib));
     s.newDefaults = newDefaults;
-    // The number settings.json had while the switch says the same of it;
-    // the switch's own once it is turned on from off.
-    s.promptSliceMs = !promptSlices ? 0 : promptSliceMs > 0 ? promptSliceMs : L::kPromptSliceMs;
+    s.promptSliceMs = sliceOf(promptSlices, promptSliceMs);
+    s.agentSliceMs = sliceOf(agentSlices, agentSliceMs);
     s.ultra = ultra;
     s.gdn16 = gdn16;
-    s.blockVerify = blockVerify;
+    // An acceptance the server takes, as it is given it, or none; anything
+    // else (typed, then Ultra mode turned off) keeps what `base` has.
+    const auto acceptance = [](const std::string& text, std::string& target) {
+        if (trimmed(text).empty())
+            target.clear();
+        else if (const std::optional<std::string> taken = L::ultraAcceptOf(text))
+            target = *taken;
+    };
+    acceptance(ultraAccept, s.ultraAccept);
+    acceptance(ultraAcceptSampled, s.ultraAcceptSampled);
     s.k8Tma = k8Tma;
     s.qfuse = qfuse;
-    s.hc2Level = hc2Level3 ? 3 : 2;
-    s.sel8 = sel8V3 ? "v3" : "v1";
     s.pickParts = pickParts;
     return s;
 }
@@ -635,24 +647,20 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::TrustedOrigins: return "--trusted-origin";
     case SettingsField::Images: return "--no-vision";
     case SettingsField::ImageFetch: return "--no-image-fetch";
+    case SettingsField::ImageFetchPrivate: return "--image-fetch-private";
     case SettingsField::ImageMaxPixels: return "--image-max-pixels";
     case SettingsField::ImageCacheMib: return "--image-cache-mib";
     case SettingsField::ThinkingLoop: return "--thinking-loop";
     case SettingsField::AnswerRoom: return "--answer-room";
     case SettingsField::Alias: return "--alias";
-    case SettingsField::BuildInfo: return "--build-info";
-    case SettingsField::LateSystemAsUser: return "--late-system-as-user";
+    case SettingsField::UnknownCallsAsText: return "--unknown-calls-as-text";
     case SettingsField::PromptChunk: return "--prompt-chunk";
     case SettingsField::Kv8: return "--kv8";
-    case SettingsField::PromptR16: return "--prompt-r16";
-    case SettingsField::PromptHc2: return "--prompt-hc2";
-    case SettingsField::PromptGdnc: return "--prompt-gdnc";
-    case SettingsField::PromptK4x2: return "--prompt-k4x2";
-    case SettingsField::PromptA16: return "--prompt-a16";
     case SettingsField::PromptK8Min: return "--prompt-k8-min";
     case SettingsField::CopyWide: return "--copy-wide";
     case SettingsField::SnapStride: return "--snap-stride";
     case SettingsField::HostCacheGib: return "--host-cache-gib";
+    case SettingsField::CopyCorpusMib: return "--copy-corpus";
     case SettingsField::QsaKey16: return "--qsa-key16";
     case SettingsField::Snapshots: return "--snapshots";
     case SettingsField::TablesGpu: return "--tables-gpu";
@@ -660,14 +668,14 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::NgramCacheMib: return "--ngram-cache-mib";
     case SettingsField::W4: return "--no-w4";
     case SettingsField::PromptSliceMs: return "--prompt-slice-ms";
+    case SettingsField::AgentSliceMs: return "--agent-slice-ms";
     case SettingsField::Ultra: return "--ultra";
     // What its switch exists to say: the 32-bit state under Ultra mode.
     case SettingsField::Gdn16: return "--no-gdn16";
-    case SettingsField::BlockVerify: return "--block-verify";
+    case SettingsField::UltraAccept: return "--ultra-accept";
+    case SettingsField::UltraAcceptSampled: return "--ultra-accept-sampled";
     case SettingsField::K8Tma: return "--no-k8-tma";
     case SettingsField::Qfuse: return "--no-qfuse";
-    case SettingsField::Hc2Level: return "--hc2-level";
-    case SettingsField::Sel8: return "--sel8";
     case SettingsField::PickParts: return "--no-pick-parts";
     default: return "";
     }
@@ -682,16 +690,14 @@ const std::vector<SettingsField>& SettingsForm::allFields()
         SettingsField::TablesGpu,      SettingsField::NgramSsd,     SettingsField::NgramCacheMib,
         SettingsField::W4,             SettingsField::W4File,
         SettingsField::PromptK8,       SettingsField::PromptChunk,  SettingsField::Kv8,
-        SettingsField::PromptR16,      SettingsField::PromptHc2,    SettingsField::PromptGdnc,
-        SettingsField::PromptK4x2,     SettingsField::PromptA16,    SettingsField::PromptK8Min,
-        SettingsField::CopyWide,       SettingsField::SnapStride,   SettingsField::HostCacheGib,
-        SettingsField::QsaKey16,       SettingsField::PromptSliceMs, SettingsField::Ultra,
-        SettingsField::Gdn16,          SettingsField::BlockVerify,  SettingsField::K8Tma,
-        SettingsField::Qfuse,          SettingsField::Hc2Level,     SettingsField::Sel8,
-        SettingsField::PickParts,      SettingsField::Images,       SettingsField::ImageFetch,
+        SettingsField::PromptK8Min,    SettingsField::CopyWide,     SettingsField::SnapStride,
+        SettingsField::HostCacheGib,   SettingsField::CopyCorpusMib, SettingsField::QsaKey16,
+        SettingsField::PromptSliceMs,  SettingsField::AgentSliceMs, SettingsField::Ultra,
+        SettingsField::Gdn16,          SettingsField::UltraAccept,  SettingsField::UltraAcceptSampled,
+        SettingsField::K8Tma,          SettingsField::Qfuse,        SettingsField::PickParts,
+        SettingsField::Images,         SettingsField::ImageFetch,   SettingsField::ImageFetchPrivate,
         SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib, SettingsField::ThinkingLoop,
-        SettingsField::AnswerRoom,     SettingsField::Alias,        SettingsField::BuildInfo,
-        SettingsField::LateSystemAsUser,
+        SettingsField::AnswerRoom,     SettingsField::Alias,        SettingsField::UnknownCallsAsText,
     };
     return fields;
 }
@@ -700,16 +706,14 @@ namespace {
 
 // The Performance card's switches, as one value to compare and to set.
 struct PerformanceSwitches {
-    bool promptK8, largePromptChunks, kv8, promptR16, promptHc2, promptGdnc, promptK4x2, promptA16,
-        shortPromptsK8, copyWide, snapStride, qsaKey16;
+    bool promptK8, largePromptChunks, kv8, shortPromptsK8, copyWide, snapStride, qsaKey16;
     bool operator==(const PerformanceSwitches&) const = default;
 };
 
 PerformanceSwitches switchesOf(const SettingsForm& f)
 {
-    return { f.promptK8 != "off", f.largePromptChunks, f.kv8, f.promptR16, f.promptHc2,
-             f.promptGdnc, f.promptK4x2, f.promptA16, f.shortPromptsK8, f.copyWide,
-             f.snapStride, f.qsaKey16 };
+    return { f.promptK8 != "off", f.largePromptChunks, f.kv8, f.shortPromptsK8, f.copyWide, f.snapStride,
+             f.qsaKey16 };
 }
 
 // The preset for the server and the tables `form` is for.
@@ -721,8 +725,7 @@ PerformanceSwitches switchesFor(PerformancePreset preset, const SettingsForm& fo
     case PerformancePreset::Reading:
         // Everything that reads prompts faster; the 8-bit path for short
         // prompts too is for testing, so it stays off.
-        s.promptK8 = s.largePromptChunks = s.kv8 = s.promptR16 = s.promptHc2 = s.promptGdnc =
-            s.promptK4x2 = s.promptA16 = s.snapStride = true;
+        s.promptK8 = s.largePromptChunks = s.kv8 = s.snapStride = true;
         break;
     case PerformancePreset::Writing:
         s.qsaKey16 = true;
@@ -731,7 +734,7 @@ PerformanceSwitches switchesFor(PerformancePreset preset, const SettingsForm& fo
         s.copyWide = s.qsaKey16 = true;
         break;
     case PerformancePreset::Everything:
-        s = { true, true, true, true, true, true, true, true, true, true, true, true };
+        s = { true, true, true, true, true, true, true };
         break;
     case PerformancePreset::Default:
     case PerformancePreset::Custom:
@@ -761,11 +764,6 @@ void SettingsForm::applyPerformancePreset(PerformancePreset preset)
     promptK8 = s.promptK8 ? std::string() : std::string("off");
     largePromptChunks = s.largePromptChunks;
     kv8 = s.kv8;
-    promptR16 = s.promptR16;
-    promptHc2 = s.promptHc2;
-    promptGdnc = s.promptGdnc;
-    promptK4x2 = s.promptK4x2;
-    promptA16 = s.promptA16;
     shortPromptsK8 = s.shortPromptsK8;
     copyWide = s.copyWide;
     snapStride = s.snapStride;

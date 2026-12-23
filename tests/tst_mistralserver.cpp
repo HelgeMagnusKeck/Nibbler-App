@@ -178,6 +178,17 @@ NIBBLER_TEST_CASE(theSettingsGoThereAndBack)
     s.allowedHosts = { "box.local" };
     s.trustedOrigins = { "*" };
     s.buildInfo = "mine";
+    s.mtpAuto = true;
+    s.copyWide = true;
+    s.expertS2 = false;
+    s.ctxStrict = true;
+    s.trunk4Skip = "0-2,38-39";
+    s.unknownCallsAsText = true;
+    s.vision = false;
+    s.imageFetch = false;
+    s.imageFetchPrivate = true;
+    s.imageSize = 1024;
+    s.imageCacheMib = 64;
     std::string warning;
     const MistralSettings back = MistralSettings::fromJson(s.toJson(), &warning);
     NIBBLER_COMPARE(back, s);
@@ -232,18 +243,33 @@ NIBBLER_TEST_CASE(theServersChecksAreTheSettingsChecks)
     s.trunk4 = true;
     s.trunk4Groups = "gdp,nope";
     s.trunk4File = "C:/nowhere/trunk.safetensors";
+    s.trunk4Skip = "0-2,40";
+    s.imageSize = 2000;
+    s.imageCacheMib = 8;
     problems = mistralProblems(s);
     std::vector<std::string> fields;
     for (const MistralProblem& p : problems)
         fields.push_back(p.field);
-    for (const char* field : { "ctx", "slots", "mtp", "copy", "snapshots", "promptA8", "trunk4Groups", "trunk4File" })
+    for (const char* field : { "ctx", "slots", "mtp", "copy", "snapshots", "promptA8", "trunk4Groups", "trunk4File",
+                               "trunk4Skip", "imageSize", "imageCacheMib" })
         NIBBLER_VERIFY(std::find(fields.begin(), fields.end(), field) != fields.end());
-    NIBBLER_COMPARE(fields.size(), size_t(8));
-    // Copy drafts off is 0; the groups' "all" is all of them.
+    NIBBLER_COMPARE(fields.size(), size_t(11));
+    // Copy drafts off is 0; the groups' "all" is all of them; blocks as
+    // the server's parse_blocks takes them.
     s = MistralSettings();
     s.copy = 0;
     s.trunk4 = true;
     s.trunk4Groups = "all";
+    s.trunk4Skip = "0-2,12,13,38-39";
+    s.imageSize = 28;
+    s.imageCacheMib = 65536;
+    NIBBLER_VERIFY(mistralProblems(s).empty());
+    for (const char* wrong : { "2-1", "a", "1,,2", "0-", "-3", "1 2", "100" }) {
+        s.trunk4Skip = wrong;
+        NIBBLER_COMPARE(mistralProblems(s).size(), size_t(1));
+    }
+    // Without the 4-bit trunk its blocks are not passed, nor checked.
+    s.trunk4 = false;
     NIBBLER_VERIFY(mistralProblems(s).empty());
 }
 
@@ -287,6 +313,71 @@ NIBBLER_TEST_CASE(theCommandLineFollowsTheStartScriptsRules)
     NIBBLER_VERIFY(contains(forLog, "--api-key (hidden)"));
     NIBBLER_VERIFY(!contains(forLog, "a key"));
     NIBBLER_VERIFY(contains(forLog, "\"" + Paths::toNative("D:/side files/trunk-nvfp4.safetensors") + "\""));
+}
+
+// The options of 2026-12-23 (0.4.13), each only where it acts.
+NIBBLER_TEST_CASE(theNewerOptionsGoOnlyWhereTheyAct)
+{
+    const auto line = [](const MistralSettings& s) {
+        return joined(MistralCommand::arguments(s, kModels, ServerOptions())) + " ";
+    };
+    MistralSettings s;
+    const std::string defaults = line(s);
+    for (const char* never : { "--copy-wide", "--mtp-auto", "--no-expert-s2", "--ctx-strict", "--trunk4-skip",
+                               "--unknown-calls-as-text", "--no-vision", "--no-image-fetch", "--image-fetch-private",
+                               "--image-size", "--image-cache-mib" })
+        NIBBLER_VERIFY(!contains(defaults, never));
+
+    // Wide copy rounds with 16 copy drafts or more.
+    s.copyWide = true;
+    NIBBLER_VERIFY(contains(line(s), "--copy 32 --copy-wide 128 "));
+    s.copy = 16;
+    NIBBLER_VERIFY(contains(line(s), "--copy 16 --copy-wide 128 "));
+    s.copy = 15;
+    NIBBLER_VERIFY(!contains(line(s), "--copy-wide"));
+    s.copy = 0;
+    NIBBLER_VERIFY(!contains(line(s), "--copy-wide"));
+
+    // MTP drafts as they pay, with MTP; the 2-bit scales off, with the
+    // sparse experts.
+    s = MistralSettings();
+    s.mtpAuto = true;
+    s.expertS2 = false;
+    NIBBLER_VERIFY(contains(line(s), "--mtp 1 --mtp-hot 32768 --mtp-auto "));
+    NIBBLER_VERIFY(contains(line(s), "--moe-sparse --no-expert-s2 "));
+    s.mtp = 0;
+    s.moeSparse = false;
+    NIBBLER_VERIFY(!contains(line(s), "--mtp-auto"));
+    NIBBLER_VERIFY(!contains(line(s), "--no-expert-s2"));
+
+    // The blocks left out, with the 4-bit trunk.
+    s = MistralSettings();
+    s.trunk4Skip = " 0-2,12 ";
+    NIBBLER_VERIFY(!contains(line(s), "--trunk4-skip"));
+    s.trunk4 = true;
+    NIBBLER_VERIFY(contains(line(s), "--trunk4-skip 0-2,12 "));
+
+    // The exact context and the unknown tool calls: on or not.
+    s = MistralSettings();
+    s.ctxStrict = true;
+    s.unknownCallsAsText = true;
+    NIBBLER_VERIFY(contains(line(s), "--ctx-strict "));
+    NIBBLER_VERIFY(contains(line(s), "--unknown-calls-as-text "));
+
+    // Pictures: their options only with pictures on, private addresses
+    // only with fetching on.
+    s = MistralSettings();
+    s.imageFetchPrivate = true;
+    s.imageSize = 1024;
+    s.imageCacheMib = 64;
+    NIBBLER_VERIFY(contains(line(s), "--image-fetch-private --image-size 1024 --image-cache-mib 64 "));
+    s.imageFetch = false;
+    NIBBLER_VERIFY(contains(line(s), "--no-image-fetch --image-size 1024"));
+    NIBBLER_VERIFY(!contains(line(s), "--image-fetch-private"));
+    s.vision = false;
+    NIBBLER_VERIFY(contains(line(s), "--no-vision "));
+    for (const char* never : { "--no-image-fetch", "--image-size", "--image-cache-mib" })
+        NIBBLER_VERIFY(!contains(line(s), never));
 }
 
 NIBBLER_TEST_CASE(theTmaTilesAreTurnedOffOnlyWhereTheyAct)
@@ -590,6 +681,45 @@ NIBBLER_TEST_CASE(theTmaSwitchGoesOnlyToAServerThatTakesIt)
         const std::string log = two.logOfMistral();
         NIBBLER_VERIFY(contains(log, "--prompt-a8 [2] --prompt-moe4") != newer);
         NIBBLER_COMPARE(contains(log, "--prompt-a8 [2] --no-k8-tma --prompt-moe4"), newer);
+        controller.stop();
+        NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    }
+}
+
+// The options of 2026-12-23 go to a server that lists them (the stand-in
+// as that build: fake-nano says current) and to no other: it ends with 2
+// at an option it does not know, so running is the proof.
+NIBBLER_TEST_CASE(theNewerOptionsGoOnlyToAServerThatTakesThem)
+{
+    for (const bool newer : { false, true }) {
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        two.setUpMistral();
+        if (newer)
+            writeText(two.nanoFolder + "/bin/fake-nano", "current");
+        two.settings.server()->setServerKind("mistral");
+        ServerController controller(two.settings.server());
+        MistralSettings s = controller.mistralSettings();
+        s.mtpAuto = true;
+        s.expertS2 = false;
+        s.ctxStrict = true;
+        s.unknownCallsAsText = true;
+        s.imageFetchPrivate = true;
+        s.imageSize = 1024;
+        s.imageCacheMib = 64;
+        if (newer)
+            s.copyWide = true;
+        NIBBLER_VERIFY(controller.saveMistralSettings(s));
+        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+        NIBBLER_COMPARE(controller.serverOptions().supports("--mtp-auto"), newer);
+        controller.start();
+        NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+        two.track(controller);
+        const std::string log = two.logOfMistral();
+        for (const char* option : { "--mtp-auto", "--no-expert-s2", "--ctx-strict", "--unknown-calls-as-text",
+                                    "--image-fetch-private", "--image-size [1024]", "--image-cache-mib [64]" })
+            NIBBLER_COMPARE(contains(log, option), newer);
+        NIBBLER_COMPARE(contains(log, "--copy-wide [128]"), newer);
         controller.stop();
         NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
     }

@@ -136,6 +136,9 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         // Without pictures the server has no use for these.
         if (!s.imageFetch)
             flag("--no-image-fetch");
+        // Nor for the addresses links may lead to without fetching them.
+        else if (s.imageFetchPrivate)
+            flag("--image-fetch-private");
         if (s.imageMaxPixels)
             add("--image-max-pixels", std::to_string(*s.imageMaxPixels));
         if (s.imageCacheMib)
@@ -145,50 +148,20 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         add("--thinking-loop", std::to_string(*s.thinkingLoop));
     if (s.answerRoom)
         add("--answer-room", std::to_string(*s.answerRoom));
-    if (s.lateSystemAsUser)
-        flag("--late-system-as-user");
+    if (s.unknownCallsAsText)
+        flag("--unknown-calls-as-text");
     for (const std::string& host : s.allowedHosts)
         add("--allowed-host", host);
     for (const std::string& origin : s.trustedOrigins)
         add("--trusted-origin", origin);
-    if (!s.buildInfo.empty())
-        add("--build-info", s.buildInfo);
     if (s.promptChunk > 0)
         add("--prompt-chunk", std::to_string(s.promptChunk));
     // A server with the newer defaults is told what differs from them; an
     // older one, whose switches are all off by default, what is on.
     const bool newDefaults = options.newDefaults();
     const ServerSettings d = ServerSettings::defaultsFor(newDefaults, s.tablesGpu);
-    if (newDefaults) {
-        if (!s.kv8)
-            flag("--no-kv8");
-        if (!s.promptR16)
-            flag("--no-prompt-r16");
-        if (!s.promptHc2)
-            flag("--no-prompt-hc2");
-        if (!s.promptGdnc)
-            flag("--no-prompt-gdnc");
-    } else {
-        if (s.kv8)
-            flag("--kv8");
-        if (s.promptR16) {
-            flag("--prompt-r16");
-            // The faster hyper-connection kernels read the 16-bit streams:
-            // without those the server has no use for the option.
-            if (s.promptHc2)
-                flag("--prompt-hc2");
-        }
-        if (s.promptGdnc)
-            flag("--prompt-gdnc");
-    }
-    // On is the default from 0.4.2; said anyway, so that 0.4.1 runs it too.
-    // Off where the server cannot be told: one up to 0.4.1 is off already.
-    if (s.promptK4x2)
-        flag("--prompt-k4x2");
-    else
-        flag("--no-prompt-k4x2");
-    if (s.promptA16 != d.promptA16)
-        flag(s.promptA16 ? "--prompt-a16" : "--no-prompt-a16");
+    if (s.kv8 != d.kv8)
+        flag(s.kv8 ? "--kv8" : "--no-kv8");
     if (s.promptK8Min)
         add("--prompt-k8-min", std::to_string(*s.promptK8Min));
     if (s.copyWide != d.copyWide)
@@ -205,6 +178,8 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         flag("--tables-gpu");
     if (s.promptSliceMs > 0)
         add("--prompt-slice-ms", std::to_string(s.promptSliceMs));
+    if (s.agentSliceMs > 0)
+        add("--agent-slice-ms", std::to_string(s.agentSliceMs));
     // The cache's size means nothing without the table on the SSD; at the
     // server's own size it is not said.
     if (s.ngramSsd) {
@@ -213,30 +188,29 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
             add("--ngram-cache-mib", std::to_string(*s.ngramCacheMib));
     }
     // The kernel forms of 2026-12-21, on by default: only a way back to
-    // the form before one is said, to a server that takes it. The level
-    // of the faster hyper-connections is said with them off too, as the
-    // start scripts say it: the server then does nothing with it.
+    // the form before one is said, to a server that takes it.
     if (!s.k8Tma)
         flag("--no-k8-tma");
     if (!s.qfuse)
         flag("--no-qfuse");
-    if (s.hc2Level == 2)
-        add("--hc2-level", "2");
-    if (s.sel8 == "v1")
-        add("--sel8", "v1");
     if (!s.pickParts)
         flag("--no-pick-parts");
-    // Ultra mode, the 16-bit state and block verification, as the start
-    // scripts pass them: each only where settings.json sets it and the
-    // server takes it (its master of 2026-12-22, after 0.4.11). The state
-    // is said either way with or without Ultra mode, as the scripts say
-    // it: a file then starts the same server from either.
+    // Ultra mode and the 16-bit state, as the start scripts pass them:
+    // each only where settings.json sets it and the server takes it (its
+    // master of 2026-12-22, after 0.4.11). The state is said either way
+    // with or without Ultra mode, as the scripts say it: a file then
+    // starts the same server from either.
     if (s.gdn16)
         flag(*s.gdn16 ? "--gdn16" : "--no-gdn16");
-    if (s.ultra)
+    // Its acceptances only with it: alone the server ignores them, and
+    // says so in its log.
+    if (s.ultra) {
         flag("--ultra");
-    if (s.blockVerify)
-        flag(*s.blockVerify ? "--block-verify" : "--no-block-verify");
+        if (!s.ultraAccept.empty())
+            add("--ultra-accept", s.ultraAccept);
+        if (!s.ultraAcceptSampled.empty())
+            add("--ultra-accept-sampled", s.ultraAcceptSampled);
+    }
     // The copy corpus and the scale codes (after Ultra mode, the same
     // day), as the start scripts pass them: the corpus only above 0, the
     // codes only off, where the server takes it.
@@ -380,31 +354,23 @@ std::vector<std::string> leftOut(const ServerSettings& settings, const ServerOpt
     everything.known = true;
     // Of the server's generation: the newer defaults' off switches.
     if (options.newDefaults())
-        for (const char* flag : { "--no-kv8", "--no-prompt-a16", "--no-prompt-gdnc", "--no-prompt-hc2",
-                                  "--no-prompt-r16", "--no-qsa-key16" })
+        for (const char* flag : { "--no-kv8", "--no-qsa-key16" })
             everything.flags.push_back(flag);
     for (const char* flag :
-         { "--alias", "--allowed-host", "--answer-room", "--api-key", "--build-info", "--copy-wide",
-           "--ctx", "--host", "--host-cache-gib", "--image-cache-mib", "--image-max-pixels",
-           "--kv-gib", "--kv8", "--late-system-as-user", "--model-dir", "--models", "--ngram-cache-mib",
-           "--ngram-ssd", "--no-image-fetch",
-           "--no-prompt-k4x2", "--no-vision", "--no-w4", "--port", "--prompt-a16", "--prompt-chunk",
-           "--prompt-gdnc", "--prompt-hc2", "--prompt-k4x2", "--prompt-k8-min", "--prompt-r16",
-           "--prompt-slice-ms", "--qsa-key16", "--slots", "--snap-stride", "--snapshots", "--tables-gpu", "--thinking-loop",
-           "--trusted-origin", "--w4-file", "--no-k8-tma", "--no-qfuse", "--hc2-level", "--sel8",
-           "--no-pick-parts", "--gdn16", "--no-gdn16", "--ultra", "--block-verify", "--no-block-verify",
-           "--copy-corpus", "--no-sc5" })
+         { "--alias", "--allowed-host", "--answer-room", "--api-key", "--copy-wide", "--ctx", "--host",
+           "--host-cache-gib", "--image-cache-mib", "--image-max-pixels", "--kv-gib", "--kv8", "--model-dir",
+           "--models", "--ngram-cache-mib", "--ngram-ssd", "--no-image-fetch", "--no-vision", "--no-w4", "--port",
+           "--prompt-chunk", "--prompt-k8-min", "--prompt-slice-ms", "--qsa-key16", "--slots", "--snap-stride",
+           "--snapshots", "--tables-gpu", "--thinking-loop", "--trusted-origin", "--w4-file", "--no-k8-tma",
+           "--no-qfuse", "--no-pick-parts", "--gdn16", "--no-gdn16", "--ultra", "--copy-corpus", "--no-sc5",
+           "--image-fetch-private", "--unknown-calls-as-text", "--agent-slice-ms", "--ultra-accept",
+           "--ultra-accept-sampled" })
         everything.flags.push_back(flag);
     std::sort(everything.flags.begin(), everything.flags.end());
 
     std::vector<std::string> out;
     for (const Argument& argument : build(ServerLayout(), settings, everything, true)) {
-        // The two-term experts are on by default, so not said either way: a
-        // server without --no-prompt-k4x2 (up to 0.4.1) runs off anyway, and
-        // one without --prompt-k4x2 (before 0.4.1) has no such setting to
-        // miss -- else every start of one with the defaults would warn.
-        if (argument.option == "--models" || argument.option == "--prompt-k4x2"
-            || argument.option == "--no-prompt-k4x2" || options.supports(argument.option))
+        if (argument.option == "--models" || options.supports(argument.option))
             continue;
         if (std::find(out.begin(), out.end(), argument.option) == out.end())
             out.push_back(argument.option);

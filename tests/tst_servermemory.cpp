@@ -412,7 +412,7 @@ NIBBLER_TEST_CASE(theSetupsChoiceOfTheSettingsFor64Gb)
     network.port = 9000;
     network.apiKey = "key";
     network.modelDir = "D:\\Models\\Qwen";
-    network.promptR16 = true;
+    network.snapStride = true;
     choice = ServerMemory::sixtyFourGb(network, newestServer());
     NIBBLER_VERIFY(!choice.own);
     NIBBLER_VERIFY(choice.settings == ServerMemory::sixtyFourGbSettings(network));
@@ -976,7 +976,7 @@ NIBBLER_TEST_CASE(theSettingsFor64GbOfAServerWithTheNewerDefaults)
     NIBBLER_VERIFY(out.newDefaults);
     NIBBLER_VERIFY(out.tablesGpu && out.kv8);
     NIBBLER_VERIFY(!out.copyWide && !out.qsaKey16);
-    NIBBLER_VERIFY(out.promptR16 && out.snapStride);
+    NIBBLER_VERIFY(out.snapStride);
     NIBBLER_COMPARE(out.ctx, 81920);
 
     ServerSettings narrow = saved;

@@ -39,6 +39,11 @@ std::string tokensPerSecond(double value);
 // A whole number with a thousands separator: "1,234,567".
 std::string count(int64_t value);
 
+// A context length as the settings pages' sliders say it: a step's name
+// ("4K", "192K", "1M") where it is a whole number of K or M tokens, else
+// the number itself ("100,000").
+std::string contextLength(int64_t tokens);
+
 // The server's state in a few words, for the flyout's and the page's
 // heading: "Running", "Stopped", "Loading the model", "Stopping",
 // "Not running" (failed: see statusDetail()).

@@ -142,7 +142,6 @@ bool isNetworkField(SettingsField field)
 const std::vector<SettingsField>& kernelForms()
 {
     static const std::vector<SettingsField> fields = { SettingsField::K8Tma, SettingsField::Qfuse,
-                                                       SettingsField::Hc2Level, SettingsField::Sel8,
                                                        SettingsField::PickParts };
     return fields;
 }
@@ -152,18 +151,34 @@ bool isKernelForm(SettingsField field)
     return std::find(kernelForms().begin(), kernelForms().end(), field) != kernelForms().end();
 }
 
-// Ultra mode, its 16-bit state and block verification (2026-12-22),
-// which only a server with them takes (FAKE_NIBBLER_HELP=ultra or corpus).
+// Ultra mode, its 16-bit state and its acceptances (2026-12-22), which
+// only a server with them takes (FAKE_NIBBLER_HELP=ultra, corpus or
+// agents).
 bool isUltraOption(SettingsField field)
 {
-    return field == SettingsField::Ultra || field == SettingsField::Gdn16 || field == SettingsField::BlockVerify;
+    return field == SettingsField::Ultra || field == SettingsField::Gdn16 || field == SettingsField::UltraAccept
+        || field == SettingsField::UltraAcceptSampled;
+}
+
+// Ultra mode's parts: their rows only while it is on.
+bool isUltraPart(SettingsField field)
+{
+    return isUltraOption(field) && field != SettingsField::Ultra;
+}
+
+// The copy corpus (FAKE_NIBBLER_HELP=corpus or agents) and the options of
+// 2026-12-23 (agents).
+bool isCorpusOrLater(SettingsField field)
+{
+    return field == SettingsField::CopyCorpusMib || field == SettingsField::AgentSliceMs
+        || field == SettingsField::ImageFetchPrivate || field == SettingsField::UnknownCallsAsText;
 }
 
 // Whether the newest released server's options (the fake unset, 0.4.8's)
 // leave the row's setting out.
 bool takenOnlyByNewer(SettingsField field)
 {
-    return isKernelForm(field) || isUltraOption(field);
+    return isKernelForm(field) || isUltraOption(field) || isCorpusOrLater(field);
 }
 
 // The fields this page has a row for, in its order.
@@ -257,11 +272,6 @@ const char* const kSaved = R"({
   "promptK8": "on",
   "promptChunk": 16384,
   "kv8": true,
-  "promptR16": true,
-  "promptHc2": true,
-  "promptGdnc": true,
-  "promptK4x2": true,
-  "promptA16": true,
   "promptK8Min": 0,
   "copyWide": 128,
   "snapStride": 8192,
@@ -308,7 +318,6 @@ NIBBLER_TEST_CASE(itShowsWhatSettingsJsonSays)
     NIBBLER_VERIFY(page.form().lan);
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Images)->isOn());
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::ImageFetch)->isOn());
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::LateSystemAsUser)->isOn());
     // 0 is a value, not the default.
     NIBBLER_COMPARE(page.textField(SettingsField::ThinkingLoop)->text(), std::string("0"));
     NIBBLER_COMPARE(page.textField(SettingsField::AnswerRoom)->text(), std::string());
@@ -318,11 +327,6 @@ NIBBLER_TEST_CASE(itShowsWhatSettingsJsonSays)
     NIBBLER_COMPARE(page.form().promptK8, std::string("on"));
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptChunk)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Kv8)->isOn());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptR16)->isOn());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptHc2)->isOn());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptGdnc)->isOn());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptK4x2)->isOn());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptA16)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptK8Min)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::CopyWide)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::SnapStride)->isOn());
@@ -411,12 +415,10 @@ NIBBLER_TEST_CASE(untilTheServerHasAnswered_itsOwnRowsWait)
     MainThread::drain();
     for (const SettingsField field : pageFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
-        // All on but the faster hyper-connections, which wait for the
-        // 16-bit streams, off by default; nothing said under any row --
-        // but the kernel forms' and Ultra mode's, which this server
-        // (0.4.8's options) does not take.
-        NIBBLER_COMPARE(page.row(field)->isEnabled(),
-                        field != SettingsField::PromptHc2 && !takenOnlyByNewer(field));
+        // All on, nothing said under any row -- but the kernel forms', Ultra
+        // mode's and the later ones', which this server (0.4.8's options)
+        // does not take.
+        NIBBLER_COMPARE(page.row(field)->isEnabled(), !takenOnlyByNewer(field));
         NIBBLER_COMPARE(page.rowMessage(field),
                         takenOnlyByNewer(field)
                             ? std::string("The server installed does not take this setting; a newer one does.")
@@ -436,17 +438,16 @@ NIBBLER_TEST_CASE(anOldServersMissingSettingsAreOff)
     for (const SettingsField field : { SettingsField::Images, SettingsField::ImageFetch,
                                        SettingsField::ImageMaxPixels,
                                        SettingsField::ImageCacheMib, SettingsField::PromptChunk,
-                                       SettingsField::Kv8, SettingsField::PromptR16,
-                                       SettingsField::PromptHc2,
-                                       SettingsField::PromptGdnc, SettingsField::PromptK4x2,
-                                       SettingsField::PromptA16, SettingsField::PromptK8Min,
+                                       SettingsField::Kv8, SettingsField::PromptK8Min,
                                        SettingsField::CopyWide, SettingsField::SnapStride,
                                        SettingsField::HostCacheGib, SettingsField::QsaKey16,
                                        SettingsField::PromptSliceMs,
                                        SettingsField::Snapshots, SettingsField::TablesGpu,
                                        SettingsField::NgramSsd, SettingsField::K8Tma, SettingsField::Qfuse,
-                                       SettingsField::Hc2Level, SettingsField::Sel8, SettingsField::PickParts,
-                                       SettingsField::Ultra, SettingsField::Gdn16, SettingsField::BlockVerify }) {
+                                       SettingsField::PickParts, SettingsField::Ultra, SettingsField::Gdn16,
+                                       SettingsField::UltraAccept, SettingsField::UltraAcceptSampled,
+                                       SettingsField::CopyCorpusMib, SettingsField::AgentSliceMs,
+                                       SettingsField::ImageFetchPrivate, SettingsField::UnknownCallsAsText }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field), newer);
@@ -457,7 +458,7 @@ NIBBLER_TEST_CASE(anOldServersMissingSettingsAreOff)
                     std::string("The server installed does not take these settings; a newer one does."));
     for (const SettingsField field :
          { SettingsField::Slots, SettingsField::Alias, SettingsField::ThinkingLoop,
-           SettingsField::AnswerRoom, SettingsField::BuildInfo }) {
+           SettingsField::AnswerRoom }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(page.row(field)->isEnabled());
     }
@@ -568,15 +569,13 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
     // The options that act without the side file; those that need it are
     // in its section.
     const std::vector<SettingsField> performance = {
-        SettingsField::PromptChunk, SettingsField::Kv8,          SettingsField::CopyWide,
-        SettingsField::SnapStride,  SettingsField::HostCacheGib, SettingsField::QsaKey16,
-        SettingsField::PromptSliceMs, SettingsField::Ultra,  SettingsField::Gdn16,
-        SettingsField::BlockVerify,
+        SettingsField::PromptChunk,   SettingsField::Kv8,          SettingsField::CopyWide,
+        SettingsField::SnapStride,    SettingsField::HostCacheGib, SettingsField::CopyCorpusMib,
+        SettingsField::QsaKey16,      SettingsField::PromptSliceMs, SettingsField::AgentSliceMs,
+        SettingsField::Ultra,         SettingsField::Gdn16,        SettingsField::UltraAccept,
+        SettingsField::UltraAcceptSampled,
     };
-    const std::vector<SettingsField> prompts = {
-        SettingsField::PromptK8,   SettingsField::PromptR16, SettingsField::PromptHc2, SettingsField::PromptGdnc,
-        SettingsField::PromptK4x2, SettingsField::PromptA16, SettingsField::PromptK8Min,
-    };
+    const std::vector<SettingsField> prompts = { SettingsField::PromptK8, SettingsField::PromptK8Min };
     // Configuration: its rows, then the settings for 64 GB machines, a
     // part with a button rather than a setting of its own, last.
     {
@@ -606,10 +605,10 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
         }
     }
     checkCard("Pictures and videos", { SettingsField::Images, SettingsField::ImageFetch,
-                                       SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib });
+                                       SettingsField::ImageFetchPrivate, SettingsField::ImageMaxPixels,
+                                       SettingsField::ImageCacheMib });
     checkCard("Thinking", { SettingsField::ThinkingLoop, SettingsField::AnswerRoom });
-    checkCard("Compatibility", { SettingsField::Alias, SettingsField::BuildInfo,
-                                 SettingsField::LateSystemAsUser });
+    checkCard("Compatibility", { SettingsField::Alias, SettingsField::UnknownCallsAsText });
     // The cards in that order, Performance last.
     {
         std::vector<const Widget*> columns;
@@ -697,10 +696,11 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
     MainThread::drain();
     for (const SettingsField field : performance) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
-        // Ultra mode's rows are off, as this server (0.4.8's options) does
-        // not take them; the 16-bit state's is hidden while Ultra is off.
-        if (isUltraOption(field)) {
-            NIBBLER_COMPARE(shown(page.row(field)), field != SettingsField::Gdn16);
+        // Ultra mode's rows and the later ones are off, as this server
+        // (0.4.8's options) does not take them; Ultra mode's parts are
+        // hidden while it is off.
+        if (takenOnlyByNewer(field)) {
+            NIBBLER_COMPARE(shown(page.row(field)), !isUltraPart(field));
             NIBBLER_VERIFY(!page.row(field)->isEnabled());
             continue;
         }
@@ -714,19 +714,12 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
     }
     page.setSection(1);
     for (const SettingsField field : { SettingsField::W4, SettingsField::W4File, SettingsField::PromptK8,
-                                       SettingsField::PromptR16, SettingsField::PromptGdnc,
-                                       SettingsField::PromptK4x2, SettingsField::PromptA16,
                                        SettingsField::PromptK8Min }) {
         NIBBLER_DATA_ROW("W4 " + std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(shown(page.row(field)));
         NIBBLER_VERIFY(page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field), std::string());
     }
-    // The faster hyper-connections there too, off until the 16-bit streams
-    // are on (below), with nothing said under the row.
-    NIBBLER_VERIFY(shown(page.row(SettingsField::PromptHc2)));
-    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), std::string());
     // Closed again: hidden with the card.
     page.setSection(0);
     speedHead->setOpen(false);
@@ -936,10 +929,8 @@ NIBBLER_TEST_CASE(aFilesPromptK8OffShowsOff)
     NIBBLER_VERIFY(f.optionsKnown());
 }
 
-// The 16-bit streams, the chunked linear attention, the 16-bit attention
-// and the index copy, as the 8-bit cache (the two-term 4-bit experts, on
-// by default, below).
-NIBBLER_TEST_CASE(theReadingSwitchesAreSaved_andOffTakesTheirKeysOut)
+// The 16-bit index copy, as the 8-bit cache.
+NIBBLER_TEST_CASE(theIndexCopyIsSaved_andOffTakesTheKeyOut)
 {
     struct Row {
         SettingsField field;
@@ -947,9 +938,6 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreSaved_andOffTakesTheirKeysOut)
         bool ServerSettings::* flag;
     };
     const Row rows[] = {
-        { SettingsField::PromptR16, "promptR16", &ServerSettings::promptR16 },
-        { SettingsField::PromptGdnc, "promptGdnc", &ServerSettings::promptGdnc },
-        { SettingsField::PromptA16, "promptA16", &ServerSettings::promptA16 },
         { SettingsField::QsaKey16, "qsaKey16", &ServerSettings::qsaKey16 },
     };
     for (const Row& row : rows) {
@@ -980,154 +968,6 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreSaved_andOffTakesTheirKeysOut)
         NIBBLER_VERIFY(page.save());
         NIBBLER_VERIFY(!(f.saved().*row.flag));
         NIBBLER_VERIFY(readFile(f.settingsFile()).find(row.key) == std::string::npos);
-    }
-}
-
-// The faster hyper-connections read the 16-bit streams: their row is off
-// until those are on, as the pictures' rows are without pictures, and
-// comes back with what it was set to. On, the key is true; off, it goes.
-NIBBLER_TEST_CASE(theFasterHyperConnectionsNeedThe16BitStreams)
-{
-    Fixture f;
-    SettingsPage& page = *f.page;
-    NIBBLER_VERIFY(f.optionsKnown());
-    MainThread::drain();
-    ToggleSwitch* streams = page.toggleSwitch(SettingsField::PromptR16);
-    ToggleSwitch* faster = page.toggleSwitch(SettingsField::PromptHc2);
-    NIBBLER_VERIFY(streams != nullptr);
-    NIBBLER_VERIFY(faster != nullptr);
-    NIBBLER_VERIFY(f.controller->serverOptions().supports("--prompt-hc2"));
-    // Off by default, and its row off with the streams: nothing to switch,
-    // and nothing said under it (its own text says what it needs).
-    NIBBLER_VERIFY(!streams->isOn());
-    NIBBLER_VERIFY(!faster->isOn());
-    NIBBLER_VERIFY(page.form().isDefault(SettingsField::PromptHc2));
-    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
-    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), std::string());
-
-    // The streams on: the row with them, at once, before anything is saved.
-    streams->setOn(true);
-    NIBBLER_VERIFY(page.row(SettingsField::PromptHc2)->isEnabled());
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), std::string());
-    NIBBLER_VERIFY(!faster->isOn());
-
-    faster->setOn(true);
-    NIBBLER_VERIFY(page.form().promptHc2);
-    NIBBLER_VERIFY(!page.form().isDefault(SettingsField::PromptHc2));
-    NIBBLER_VERIFY(page.saveButton()->isEnabled());
-    NIBBLER_VERIFY(page.save());
-    NIBBLER_VERIFY(f.saved().promptR16);
-    NIBBLER_VERIFY(f.saved().promptHc2);
-    NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"promptHc2\": true") != std::string::npos);
-    NIBBLER_VERIFY(faster->isOn());
-    NIBBLER_VERIFY(page.row(SettingsField::PromptHc2)->isEnabled());
-
-    // The streams off: the row off with them, its switch as it was. Saved
-    // so, the key stays for when the streams come back; the start leaves
-    // the option out meanwhile (tst_servercommand).
-    streams->setOn(false);
-    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
-    NIBBLER_VERIFY(faster->isOn());
-    NIBBLER_VERIFY(page.save());
-    NIBBLER_VERIFY(!f.saved().promptR16);
-    NIBBLER_VERIFY(f.saved().promptHc2);
-    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
-    streams->setOn(true);
-    NIBBLER_VERIFY(page.row(SettingsField::PromptHc2)->isEnabled());
-    NIBBLER_VERIFY(faster->isOn());
-
-    // Switched off again, which takes the key out.
-    faster->setOn(false);
-    NIBBLER_VERIFY(page.form().isDefault(SettingsField::PromptHc2));
-    NIBBLER_VERIFY(page.save());
-    NIBBLER_VERIFY(f.saved().promptR16);
-    NIBBLER_VERIFY(!f.saved().promptHc2);
-    NIBBLER_VERIFY(readFile(f.settingsFile()).find("promptHc2") == std::string::npos);
-}
-
-// The 0.4.2 server, the one released, has the 16-bit streams but not the
-// faster hyper-connections, which came after it: that row is off and says
-// why, whatever the streams say, and a file that has the key keeps it.
-NIBBLER_TEST_CASE(theInstalled042ServerHasNoFasterHyperConnections)
-{
-    Fixture f(R"({"promptR16": true, "promptHc2": true, "mine": "kept"})", "0.4.2");
-    SettingsPage& page = *f.page;
-    NIBBLER_VERIFY(f.optionsKnown());
-    MainThread::drain();
-    NIBBLER_VERIFY(f.controller->serverOptions().supports("--prompt-r16"));
-    NIBBLER_VERIFY(!f.controller->serverOptions().supports("--prompt-hc2"));
-    const std::string newer = "The server installed does not take this setting; a newer one does.";
-    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptR16), std::string());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptR16)->isOn());
-    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), newer);
-    // The file's choice is shown as it is.
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PromptHc2)->isOn());
-    NIBBLER_VERIFY(!page.form().isDefault(SettingsField::PromptHc2));
-    // Every other row of the card is on.
-    for (const SettingsField field : { SettingsField::PromptChunk, SettingsField::Kv8,
-                                       SettingsField::PromptGdnc, SettingsField::PromptK4x2,
-                                       SettingsField::PromptA16, SettingsField::PromptK8Min,
-                                       SettingsField::CopyWide, SettingsField::SnapStride,
-                                       SettingsField::HostCacheGib, SettingsField::QsaKey16 }) {
-        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(page.row(field)->isEnabled());
-        NIBBLER_COMPARE(page.rowMessage(field), std::string());
-    }
-
-    // Without the streams it says the same: the server is the reason.
-    page.toggleSwitch(SettingsField::PromptR16)->setOn(false);
-    NIBBLER_VERIFY(!page.row(SettingsField::PromptHc2)->isEnabled());
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptHc2), newer);
-    page.toggleSwitch(SettingsField::PromptR16)->setOn(true);
-
-    // Something else saved: the key stays, for the server that takes it.
-    page.toggleSwitch(SettingsField::Kv8)->setOn(true);
-    NIBBLER_VERIFY(page.save());
-    NIBBLER_VERIFY(f.saved().kv8);
-    NIBBLER_VERIFY(f.saved().promptR16);
-    NIBBLER_VERIFY(f.saved().promptHc2);
-    const std::string file = readFile(f.settingsFile());
-    NIBBLER_VERIFY(file.find("\"promptHc2\": true") != std::string::npos);
-    NIBBLER_VERIFY(file.find("\"mine\": \"kept\"") != std::string::npos);
-}
-
-// The two-term 4-bit experts, on by default since server 0.4.2: off saves
-// false, on again takes the key out; an older application's true shows on.
-NIBBLER_TEST_CASE(theTwoTermExpertsAreOnByDefault_andOffIsSavedAsFalse)
-{
-    {
-        Fixture f;
-        SettingsPage& page = *f.page;
-        NIBBLER_VERIFY(f.optionsKnown());
-        MainThread::drain();
-        ToggleSwitch* toggle = page.toggleSwitch(SettingsField::PromptK4x2);
-        NIBBLER_VERIFY(toggle != nullptr);
-        NIBBLER_VERIFY(toggle->isOn());
-        NIBBLER_VERIFY(page.row(SettingsField::PromptK4x2)->isEnabled());
-        NIBBLER_VERIFY(page.form().isDefault(SettingsField::PromptK4x2));
-
-        toggle->setOn(false);
-        NIBBLER_VERIFY(!page.form().isDefault(SettingsField::PromptK4x2));
-        NIBBLER_VERIFY(page.saveButton()->isEnabled());
-        NIBBLER_VERIFY(page.save());
-        NIBBLER_VERIFY(!f.saved().promptK4x2);
-        NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"promptK4x2\": false") != std::string::npos);
-        NIBBLER_VERIFY(!toggle->isOn());
-
-        toggle->setOn(true);
-        NIBBLER_VERIFY(page.form().isDefault(SettingsField::PromptK4x2));
-        NIBBLER_VERIFY(page.save());
-        NIBBLER_VERIFY(f.saved().promptK4x2);
-        NIBBLER_VERIFY(readFile(f.settingsFile()).find("promptK4x2") == std::string::npos);
-    }
-    {
-        Fixture f(R"({"promptK4x2": true})");
-        MainThread::drain();
-        NIBBLER_VERIFY(f.page->toggleSwitch(SettingsField::PromptK4x2)->isOn());
-        NIBBLER_VERIFY(f.page->form().isDefault(SettingsField::PromptK4x2));
     }
 }
 
@@ -1569,14 +1409,9 @@ NIBBLER_TEST_CASE(the64GbSettingsAreFilledInAtAClick)
 NIBBLER_TEST_CASE(theInstalled030ServerTakesNoneOfTheNewerRows)
 {
     // 0.3.0 has every other option, but not --prompt-chunk, --kv8,
-    // --prompt-r16, --prompt-hc2, --prompt-gdnc, --prompt-k4x2,
-    // --prompt-a16, --prompt-k8-min, --copy-wide, --snap-stride,
-    // --host-cache-gib or --qsa-key16, which came after it: their rows are
-    // off, and say why.
-    // (The two-term experts are on by default: the file has them off.)
-    Fixture f(R"({"promptChunk": 16384, "kv8": true, "promptR16": true, "promptHc2": true, )"
-              R"("promptGdnc": true, )"
-              R"("promptK4x2": false, "promptA16": true, "promptK8Min": 0, "copyWide": 128, )"
+    // --prompt-k8-min, --copy-wide, --snap-stride, --host-cache-gib or
+    // --qsa-key16, which came after it: their rows are off, and say why.
+    Fixture f(R"({"promptChunk": 16384, "kv8": true, "promptK8Min": 0, "copyWide": 128, )"
               R"("snapStride": 8192, "hostCacheGib": 8, "qsaKey16": true})",
               "0.3.0");
     SettingsPage& page = *f.page;
@@ -1584,9 +1419,6 @@ NIBBLER_TEST_CASE(theInstalled030ServerTakesNoneOfTheNewerRows)
     MainThread::drain();
     NIBBLER_VERIFY(f.controller->serverOptions().supports("--no-image-fetch"));
     for (const SettingsField field : { SettingsField::PromptChunk, SettingsField::Kv8,
-                                       SettingsField::PromptR16, SettingsField::PromptHc2,
-                                       SettingsField::PromptGdnc,
-                                       SettingsField::PromptK4x2, SettingsField::PromptA16,
                                        SettingsField::PromptK8Min, SettingsField::CopyWide,
                                        SettingsField::SnapStride, SettingsField::QsaKey16 }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -1595,7 +1427,7 @@ NIBBLER_TEST_CASE(theInstalled030ServerTakesNoneOfTheNewerRows)
         NIBBLER_COMPARE(page.rowMessage(field),
                         std::string("The server installed does not take this setting; a newer one does."));
         // The file's choice is shown as it is, and kept.
-        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn() == (field != SettingsField::PromptK4x2));
+        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
         NIBBLER_VERIFY(!page.form().isDefault(field));
     }
     // The RAM cache's amount, as the switches: off, said, and the file's
@@ -1636,7 +1468,6 @@ NIBBLER_TEST_CASE(whatIsTypedIsCheckedAndSaved)
     NIBBLER_VERIFY(!page.form().kvAuto);
     typeInto(page, SettingsField::AnswerRoom, "0");
     typeInto(page, SettingsField::Alias, "my-model");
-    page.toggleSwitch(SettingsField::LateSystemAsUser)->setOn(true);
     page.toggleSwitch(SettingsField::PromptK8)->setOn(false);
     NIBBLER_COMPARE(page.form().promptK8, std::string("off"));
 
@@ -1651,7 +1482,6 @@ NIBBLER_TEST_CASE(whatIsTypedIsCheckedAndSaved)
     NIBBLER_VERIFY(s.answerRoom.has_value() && *s.answerRoom == 0);
     NIBBLER_VERIFY(s.thinkingLoop.has_value() && *s.thinkingLoop == 0);
     NIBBLER_COMPARE(s.alias, std::string("my-model"));
-    NIBBLER_VERIFY(s.lateSystemAsUser);
     NIBBLER_COMPARE(s.promptK8, std::string("off"));
     // The network's settings, Home's, as the file had them.
     NIBBLER_COMPARE(s.port, 9000);
@@ -1853,9 +1683,7 @@ NIBBLER_TEST_CASE(resetToDefaultsPutsTheDefaultsBack_andDiscardWhatIsSaved)
     const std::string file = readFile(f.settingsFile());
     NIBBLER_VERIFY(file.find("\"mine\": \"kept\"") != std::string::npos);
     for (const char* key : { "thinkingLoop", "images", "imageFetch", "promptK8", "promptChunk",
-                             "kv8", "promptR16", "promptHc2", "promptGdnc", "promptK4x2",
-                             "promptA16", "promptK8Min", "copyWide", "snapStride",
-                             "hostCacheGib", "qsaKey16" }) {
+                             "kv8", "promptK8Min", "copyWide", "snapStride", "hostCacheGib", "qsaKey16" }) {
         NIBBLER_DATA_ROW(key);
         NIBBLER_VERIFY(file.find(key) == std::string::npos);
     }
@@ -2383,10 +2211,7 @@ void putSideFile(Fixture& f, const std::string& body)
 
 const std::vector<SettingsField>& needingSideFile()
 {
-    static const std::vector<SettingsField> fields = {
-        SettingsField::PromptK8,   SettingsField::PromptR16, SettingsField::PromptHc2, SettingsField::PromptGdnc,
-        SettingsField::PromptK4x2, SettingsField::PromptA16, SettingsField::PromptK8Min,
-    };
+    static const std::vector<SettingsField> fields = { SettingsField::PromptK8, SettingsField::PromptK8Min };
     return fields;
 }
 
@@ -2467,8 +2292,7 @@ NIBBLER_TEST_CASE(theOptionsThatNeedTheSideFileAreOffWithoutIt)
     NIBBLER_VERIFY(page.save());
     NIBBLER_VERIFY(!f.saved().w4);
     NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"w4\": false"));
-    for (const char* key : { "\"promptR16\": true", "\"promptHc2\": true", "\"promptGdnc\": true",
-                             "\"promptA16\": true", "\"promptK8Min\": 0", "\"promptK8\": \"on\"" }) {
+    for (const char* key : { "\"promptK8Min\": 0", "\"promptK8\": \"on\"" }) {
         NIBBLER_DATA_ROW(key);
         NIBBLER_VERIFY(contains(readFile(f.settingsFile()), key));
     }
@@ -2480,7 +2304,7 @@ NIBBLER_TEST_CASE(theOptionsThatNeedTheSideFileAreOffWithoutIt)
     NIBBLER_VERIFY(f.saved().w4);
     NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "\"w4\""));
     const ServerSettings saved = f.saved();
-    NIBBLER_VERIFY(saved.promptR16 && saved.promptHc2 && saved.promptGdnc && saved.promptK4x2 && saved.promptA16);
+    NIBBLER_COMPARE(saved.promptK8, std::string("on"));
     NIBBLER_VERIFY(saved.promptK8Min == std::optional<int>(0));
     for (const SettingsField field : needingSideFile()) {
         NIBBLER_DATA_ROW("on again " + std::to_string(static_cast<int>(field)));
@@ -2500,16 +2324,16 @@ NIBBLER_TEST_CASE(aW4FileOfOnesOwnIsTheSideFile)
     NIBBLER_VERIFY(f.optionsKnown());
     MainThread::drain();
     listSideFile(f);
-    NIBBLER_VERIFY(!page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptK8Min)->isEnabled());
     const std::string own = f.dir.path() + "/elsewhere/dense-nvfp4.safetensors";
     writeFile(own, kSideFileBody);
     typeInto(page, SettingsField::W4File, Paths::toNative(own));
-    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptR16), std::string());
+    NIBBLER_VERIFY(page.row(SettingsField::PromptK8Min)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::PromptK8Min), std::string());
     NIBBLER_VERIFY(contains(page.sideFileState(), "In place"));
     // A path to nothing does not.
     typeInto(page, SettingsField::W4File, Paths::toNative(f.dir.path() + "/nothing.safetensors"));
-    NIBBLER_VERIFY(!page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptK8Min)->isEnabled());
 }
 
 namespace {
@@ -2567,7 +2391,7 @@ NIBBLER_TEST_CASE(browsingPicksAFolderAndTakesTheSideFileInIt)
     NIBBLER_COMPARE(Paths::toNative(page.form().w4File), Paths::toNative(named + "/dense-nvfp4.safetensors"));
     NIBBLER_COMPARE(page.textField(SettingsField::W4File)->text(), page.form().w4File);
     NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), std::string());
-    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(page.row(SettingsField::PromptK8Min)->isEnabled());
     NIBBLER_VERIFY(contains(page.sideFileState(), "In place at the W4 file's path"));
     // Browse opens where it is now.
     NIBBLER_COMPARE(Paths::toNative(page.w4StartFolder()), Paths::toNative(named));
@@ -2591,7 +2415,7 @@ NIBBLER_TEST_CASE(browsingPicksAFolderAndTakesTheSideFileInIt)
                     "No W4 side file in this folder: it is dense-nvfp4.safetensors (" + DisplayText::bytes(64)
                         + "). The checkpoint's model-*.safetensors files are not a side file.");
     // The options still act: the W4 file is what it was.
-    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(page.row(SettingsField::PromptK8Min)->isEnabled());
     // Gone with the next edit.
     typeInto(page, SettingsField::W4File, sizedFile);
     NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), std::string());
@@ -2621,7 +2445,7 @@ NIBBLER_TEST_CASE(browsingPicksAFolderAndTakesTheSideFileInIt)
     // A folder typed: taken, and saved as the side file in it.
     typeInto(page, SettingsField::W4File, Paths::toNative(named));
     NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), std::string());
-    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(page.row(SettingsField::PromptK8Min)->isEnabled());
     NIBBLER_VERIFY(page.save());
     NIBBLER_COMPARE(Paths::toNative(f.saved().w4File), Paths::toNative(named + "/dense-nvfp4.safetensors"));
     NIBBLER_COMPARE(Paths::toNative(page.textField(SettingsField::W4File)->text()),
@@ -2687,7 +2511,7 @@ NIBBLER_TEST_CASE(aCheckpointShardAsTheW4FileIsAWrongW4File)
     // The models folder's side file there changes nothing: the server is
     // told to read the W4 file.
     putSideFile(f, kSideFileBody);
-    NIBBLER_VERIFY(!page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(!page.row(SettingsField::PromptK8Min)->isEnabled());
     NIBBLER_VERIFY(page.w4FileWrongShown());
 
     // Save waits, as for any field with a problem.
@@ -2706,7 +2530,7 @@ NIBBLER_TEST_CASE(aCheckpointShardAsTheW4FileIsAWrongW4File)
     page.useW4Folder(f.root + "/models/w4");
     NIBBLER_COMPARE(Paths::toNative(page.form().w4File), Paths::toNative(f.root + "/models/w4/dense-nvfp4.safetensors"));
     NIBBLER_COMPARE(page.rowMessage(SettingsField::W4File), std::string());
-    NIBBLER_VERIFY(page.row(SettingsField::PromptR16)->isEnabled());
+    NIBBLER_VERIFY(page.row(SettingsField::PromptK8Min)->isEnabled());
     NIBBLER_VERIFY(!page.w4FileWrongShown());
     NIBBLER_COMPARE(page.performanceStatus(), std::string());
     NIBBLER_VERIFY(page.saveButton()->isEnabled());
@@ -2715,7 +2539,7 @@ NIBBLER_TEST_CASE(aCheckpointShardAsTheW4FileIsAWrongW4File)
     NIBBLER_VERIFY(!f.controller->installation().w4FileWrong());
 }
 
-// A server with the newer defaults: the eight switches on where
+// A server with the newer defaults: the four switches on where
 // settings.json leaves them out, off saved as false and on as the key's
 // leaving; the tables in the share take the wide rounds and the index copy
 // off with them.
@@ -2726,9 +2550,8 @@ NIBBLER_TEST_CASE(aServerWithTheNewerDefaultsShowsThemOn)
     NIBBLER_VERIFY(f.optionsKnown());
     NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
     NIBBLER_VERIFY(f.controller->serverHasNewDefaults());
-    for (const SettingsField field : { SettingsField::Kv8, SettingsField::PromptR16, SettingsField::PromptHc2,
-                                       SettingsField::PromptGdnc, SettingsField::PromptA16, SettingsField::CopyWide,
-                                       SettingsField::SnapStride, SettingsField::QsaKey16 }) {
+    for (const SettingsField field : { SettingsField::Kv8, SettingsField::CopyWide, SettingsField::SnapStride,
+                                       SettingsField::QsaKey16 }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
         NIBBLER_VERIFY(page.form().isDefault(field));
@@ -2777,10 +2600,10 @@ NIBBLER_TEST_CASE(aServerWithTheNewerDefaultsShowsThemOn)
 // The kernel forms of 2026-12-21
 // ---------------------------------------------------------------------
 
-// A server with them: five switches on, under the Performance card's own
+// A server with them: three switches on, under the Performance card's own
 // header "Advanced: new kernels", closed until opened. Each off is saved
-// as its key's way back ("k8Tma": false, "hc2Level": 2, "sel8": "v1", ...),
-// on takes the key out again; the presets neither set nor look at them.
+// as its key's way back ("k8Tma": false, ...), on takes the key out again;
+// the presets neither set nor look at them.
 NIBBLER_TEST_CASE(theKernelFormsAreSwitchesUnderTheirOwnHeader)
 {
     Fixture f(R"({"mine": "kept"})", "kernelforms");
@@ -2831,22 +2654,19 @@ NIBBLER_TEST_CASE(theKernelFormsAreSwitchesUnderTheirOwnHeader)
     NIBBLER_VERIFY(page.saveButton()->isEnabled());
     NIBBLER_VERIFY(page.save());
     const std::string file = readFile(f.settingsFile());
-    for (const char* key : { "\"k8Tma\": false", "\"qfuse\": false", "\"hc2Level\": 2", "\"sel8\": \"v1\"",
-                             "\"pickParts\": false", "\"mine\": \"kept\"" }) {
+    for (const char* key : { "\"k8Tma\": false", "\"qfuse\": false", "\"pickParts\": false", "\"mine\": \"kept\"" }) {
         NIBBLER_DATA_ROW(key);
         NIBBLER_VERIFY(contains(file, key));
     }
     {
         const ServerSettings& saved = f.controller->installation().settings;
         NIBBLER_VERIFY(!saved.k8Tma && !saved.qfuse && !saved.pickParts);
-        NIBBLER_COMPARE(saved.hc2Level, 2);
-        NIBBLER_COMPARE(saved.sel8, std::string("v1"));
     }
     // What the server is started with (ServerCommand::arguments).
     {
         const std::vector<std::string> args = ServerCommand::arguments(
             f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
-        for (const char* flag : { "--no-k8-tma", "--no-qfuse", "--hc2-level", "--sel8", "--no-pick-parts" }) {
+        for (const char* flag : { "--no-k8-tma", "--no-qfuse", "--no-pick-parts" }) {
             NIBBLER_DATA_ROW(std::string("passed ") + flag);
             NIBBLER_COMPARE(std::count(args.begin(), args.end(), std::string(flag)), std::ptrdiff_t(1));
         }
@@ -2866,21 +2686,19 @@ NIBBLER_TEST_CASE(theKernelFormsAreSwitchesUnderTheirOwnHeader)
         NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
     }
     NIBBLER_VERIFY(page.save());
-    for (const char* key : { "k8Tma", "qfuse", "hc2Level", "sel8", "pickParts" }) {
+    for (const char* key : { "k8Tma", "qfuse", "pickParts" }) {
         NIBBLER_DATA_ROW(std::string("on again ") + key);
         NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), key));
     }
     NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"mine\": \"kept\""));
 
     // A file's ways back show off.
-    writeFile(f.settingsFile(), R"({"qfuse": false, "sel8": "v1"})");
+    writeFile(f.settingsFile(), R"({"qfuse": false, "pickParts": false})");
     f.controller->reinspect();
     MainThread::drain();
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Qfuse)->isOn());
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Sel8)->isOn());
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::PickParts)->isOn());
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::K8Tma)->isOn());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Hc2Level)->isOn());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::PickParts)->isOn());
 }
 
 namespace {
@@ -2902,12 +2720,12 @@ void openPerformance(SettingsPage& page)
 
 } // namespace
 
-// Ultra mode and block verification are switches in the Performance card,
-// off by default; the 16-bit state's row shows only under Ultra mode, on
-// there, and off writes "gdn16": false. Saved as the start scripts read
-// the keys, passed to a server that takes them, and Reset to defaults
-// turns them all off and takes the keys out. No preset touches them.
-NIBBLER_TEST_CASE(ultraModeAndBlockVerificationAreSwitchesOffByDefault)
+// Ultra mode is a switch in the Performance card, off by default; the
+// 16-bit state's row shows only under Ultra mode, on there, and off writes
+// "gdn16": false. Saved as the start scripts read the keys, passed to a
+// server that takes them, and Reset to defaults turns them off and takes
+// the keys out. No preset touches them.
+NIBBLER_TEST_CASE(ultraModeIsASwitchOffByDefault)
 {
     Fixture f(R"({"mine": "kept"})", "ultra");
     SettingsPage& page = *f.page;
@@ -2916,14 +2734,11 @@ NIBBLER_TEST_CASE(ultraModeAndBlockVerificationAreSwitchesOffByDefault)
     MainThread::drain();
     showModelSection(page);
     openPerformance(page);
-    for (const SettingsField field : { SettingsField::Ultra, SettingsField::BlockVerify }) {
-        NIBBLER_DATA_ROW("off " + std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(shown(page.row(field)));
-        NIBBLER_VERIFY(page.row(field)->isEnabled());
-        NIBBLER_COMPARE(page.rowMessage(field), std::string());
-        NIBBLER_VERIFY(!page.toggleSwitch(field)->isOn());
-        NIBBLER_VERIFY(page.form().isDefault(field));
-    }
+    NIBBLER_VERIFY(shown(page.row(SettingsField::Ultra)));
+    NIBBLER_VERIFY(page.row(SettingsField::Ultra)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(SettingsField::Ultra), std::string());
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Ultra)->isOn());
+    NIBBLER_VERIFY(page.form().isDefault(SettingsField::Ultra));
     NIBBLER_VERIFY(!shown(page.row(SettingsField::Gdn16)));
     NIBBLER_VERIFY(page.form().isDefault(SettingsField::Gdn16));
     NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
@@ -2941,38 +2756,30 @@ NIBBLER_TEST_CASE(ultraModeAndBlockVerificationAreSwitchesOffByDefault)
     NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
     NIBBLER_VERIFY(page.resetAllButton()->isEnabled());
     NIBBLER_VERIFY(page.saveButton()->isEnabled());
-    // The 32-bit state kept under Ultra, and block verification on.
+    // The 32-bit state kept under Ultra.
     page.toggleSwitch(SettingsField::Gdn16)->setOn(false);
     NIBBLER_VERIFY(page.form().gdn16 == std::optional<bool>(false));
     NIBBLER_VERIFY(!page.form().isDefault(SettingsField::Gdn16));
-    page.toggleSwitch(SettingsField::BlockVerify)->setOn(true);
-    NIBBLER_VERIFY(page.form().blockVerify == std::optional<bool>(true));
-    NIBBLER_VERIFY(!page.form().isDefault(SettingsField::BlockVerify));
     NIBBLER_VERIFY(page.save());
     {
         const std::string file = readFile(f.settingsFile());
-        for (const char* key : { "\"ultra\": true", "\"gdn16\": false", "\"blockVerify\": true",
-                                 "\"mine\": \"kept\"" }) {
+        for (const char* key : { "\"ultra\": true", "\"gdn16\": false", "\"mine\": \"kept\"" }) {
             NIBBLER_DATA_ROW(key);
             NIBBLER_VERIFY(contains(file, key));
         }
         const ServerSettings& saved = f.controller->installation().settings;
         NIBBLER_VERIFY(saved.ultra);
         NIBBLER_VERIFY(saved.gdn16 == std::optional<bool>(false));
-        NIBBLER_VERIFY(saved.blockVerify == std::optional<bool>(true));
         const std::vector<std::string> args =
             ServerCommand::arguments(f.controller->layout(), saved, f.controller->serverOptions());
         NIBBLER_COMPARE(countOf(args, "--ultra"), std::ptrdiff_t(1));
         NIBBLER_COMPARE(countOf(args, "--no-gdn16"), std::ptrdiff_t(1));
-        NIBBLER_COMPARE(countOf(args, "--block-verify"), std::ptrdiff_t(1));
         NIBBLER_COMPARE(countOf(args, "--gdn16"), std::ptrdiff_t(0));
-        NIBBLER_COMPARE(countOf(args, "--no-block-verify"), std::ptrdiff_t(0));
     }
     // A preset picked leaves them as they are.
     page.presetBox()->activated.emit(4);
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Ultra)->isOn());
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Gdn16)->isOn());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::BlockVerify)->isOn());
     page.discardChanges();
 
     // The 16-bit state on again: the server's own under Ultra, the key out.
@@ -2991,23 +2798,22 @@ NIBBLER_TEST_CASE(ultraModeAndBlockVerificationAreSwitchesOffByDefault)
     page.toggleSwitch(SettingsField::Gdn16)->setOn(false);
     page.resetToDefaults();
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Ultra)->isOn());
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::BlockVerify)->isOn());
     NIBBLER_VERIFY(!shown(page.row(SettingsField::Gdn16)));
-    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16, SettingsField::BlockVerify }) {
+    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16 }) {
         NIBBLER_DATA_ROW("reset " + std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(page.form().isDefault(field));
     }
     NIBBLER_VERIFY(page.save());
     {
         const std::string file = readFile(f.settingsFile());
-        for (const char* key : { "ultra", "gdn16", "blockVerify" }) {
+        for (const char* key : { "ultra", "gdn16" }) {
             NIBBLER_DATA_ROW(std::string("reset ") + key);
             NIBBLER_VERIFY(!contains(file, key));
         }
         NIBBLER_VERIFY(contains(file, "\"mine\": \"kept\""));
         const std::vector<std::string> args = ServerCommand::arguments(
             f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
-        for (const char* flag : { "--ultra", "--gdn16", "--no-gdn16", "--block-verify", "--no-block-verify" }) {
+        for (const char* flag : { "--ultra", "--gdn16", "--no-gdn16" }) {
             NIBBLER_DATA_ROW(std::string("not passed ") + flag);
             NIBBLER_COMPARE(countOf(args, flag), std::ptrdiff_t(0));
         }
@@ -3016,7 +2822,8 @@ NIBBLER_TEST_CASE(ultraModeAndBlockVerificationAreSwitchesOffByDefault)
 
 // A settings.json written by hand with the keys shows them on the
 // switches and keeps them through a save of another setting; the server
-// is started with them.
+// is started with them. An older App's blockVerify is kept as it is, and
+// not passed.
 NIBBLER_TEST_CASE(aSaveKeepsUltraModeAndTheServerGetsIt)
 {
     Fixture f(R"({"ultra": true, "blockVerify": true, "gdn16": false, "mine": "kept"})", "ultra");
@@ -3029,14 +2836,12 @@ NIBBLER_TEST_CASE(aSaveKeepsUltraModeAndTheServerGetsIt)
     {
         const ServerSettings& read = f.controller->installation().settings;
         NIBBLER_VERIFY(read.ultra);
-        NIBBLER_VERIFY(read.blockVerify == std::optional<bool>(true));
         NIBBLER_VERIFY(read.gdn16 == std::optional<bool>(false));
     }
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Ultra)->isOn());
     NIBBLER_VERIFY(shown(page.row(SettingsField::Gdn16)));
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Gdn16)->isOn());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::BlockVerify)->isOn());
-    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16, SettingsField::BlockVerify }) {
+    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16 }) {
         NIBBLER_DATA_ROW("changed " + std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.form().isDefault(field));
     }
@@ -3051,27 +2856,27 @@ NIBBLER_TEST_CASE(aSaveKeepsUltraModeAndTheServerGetsIt)
     }
     const ServerSettings& saved = f.controller->installation().settings;
     NIBBLER_VERIFY(saved.ultra);
-    NIBBLER_VERIFY(saved.blockVerify == std::optional<bool>(true));
     NIBBLER_VERIFY(!saved.pickParts);
     const std::vector<std::string> args =
         ServerCommand::arguments(f.controller->layout(), saved, f.controller->serverOptions());
-    for (const char* flag : { "--ultra", "--block-verify", "--no-gdn16", "--no-pick-parts" }) {
+    for (const char* flag : { "--ultra", "--no-gdn16", "--no-pick-parts" }) {
         NIBBLER_DATA_ROW(std::string("passed ") + flag);
         NIBBLER_COMPARE(countOf(args, flag), std::ptrdiff_t(1));
     }
     NIBBLER_COMPARE(countOf(args, "--gdn16"), std::ptrdiff_t(0));
-    // The ways back written by hand show off and are kept too.
-    writeFile(f.settingsFile(), R"({"gdn16": false, "blockVerify": false, "mine": "kept"})");
+    // The server takes it, but the App no longer passes it.
+    NIBBLER_VERIFY(f.controller->serverOptions().supports("--block-verify"));
+    NIBBLER_COMPARE(countOf(args, "--block-verify"), std::ptrdiff_t(0));
+    // The way back written by hand shows off and is kept too.
+    writeFile(f.settingsFile(), R"({"gdn16": false, "mine": "kept"})");
     f.controller->reinspect();
     MainThread::drain();
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Ultra)->isOn());
     NIBBLER_VERIFY(!shown(page.row(SettingsField::Gdn16)));
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::BlockVerify)->isOn());
     NIBBLER_VERIFY(!page.form().isDefault(SettingsField::Gdn16));
-    NIBBLER_VERIFY(!page.form().isDefault(SettingsField::BlockVerify));
     page.toggleSwitch(SettingsField::PickParts)->setOn(false);
     NIBBLER_VERIFY(page.save());
-    for (const char* key : { "\"gdn16\": false", "\"blockVerify\": false", "\"mine\": \"kept\"" }) {
+    for (const char* key : { "\"gdn16\": false", "\"mine\": \"kept\"" }) {
         NIBBLER_DATA_ROW(std::string("ways back ") + key);
         NIBBLER_VERIFY(contains(readFile(f.settingsFile()), key));
     }
@@ -3082,7 +2887,7 @@ NIBBLER_TEST_CASE(aSaveKeepsUltraModeAndTheServerGetsIt)
 // even with Ultra on in the file, the keys kept on a save but not passed.
 NIBBLER_TEST_CASE(aServerWithoutUltraModeTurnsItsRowsOff)
 {
-    Fixture f(R"({"ultra": true, "blockVerify": true, "gdn16": false})", "kernelforms");
+    Fixture f(R"({"ultra": true, "gdn16": false})", "kernelforms");
     SettingsPage& page = *f.page;
     NIBBLER_VERIFY(f.optionsKnown());
     NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
@@ -3090,7 +2895,7 @@ NIBBLER_TEST_CASE(aServerWithoutUltraModeTurnsItsRowsOff)
     showModelSection(page);
     openPerformance(page);
     NIBBLER_VERIFY(!f.controller->serverOptions().supports("--ultra"));
-    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16, SettingsField::BlockVerify }) {
+    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16 }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field),
@@ -3101,13 +2906,13 @@ NIBBLER_TEST_CASE(aServerWithoutUltraModeTurnsItsRowsOff)
     page.toggleSwitch(SettingsField::PickParts)->setOn(false);
     NIBBLER_VERIFY(page.save());
     const std::string file = readFile(f.settingsFile());
-    for (const char* key : { "\"ultra\": true", "\"blockVerify\": true", "\"gdn16\": false" }) {
+    for (const char* key : { "\"ultra\": true", "\"gdn16\": false" }) {
         NIBBLER_DATA_ROW(key);
         NIBBLER_VERIFY(contains(file, key));
     }
     const std::vector<std::string> args = ServerCommand::arguments(
         f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
-    for (const char* flag : { "--ultra", "--gdn16", "--no-gdn16", "--block-verify", "--no-block-verify" }) {
+    for (const char* flag : { "--ultra", "--gdn16", "--no-gdn16" }) {
         NIBBLER_DATA_ROW(std::string("not passed ") + flag);
         NIBBLER_COMPARE(countOf(args, flag), std::ptrdiff_t(0));
     }
@@ -3155,83 +2960,405 @@ NIBBLER_TEST_CASE(theMemoryPlansFollowUltraModesState)
     NIBBLER_VERIFY(waitWithTimers([&] { return !page.memoryPreview().busy(); }));
 }
 
-// The copy corpus and the scale codes have no switch on the page either:
-// a save keeps the file's keys, and a server that takes them is started
-// with them.
-NIBBLER_TEST_CASE(aSaveKeepsTheCopyCorpusAndTheScaleCodesAndTheServerGetsThem)
+// The copy corpus is a row of the page's, a number of MiB: typed, checked,
+// saved and passed; Reset to defaults empties it and takes the key out. The
+// scale codes have no switch on the page: a save keeps the file's key, a
+// reset too, and a server that takes it is started with it.
+NIBBLER_TEST_CASE(theCopyCorpusIsTyped_andTheScaleCodesAreKept)
 {
-    Fixture f(R"({"copyCorpusMib": 64, "sc5": false, "mine": "kept"})", "corpus");
-    SettingsPage& page = *f.page;
-    NIBBLER_VERIFY(f.optionsKnown());
-    NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
-    MainThread::drain();
     {
-        const ServerSettings& read = f.controller->installation().settings;
-        NIBBLER_COMPARE(read.copyCorpusMib, 64);
-        NIBBLER_VERIFY(!read.sc5);
+        Fixture f(R"({"copyCorpusMib": 64, "sc5": false, "mine": "kept"})", "corpus");
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+        MainThread::drain();
+        showModelSection(page);
+        openPerformance(page);
+        {
+            const ServerSettings& read = f.controller->installation().settings;
+            NIBBLER_COMPARE(read.copyCorpusMib, 64);
+            NIBBLER_VERIFY(!read.sc5);
+        }
+        TextField* box = page.textField(SettingsField::CopyCorpusMib);
+        NIBBLER_VERIFY(box != nullptr);
+        if (!box)
+            return;
+        NIBBLER_VERIFY(shown(page.row(SettingsField::CopyCorpusMib)));
+        NIBBLER_VERIFY(page.row(SettingsField::CopyCorpusMib)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::CopyCorpusMib), std::string());
+        NIBBLER_COMPARE(box->text(), std::string("64"));
+        NIBBLER_VERIFY(!page.form().isDefault(SettingsField::CopyCorpusMib));
+        // Not a preset's: the box still names the one the switches match.
+        NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
+
+        // Too much: said, not saved.
+        typeInto(page, SettingsField::CopyCorpusMib, "5000");
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::CopyCorpusMib),
+                        std::string("Enter a whole number of MiB from 0 to 4096, or leave it empty."));
+        NIBBLER_VERIFY(box->isInvalid());
+        NIBBLER_VERIFY(!page.saveButton()->isEnabled());
+        NIBBLER_VERIFY(!page.save());
+
+        // Another number, with another setting: both saved, the scale codes'
+        // key kept, all passed.
+        typeInto(page, SettingsField::CopyCorpusMib, "128");
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::CopyCorpusMib), std::string());
+        page.toggleSwitch(SettingsField::PickParts)->setOn(false);
+        NIBBLER_VERIFY(page.save());
+        const std::string file = readFile(f.settingsFile());
+        for (const char* key : { "\"copyCorpusMib\": 128", "\"sc5\": false", "\"pickParts\": false",
+                                 "\"mine\": \"kept\"" }) {
+            NIBBLER_DATA_ROW(key);
+            NIBBLER_VERIFY(contains(file, key));
+        }
+        const ServerSettings& saved = f.controller->installation().settings;
+        NIBBLER_VERIFY(saved.copyCorpusMib == 128 && !saved.sc5 && !saved.pickParts);
+        const std::vector<std::string> args =
+            ServerCommand::arguments(f.controller->layout(), saved, f.controller->serverOptions());
+        for (const char* flag : { "--copy-corpus", "--no-sc5", "--no-pick-parts" }) {
+            NIBBLER_DATA_ROW(std::string("passed ") + flag);
+            NIBBLER_COMPARE(countOf(args, flag), std::ptrdiff_t(1));
+        }
+        const auto at = std::find(args.begin(), args.end(), std::string("--copy-corpus"));
+        NIBBLER_VERIFY(at != args.end() && at + 1 != args.end() && *(at + 1) == "128");
+        NIBBLER_COMPARE(countOf(args, "--sc5"), std::ptrdiff_t(0));
+
+        // 0 is off, as empty: the key out.
+        typeInto(page, SettingsField::CopyCorpusMib, "0");
+        NIBBLER_VERIFY(page.form().isDefault(SettingsField::CopyCorpusMib));
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "copyCorpusMib"));
+        NIBBLER_COMPARE(countOf(ServerCommand::arguments(f.controller->layout(), f.controller->installation().settings,
+                                                         f.controller->serverOptions()),
+                                "--copy-corpus"),
+                        std::ptrdiff_t(0));
+
+        // Reset to defaults: the corpus empty, the key out; the scale codes as
+        // the file has them, not being the page's.
+        typeInto(page, SettingsField::CopyCorpusMib, "64");
+        NIBBLER_VERIFY(page.save());
+        page.resetToDefaults();
+        NIBBLER_COMPARE(box->text(), std::string());
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "copyCorpusMib"));
+        NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"sc5\": false"));
+        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "pickParts"));
     }
-    // A change of another setting, saved.
-    page.toggleSwitch(SettingsField::PickParts)->setOn(false);
-    NIBBLER_VERIFY(page.save());
-    const std::string file = readFile(f.settingsFile());
-    for (const char* key : { "\"copyCorpusMib\": 64", "\"sc5\": false", "\"pickParts\": false", "\"mine\": \"kept\"" }) {
-        NIBBLER_DATA_ROW(key);
-        NIBBLER_VERIFY(contains(file, key));
+    {
+        // To Ultra mode's server, from before the corpus: off, and said; the
+        // file's number shown and kept.
+        Fixture older(R"({"copyCorpusMib": 64})", "ultra");
+        NIBBLER_VERIFY(older.optionsKnown());
+        MainThread::drain();
+        NIBBLER_VERIFY(!older.page->row(SettingsField::CopyCorpusMib)->isEnabled());
+        NIBBLER_COMPARE(older.page->rowMessage(SettingsField::CopyCorpusMib),
+                        std::string("The server installed does not take this setting; a newer one does."));
+        NIBBLER_COMPARE(older.page->textField(SettingsField::CopyCorpusMib)->text(), std::string("64"));
     }
-    const ServerSettings& saved = f.controller->installation().settings;
-    NIBBLER_VERIFY(saved.copyCorpusMib == 64 && !saved.sc5 && !saved.pickParts);
-    const std::vector<std::string> args =
-        ServerCommand::arguments(f.controller->layout(), saved, f.controller->serverOptions());
-    for (const char* flag : { "--copy-corpus", "--no-sc5", "--no-pick-parts" }) {
-        NIBBLER_DATA_ROW(std::string("passed ") + flag);
-        NIBBLER_COMPARE(std::count(args.begin(), args.end(), std::string(flag)), std::ptrdiff_t(1));
-    }
-    const auto at = std::find(args.begin(), args.end(), std::string("--copy-corpus"));
-    NIBBLER_VERIFY(at != args.end() && at + 1 != args.end() && *(at + 1) == "64");
-    NIBBLER_COMPARE(std::count(args.begin(), args.end(), std::string("--sc5")), std::ptrdiff_t(0));
-    // Reset to defaults leaves them as the file has them: they are not the
-    // page's.
-    page.resetToDefaults();
-    NIBBLER_VERIFY(page.save());
-    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"copyCorpusMib\": 64"));
-    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"sc5\": false"));
-    NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "pickParts"));
 }
 
-// The hyper-connection kernels' level acts only with the faster
-// hyper-connections, which need the 16-bit streams: its row is off, its
-// switch as it was, and says why, while either is off.
-NIBBLER_TEST_CASE(theHyperConnectionLevelNeedsTheFasterHyperConnections)
+// Pictures from the local network: a switch in the pictures' card, off by
+// default, on only while the pictures and their fetching are (where links
+// may lead matters only then); saved as true, passed then, and the key out
+// again when off.
+NIBBLER_TEST_CASE(picturesFromTheLocalNetworkAreASwitchUnderPicturesFromLinks)
 {
-    Fixture f({}, "kernelforms");
+    const SettingsField field = SettingsField::ImageFetchPrivate;
+    {
+        Fixture f(R"({"mine": "kept"})", "agents");
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+        MainThread::drain();
+        showModelSection(page);
+        ToggleSwitch* toggle = page.toggleSwitch(field);
+        NIBBLER_VERIFY(toggle != nullptr);
+        if (!toggle)
+            return;
+        NIBBLER_VERIFY(shown(page.row(field)));
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(field), std::string());
+        NIBBLER_VERIFY(!toggle->isOn());
+        NIBBLER_VERIFY(page.form().isDefault(field));
+
+        toggle->setOn(true);
+        NIBBLER_VERIFY(page.form().imageFetchPrivate);
+        NIBBLER_VERIFY(!page.form().isDefault(field));
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"imageFetchPrivate\": true"));
+        NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"mine\": \"kept\""));
+        {
+            const ServerSettings& saved = f.controller->installation().settings;
+            NIBBLER_VERIFY(saved.imageFetchPrivate);
+            const std::vector<std::string> args =
+                ServerCommand::arguments(f.controller->layout(), saved, f.controller->serverOptions());
+            NIBBLER_COMPARE(countOf(args, "--image-fetch-private"), std::ptrdiff_t(1));
+        }
+
+        // Pictures from links off: the row off with them, the choice kept,
+        // nothing passed.
+        page.toggleSwitch(SettingsField::ImageFetch)->setOn(false);
+        NIBBLER_VERIFY(!page.row(field)->isEnabled());
+        NIBBLER_VERIFY(toggle->isOn());
+        NIBBLER_VERIFY(page.save());
+        {
+            const std::string file = readFile(f.settingsFile());
+            NIBBLER_VERIFY(contains(file, "\"imageFetch\": false"));
+            NIBBLER_VERIFY(contains(file, "\"imageFetchPrivate\": true"));
+            const std::vector<std::string> args = ServerCommand::arguments(
+                f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
+            NIBBLER_COMPARE(countOf(args, "--image-fetch-private"), std::ptrdiff_t(0));
+            NIBBLER_COMPARE(countOf(args, "--no-image-fetch"), std::ptrdiff_t(1));
+        }
+        page.toggleSwitch(SettingsField::ImageFetch)->setOn(true);
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+        // Pictures off: off with them too.
+        page.toggleSwitch(SettingsField::Images)->setOn(false);
+        NIBBLER_VERIFY(!page.row(field)->isEnabled());
+        page.toggleSwitch(SettingsField::Images)->setOn(true);
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+
+        // Off: the key out.
+        toggle->setOn(false);
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "imageFetchPrivate"));
+    }
+    {
+        // A server from before it: off, and said.
+        Fixture older(R"({"imageFetchPrivate": true})", "corpus");
+        NIBBLER_VERIFY(older.optionsKnown());
+        MainThread::drain();
+        NIBBLER_VERIFY(!older.page->row(field)->isEnabled());
+        NIBBLER_COMPARE(older.page->rowMessage(field),
+                        std::string("The server installed does not take this setting; a newer one does."));
+        NIBBLER_VERIFY(older.page->toggleSwitch(field)->isOn());
+    }
+}
+
+// Unknown tool calls as text: a switch in the Compatibility card, off by
+// default; saved as true, passed, the key out again when off.
+NIBBLER_TEST_CASE(unknownToolCallsAsTextIsASwitchOffByDefault)
+{
+    Fixture f({}, "agents");
     SettingsPage& page = *f.page;
     NIBBLER_VERIFY(f.optionsKnown());
     NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
     MainThread::drain();
-    NIBBLER_VERIFY(page.row(SettingsField::Hc2Level)->isEnabled());
-    page.toggleSwitch(SettingsField::Hc2Level)->setOn(false);
-    for (const SettingsField off : { SettingsField::PromptHc2, SettingsField::PromptR16 }) {
-        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(off)));
-        page.toggleSwitch(off)->setOn(false);
-        NIBBLER_VERIFY(!page.row(SettingsField::Hc2Level)->isEnabled());
-        NIBBLER_VERIFY(contains(page.rowMessage(SettingsField::Hc2Level), "faster hyper-connections"));
-        NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Hc2Level)->isOn());
-        // The others act without them.
-        for (const SettingsField field : { SettingsField::K8Tma, SettingsField::Qfuse, SettingsField::Sel8,
-                                           SettingsField::PickParts })
-            NIBBLER_VERIFY(page.row(field)->isEnabled());
-        page.toggleSwitch(off)->setOn(true);
-        NIBBLER_VERIFY(page.row(SettingsField::Hc2Level)->isEnabled());
-        NIBBLER_COMPARE(page.rowMessage(SettingsField::Hc2Level), std::string());
-    }
-    // Saved while off, the level is kept for when they come back.
-    page.toggleSwitch(SettingsField::PromptHc2)->setOn(false);
+    showModelSection(page);
+    const SettingsField field = SettingsField::UnknownCallsAsText;
+    ToggleSwitch* toggle = page.toggleSwitch(field);
+    NIBBLER_VERIFY(toggle != nullptr);
+    if (!toggle)
+        return;
+    NIBBLER_VERIFY(shown(page.row(field)));
+    NIBBLER_VERIFY(page.row(field)->isEnabled());
+    NIBBLER_COMPARE(page.rowMessage(field), std::string());
+    NIBBLER_VERIFY(!toggle->isOn());
+    NIBBLER_VERIFY(!page.resetAllButton()->isEnabled());
+
+    toggle->setOn(true);
+    NIBBLER_VERIFY(page.form().unknownCallsAsText);
+    NIBBLER_VERIFY(page.resetAllButton()->isEnabled());
     NIBBLER_VERIFY(page.save());
-    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"hc2Level\": 2"));
-    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"promptHc2\": false"));
+    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"unknownCallsAsText\": true"));
+    const std::vector<std::string> args = ServerCommand::arguments(
+        f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
+    NIBBLER_COMPARE(countOf(args, "--unknown-calls-as-text"), std::ptrdiff_t(1));
+
+    page.resetToDefaults();
+    NIBBLER_VERIFY(!toggle->isOn());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "unknownCallsAsText"));
 }
 
-// The four on the 8-bit prompt path need the side file, as the prompt
+// The agents' slices: a switch under the prompt slices, 600 ms; a number
+// settings.json has kept and said; where the prompt slices are as long,
+// said to do nothing. Saved, passed, the key out when off.
+NIBBLER_TEST_CASE(theAgentsSlicesAreSaved_andSayWhenTheyDoNothing)
+{
+    const SettingsField field = SettingsField::AgentSliceMs;
+    {
+        Fixture f({}, "agents");
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+        MainThread::drain();
+        showModelSection(page);
+        openPerformance(page);
+        ToggleSwitch* toggle = page.toggleSwitch(field);
+        NIBBLER_VERIFY(toggle != nullptr);
+        if (!toggle)
+            return;
+        NIBBLER_VERIFY(shown(page.row(field)));
+        NIBBLER_VERIFY(page.row(field)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(field), std::string());
+        NIBBLER_VERIFY(!toggle->isOn());
+
+        toggle->setOn(true);
+        NIBBLER_VERIFY(page.form().agentSlices);
+        NIBBLER_COMPARE(page.rowMessage(field), std::string());
+        // Not a preset's.
+        NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(f.saved().agentSliceMs, 600);
+        NIBBLER_COMPARE(f.saved().promptSliceMs, 0);
+        NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"agentSliceMs\": 600"));
+        {
+            const std::vector<std::string> args = ServerCommand::arguments(
+                f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
+            NIBBLER_COMPARE(countOf(args, "--agent-slice-ms"), std::ptrdiff_t(1));
+            NIBBLER_COMPARE(countOf(args, "--prompt-slice-ms"), std::ptrdiff_t(0));
+        }
+
+        // The prompt slices on as well: every writer's slices as long, so this
+        // does nothing, which is said (a caution: it can still be saved).
+        page.toggleSwitch(SettingsField::PromptSliceMs)->setOn(true);
+        NIBBLER_COMPARE(page.rowMessage(field),
+                        std::string("No effect while \"Agents: read long prompts in slices\" is on."));
+        NIBBLER_VERIFY(page.saveButton()->isEnabled());
+        page.toggleSwitch(SettingsField::PromptSliceMs)->setOn(false);
+        NIBBLER_COMPARE(page.rowMessage(field), std::string());
+
+        // Off: the key out.
+        toggle->setOn(false);
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "agentSliceMs"));
+    }
+    {
+        // A number set by hand: kept, and said.
+        Fixture hand(R"({"agentSliceMs": 900, "mine": "kept"})", "agents");
+        NIBBLER_VERIFY(hand.optionsKnown());
+        NIBBLER_VERIFY(waitFor([&] { return hand.page->form().newDefaults; }));
+        MainThread::drain();
+        NIBBLER_VERIFY(hand.page->toggleSwitch(field)->isOn());
+        NIBBLER_COMPARE(hand.page->rowMessage(field),
+                        std::string("settings.json sets 900 ms rather than 600; kept while this is on."));
+        hand.page->toggleSwitch(SettingsField::SnapStride)->setOn(false);
+        NIBBLER_VERIFY(hand.page->save());
+        NIBBLER_COMPARE(hand.saved().agentSliceMs, 900);
+    }
+    {
+        // A server from before it: off, and said.
+        Fixture older(R"({"agentSliceMs": 600})", "corpus");
+        NIBBLER_VERIFY(older.optionsKnown());
+        MainThread::drain();
+        NIBBLER_VERIFY(!older.page->row(field)->isEnabled());
+        NIBBLER_COMPARE(older.page->rowMessage(field),
+                        std::string("The server installed does not take this setting; a newer one does."));
+    }
+}
+
+// Ultra mode's acceptances: text rows shown only while Ultra mode is on,
+// empty (the server's 3,0.1) by default; what is typed is checked, saved
+// as text without spaces and passed after --ultra; kept with Ultra mode
+// off; Reset to defaults empties them.
+NIBBLER_TEST_CASE(ultraModesAcceptancesAreTypedUnderUltraMode)
+{
+    const SettingsField greedy = SettingsField::UltraAccept;
+    const SettingsField sampled = SettingsField::UltraAcceptSampled;
+    {
+        Fixture f(R"({"mine": "kept"})", "ultra");
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+        MainThread::drain();
+        showModelSection(page);
+        openPerformance(page);
+        for (const SettingsField field : { greedy, sampled }) {
+            NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+            NIBBLER_VERIFY(page.textField(field) != nullptr);
+            NIBBLER_VERIFY(!shown(page.row(field)));
+            NIBBLER_VERIFY(page.form().isDefault(field));
+        }
+        if (!page.textField(greedy) || !page.textField(sampled))
+            return;
+
+        page.toggleSwitch(SettingsField::Ultra)->setOn(true);
+        for (const SettingsField field : { greedy, sampled }) {
+            NIBBLER_DATA_ROW("ultra on " + std::to_string(static_cast<int>(field)));
+            NIBBLER_VERIFY(shown(page.row(field)));
+            NIBBLER_VERIFY(page.row(field)->isEnabled());
+            NIBBLER_COMPARE(page.rowMessage(field), std::string());
+            NIBBLER_COMPARE(page.textField(field)->text(), std::string());
+        }
+
+        // Not K,A: said, not saved.
+        typeInto(page, greedy, "17,0.1");
+        NIBBLER_COMPARE(page.rowMessage(greedy),
+                        std::string("Enter K,A such as 3,0.1 (K from 0 to 16, A above 0 up to 1), 0 for off, or leave it "
+                                    "empty."));
+        NIBBLER_VERIFY(page.textField(greedy)->isInvalid());
+        NIBBLER_VERIFY(!page.saveButton()->isEnabled());
+        NIBBLER_VERIFY(!page.save());
+
+        typeInto(page, greedy, " 4 , 0.2 ");
+        typeInto(page, sampled, "0");
+        NIBBLER_COMPARE(page.rowMessage(greedy), std::string());
+        NIBBLER_VERIFY(page.save());
+        {
+            const std::string file = readFile(f.settingsFile());
+            for (const char* key : { "\"ultra\": true", "\"ultraAccept\": \"4,0.2\"", "\"ultraAcceptSampled\": \"0\"",
+                                     "\"mine\": \"kept\"" }) {
+                NIBBLER_DATA_ROW(key);
+                NIBBLER_VERIFY(contains(file, key));
+            }
+            const std::vector<std::string> args = ServerCommand::arguments(
+                f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
+            const auto at = std::find(args.begin(), args.end(), std::string("--ultra-accept"));
+            NIBBLER_VERIFY(at != args.end() && at + 1 != args.end() && *(at + 1) == "4,0.2");
+            const auto atSampled = std::find(args.begin(), args.end(), std::string("--ultra-accept-sampled"));
+            NIBBLER_VERIFY(atSampled != args.end() && atSampled + 1 != args.end() && *(atSampled + 1) == "0");
+        }
+        // Shown as saved.
+        NIBBLER_COMPARE(page.textField(greedy)->text(), std::string("4,0.2"));
+
+        // Ultra mode off: the rows go, their text is kept (an invalid one held
+        // nothing against Save), nothing passed.
+        typeInto(page, sampled, "lots");
+        page.toggleSwitch(SettingsField::Ultra)->setOn(false);
+        for (const SettingsField field : { greedy, sampled }) {
+            NIBBLER_DATA_ROW("ultra off " + std::to_string(static_cast<int>(field)));
+            NIBBLER_VERIFY(!shown(page.row(field)));
+        }
+        NIBBLER_VERIFY(page.saveButton()->isEnabled());
+        NIBBLER_VERIFY(page.save());
+        {
+            const std::string file = readFile(f.settingsFile());
+            NIBBLER_VERIFY(!contains(file, "\"ultra\": true"));
+            NIBBLER_VERIFY(contains(file, "\"ultraAccept\": \"4,0.2\""));
+            NIBBLER_VERIFY(contains(file, "\"ultraAcceptSampled\": \"0\""));
+            const std::vector<std::string> args = ServerCommand::arguments(
+                f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
+            NIBBLER_COMPARE(countOf(args, "--ultra-accept"), std::ptrdiff_t(0));
+            NIBBLER_COMPARE(countOf(args, "--ultra-accept-sampled"), std::ptrdiff_t(0));
+        }
+
+        // Reset to defaults: empty, the keys out.
+        page.resetToDefaults();
+        NIBBLER_VERIFY(page.save());
+        for (const char* key : { "ultraAccept", "ultraAcceptSampled" }) {
+            NIBBLER_DATA_ROW(std::string("reset ") + key);
+            NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), key));
+        }
+        NIBBLER_COMPARE(page.textField(greedy)->text(), std::string());
+    }
+    {
+        // A server without Ultra mode: hidden, as the 16-bit state's row.
+        Fixture older(R"({"ultra": true, "ultraAccept": "2,0.5"})", "kernelforms");
+        NIBBLER_VERIFY(older.optionsKnown());
+        MainThread::drain();
+        showModelSection(*older.page);
+        openPerformance(*older.page);
+        for (const SettingsField field : { greedy, sampled }) {
+            NIBBLER_DATA_ROW("older " + std::to_string(static_cast<int>(field)));
+            NIBBLER_VERIFY(!shown(older.page->row(field)));
+            NIBBLER_VERIFY(!older.page->row(field)->isEnabled());
+        }
+        NIBBLER_COMPARE(older.page->textField(greedy)->text(), std::string("2,0.5"));
+    }
+}
+
+// The two on the 8-bit prompt path need the side file, as the prompt
 // options do: off, saying why, while it is not there; pick partitions
 // (writing) act without it.
 NIBBLER_TEST_CASE(theKernelFormsOnThePromptPathNeedTheSideFile)
@@ -3242,8 +3369,7 @@ NIBBLER_TEST_CASE(theKernelFormsOnThePromptPathNeedTheSideFile)
     NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
     MainThread::drain();
     listSideFile(f);
-    const std::vector<SettingsField> promptPath = { SettingsField::K8Tma, SettingsField::Qfuse,
-                                                    SettingsField::Hc2Level, SettingsField::Sel8 };
+    const std::vector<SettingsField> promptPath = { SettingsField::K8Tma, SettingsField::Qfuse };
     for (const SettingsField field : promptPath) {
         NIBBLER_DATA_ROW("missing " + std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.row(field)->isEnabled());

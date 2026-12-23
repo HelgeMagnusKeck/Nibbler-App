@@ -77,6 +77,19 @@ NIBBLER_TEST_CASE(countsWithThousandsSeparators)
                     std::string("-9,223,372,036,854,775,808"));
 }
 
+NIBBLER_TEST_CASE(contextLengthsAsTheSlidersSayThem)
+{
+    NIBBLER_COMPARE(DisplayText::contextLength(4096), std::string("4K"));
+    NIBBLER_COMPARE(DisplayText::contextLength(196608), std::string("192K"));
+    NIBBLER_COMPARE(DisplayText::contextLength(1048576), std::string("1M"));
+    NIBBLER_COMPARE(DisplayText::contextLength(2097152), std::string("2M"));
+    NIBBLER_COMPARE(DisplayText::contextLength(128000), std::string("125K"));
+    // Off the K: the number itself.
+    NIBBLER_COMPARE(DisplayText::contextLength(100000), std::string("100,000"));
+    NIBBLER_COMPARE(DisplayText::contextLength(0), std::string("0"));
+    NIBBLER_COMPARE(DisplayText::contextLength(-1024), std::string("-1,024"));
+}
+
 NIBBLER_TEST_CASE(theServersStateInWords)
 {
     ServerStatus status;

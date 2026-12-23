@@ -166,22 +166,17 @@ for a server without `--tables-gpu` and `--snapshots`); under Performance: the 8
 path, on unless `settings.json` says `"off"` (on leaves the key out, the
 server's own default; a file's `"on"` shows on and stays until the switch
 is touched), larger prompt chunks, the 8-bit conversation
-cache, 16-bit streams while reading, faster hyper-connections while
-reading (a row that is off until the 16-bit streams are on, as the
-pictures' rows are without pictures), chunked linear attention, 8-bit
-reading for short prompts, agents' long prompts read in slices, Ultra
-mode (off; it changes the written text a little, so no preset turns it
-on) with its 16-bit linear-attention state, a row shown only while Ultra
-mode is on and on there (off writes `"gdn16": false`, which keeps the
-32-bit state under Ultra mode), and block verification for sampled
-requests (off, and no preset's either); each of the three is switched
-off for a server whose `--help` does not name its option (`--ultra`,
-`--no-gdn16`, `--block-verify`; the Mistral 5 Nano server names none of
-them), and the 16-bit state's row is hidden for one without `--ultra`),
+cache, 8-bit reading for short prompts, agents' long prompts read in
+slices, and Ultra mode (off; it changes the written text a little, so no
+preset turns it on) with its 16-bit linear-attention state, a row shown
+only while Ultra mode is on and on there (off writes `"gdn16": false`,
+which keeps the 32-bit state under Ultra mode); both are switched off for
+a server whose `--help` does not name their option (`--ultra`,
+`--no-gdn16`), and the 16-bit state's row is hidden for one without
+`--ultra`),
 *Pictures* (on or off,
 pictures from web links, the largest picture, the picture cache), *Thinking* (the thinking loop,
-the answer room) and *Compatibility* (the model's name in the API, the
-build information, late system messages as the user's). Each field is
+the answer room) and *Compatibility* (the model's name in the API). Each field is
 checked as it is typed against the server's own ranges and says what is
 wrong under it; Save waits until nothing is, and writes `settings.json`.
 Every row's control sits at its right edge; "Reset to defaults" in the
@@ -869,7 +864,10 @@ versions of the app ignore it: to them such a file is not the right one.
 keys, and the app reads it as the server's start script does. A key left
 out is the server's default, and its option is not passed. The app
 writes the keys it knows where they were, and keeps every other key and
-the file's order.
+the file's order. The keys of options the app no longer has
+(`promptR16`, `promptHc2`, `promptGdnc`, `promptK4x2`, `promptA16`,
+`lateSystemAsUser`, `buildInfo`, `hc2Level`, `sel8`, `blockVerify`) are
+such keys: kept, not read, not passed.
 
 | Key | Passed as | What |
 | --- | --- | --- |
@@ -888,19 +886,12 @@ the file's order.
 | `imageCacheMib` | `--image-cache-mib` | 16 to 65536 |
 | `thinkingLoop` | `--thinking-loop` | 0 to 65536; 0 never ends the thinking |
 | `answerRoom` | `--answer-room` | -1 to 1048576; -1 the server's own rule, 0 none |
-| `lateSystemAsUser` | `--late-system-as-user` when `true` | system messages after the first become the user's |
 | `allowedHosts` | `--allowed-host`, once each | a list of host names; `"*"` any |
 | `trustedOrigins` | `--trusted-origin`, once each | a list of web page origins; `"*"` any |
-| `buildInfo` | `--build-info` | what `/props` says the server is |
 | `promptK8` | `NIBBLER_PROMPT_K8=1` or `0` in the server's environment | `"on"` or `"off"`; left out: the build's own choice, which is on. The settings page's switch writes `"off"` or leaves the key out |
 | `promptChunk` | `--prompt-chunk` | `16384`: long prompts read in chunks of 16384 tokens, about 1.2 GB more GPU memory while reading (the settings page's switch); `64`, `256`, `1024` or `4096`: smaller chunks, less working memory (for 64 GB machines), kept as they are while the switch is off; left out, `0` or `8192`: the server's 8192, and any other value reads as that (with a warning). Servers after 0.3.0 |
 | `kv8` | `--kv8` when `true` | the conversation cache of the attention layers as 8-bit codes rather than 16-bit: twice the context in the same memory, long prompts read faster, writing about as fast, answers no longer bit-for-bit the 16-bit cache's; `false` or left out: 16-bit, and anything else reads as that (with a warning). Servers after 0.3.0 |
-| `promptR16` | `--prompt-r16` when `true` | prompts of 4,096 tokens and more read with the model's inner streams in 16-bit rather than 32-bit: about 5 % faster, no extra memory, the numbers slightly different; `false` or left out: 32-bit, and anything else reads as that (with a warning). Servers after 0.3.0 |
-| `promptHc2` | `--prompt-hc2` when `true` and `promptR16` is too | with `promptR16`: the hyper-connection reads of those prompts run the server's faster kernels: 8K- to 16K-token prompts about 4 % faster, no extra memory, the numbers slightly different. Without `promptR16` the server does nothing with it: the application then leaves the option out (the key stays in the file) and the settings page switches the row off. `false` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.2: 0.4.2 and older are not given the option, their row is off and says so, and their start script ignores the key |
-| `promptGdnc` | `--prompt-gdnc` when `true` | prompts of 4,096 tokens or more read with the linear-attention (GDN) scan in chunked form on the tensor cores, 16 tokens at a time: about 4-5 % faster, no extra memory, the numbers slightly different, and a conversation continued from the prompt cache no longer exactly one read fresh; `false` or left out: the exact token-by-token scan, and anything else reads as that (with a warning). Servers after 0.3.0 |
-| `promptK4x2` | `--no-prompt-k4x2` when `false` (servers 0.4.2 and later) | prompts read on the 8-bit path (4,096 tokens or more) run the routed experts' inputs as two 4-bit terms each rather than one 8-bit: 32K-token prompts about 4-5 % faster, no extra memory, the numbers slightly different, closer to the full-precision model than without it. On by default: left out, `null` or `true` (as older applications wrote on) is on, and anything else reads as that (with a warning); the application writes the key only as `false`. Starting the server itself, the application passes `--prompt-k4x2` when on (so that 0.4.1, off by default, runs it too) and `--no-prompt-k4x2` when off, where the server takes it; 0.4.1 and older are off already and get nothing. Servers 0.4.1 and later |
-| `promptA16` | `--prompt-a16` when `true` | with `kv8`: the attention of prompts read on the 8-bit path (4,096 tokens or more) in one 16-bit tensor-core pass rather than two: 32K-token prompts about 1-2 % faster, no extra memory, the numbers slightly different; `false` or left out: off, and anything else reads as that (with a warning). Servers 0.4.1 and later |
-| `promptK8Min` | `--prompt-k8-min` | `0`: every prompt read on the 8-bit path, not only those of 4,096 tokens or more: prompts of 1,000-3,000 tokens 10-20 % faster, writing about as fast (the writing tests, 2026-12-16); `promptR16`, `promptHc2`, `promptGdnc`, `promptK4x2` and `promptA16` then apply to every prompt too; no extra memory; for testing. Left out: the server's 4096, and any other value reads as that (with a warning). Servers after 0.3.0 |
+| `promptK8Min` | `--prompt-k8-min` | `0`: every prompt read on the 8-bit path, not only those of 4,096 tokens or more: prompts of 1,000-3,000 tokens 10-20 % faster, writing about as fast (the writing tests, 2026-12-16); no extra memory; for testing. Left out: the server's 4096, and any other value reads as that (with a warning). Servers after 0.3.0 |
 | `copyWide` | `--copy-wide 128` when on | after a confirmed copy from the prompt, a round of one request may verify up to 128 rows rather than 32: rewrites and edits 8-61 % faster, new code, tests and thinking unchanged, greedy output the same; about 0.6 GB more GPU memory. The settings page's switch writes `128` or leaves the key out; any other number above 0 (the server takes 64 too) reads as on and is passed as it is by the start script, as 128 by the app; `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers 0.4.1 from 2026-12-17 on |
 | `snapStride` | `--snap-stride 8192` when on | long prompts also keep a snapshot every 8,192 tokens and where they leave the cached prefix, so a new conversation about the same long document resumes near its end: on a 104K-token document a new question 0.9 s rather than 15 s, every further one 0.03 s; no measurable extra read time, no extra GPU memory, the same tokens. The settings page's switch writes `8192` or leaves the key out; any other number above 0 reads as on and is passed as it is by the start script (the server rounds it up to whole prompt chunks), as 8192 by the app; `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers from 2026-12-17 on |
 | `hostCacheGib` | `--host-cache-gib` | GiB of Windows RAM, pinned and taken as the server starts, for the conversations the GPU's cache evicts: a later turn copies them back rather than reading its prompt again (47K tokens: 72 ms to the first token rather than 6 s, 120K: 90 ms rather than 18 s), the same tokens; 1 GiB holds about 92K tokens with `kv8`. The settings page takes 0 to 32 (8 is a good start) and leaves the key out at 0 or empty; a larger number in the file is kept and passed, and the page asks for one it takes before it saves. `0` or left out: off, and anything else (`true`, text, below 0) reads as that (with a warning). Servers from 2026-12-17 on |
@@ -912,13 +903,12 @@ the file's order.
 | `qsaKey16` | `--qsa-key16` when `true` | writing picks the attended parts of a long conversation from a 16-bit copy of the attention index: about 4 % faster at 128K tokens, 16 % at 512K, 30 % at 1M, the same tokens; the copy takes about 5 % of the conversation cache (660 bytes a token), so slightly fewer tokens fit; `false` or left out: off, and anything else reads as that (with a warning). Servers from 2026-12-17 on |
 | `gdn16` | `--gdn16` when `true`, `--no-gdn16` when `false` | the linear-attention layers' state in 16 bits: 31.5 MB less a slot and a resume point, the text slightly different; left out: the server's own choice (off, on with `ultra`), and anything else reads as left out (with a warning). Passed as the start script passes it, with or without `ultra` (`false` without it is the server's own off). The settings page shows its switch only while Ultra mode is on, on there: off writes `false` (the 32-bit state under Ultra mode), on leaves the key out. A file's `false` is kept while Ultra mode is off; a file's `true` without `ultra` is kept and passed though its row is hidden, and Reset to defaults takes either out. Passed only to a server whose `--help` names the option |
 | `ultra` | `--ultra` when `true` | Ultra mode: the server's speed levers that change the written text a little (a drafted token among the model's three most likely is kept, and the linear-attention state is in 16 bits unless `gdn16` is `false`); `false` or left out: off, and anything else reads as that (with a warning). The settings page's switch, off by default and in no preset, writes `true` or leaves the key out; a file's `false` is kept as it is. Passed only to a server whose `--help` names it |
-| `blockVerify` | `--block-verify` when `true`, `--no-block-verify` when `false` | sampled requests (temperature above 0) check a drafted block as a whole: the same distribution of text, at least as many drafts kept; requests at temperature 0 are not affected. Left out: off, the server's own, and anything else reads as left out (with a warning). The settings page's switch, off by default and in no preset, writes `true` or leaves the key out; a file's `false` is kept and passed as the start script passes it. Passed only to a server whose `--help` names the option |
 | `copyCorpusMib` | `--copy-corpus N` when above 0 | the copy corpus: N MiB of RAM, 1 to 4096 (64 hold about 4M tokens), that keep what earlier requests read new and wrote, as drafts for later ones: a retried request, or a file a subagent wrote and the parent writes again, comes faster; the same tokens. A request's speed then shows whether another user's text continued the same way, so it is off by default; requests with a `cache_salt` neither add to it nor read from it. `0`, left out, `null` or empty: off, and anything else (above 4096, not whole, `true`) reads as that (with a warning); a number written as text is taken; written only above 0. No switch on the settings page: set in the file, kept as it is on save. Passed only to a server whose `--help` names it (the server's master of 2026-12-22, after Ultra mode) |
 | `sc5` | `--no-sc5` when `false` | the routed experts' block scales as 5-bit codes, which the server makes at start: the same tokens, about 4 % fewer expert bytes a round. On by default: `true`, left out or `null` pass nothing; `false` keeps the scales as loaded, and anything else reads as on (with a warning); written only as `false`. No switch on the settings page, as `copyCorpusMib`. Passed only to a server whose `--help` names it (as `copyCorpusMib`) |
 
 The servers after 0.4.8 (the server's master of 2026-12-20) changed the
-defaults of eight of these: `kv8`, `promptR16`, `promptHc2`, `promptGdnc`,
-`promptA16`, `copyWide` (128), `snapStride` (8192) and `qsaKey16` are on
+defaults of four of these: `kv8`, `copyWide` (128), `snapStride` (8192)
+and `qsaKey16` are on
 where the key is left out, off at `false` (`copyWide`, `snapStride`: `0`),
 and with `tablesGpu` the wide rounds and the index copy stay off unless the
 file turns them on. The app tells the generations apart by the server's
@@ -926,8 +916,7 @@ file turns them on. The app tells the generations apart by the server's
 `package.json`'s version (after 0.4.8) until it has answered, and reads
 the file for the one installed (`ServerSettings::newDefaults`). For a
 newer server it writes off as `false`/`0` and takes the key out for on,
-and starts it with `--no-kv8`, `--no-prompt-r16`, `--no-prompt-hc2`,
-`--no-prompt-gdnc`, `--no-prompt-a16`, `--no-qsa-key16`, `--copy-wide 0`
+and starts it with `--no-kv8`, `--no-qsa-key16`, `--copy-wide 0`
 or `--snap-stride 0` only for a switch turned off (with the tables in the
 share, `--copy-wide 128` and `--qsa-key16` for those turned on); the table
 above is the older servers' rule, which stays as it was for them. Settings
@@ -938,9 +927,8 @@ The settings page's section "W4 side file" holds the `w4` switch, the
 file's state (the W4 file typed where it names the side file, else the
 models folder's file as the setup's check found it: there with the size
 models.json gives) with a way to the setup to download it, the W4 file, and
-the options that act only with it: `promptK8`, `promptK8Min` (0),
-`promptR16`, `promptHc2`, `promptGdnc`, `promptK4x2` and `promptA16`
-(which also needs `kv8`). While `w4` is off or the file is not there they
+the options that act only with it: `promptK8` and `promptK8Min` (0).
+While `w4` is off or the file is not there they
 are greyed and say why, their values kept in the file.
 
 The W4 file's Browse picks a folder, not a file ("Choose the folder that

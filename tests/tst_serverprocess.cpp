@@ -594,18 +594,11 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     settings.images = false;
     settings.thinkingLoop = 0;
     settings.answerRoom = 300;
-    settings.lateSystemAsUser = true;
     settings.allowedHosts = { "a.local", "*" };
     settings.trustedOrigins = { "https://example.com" };
-    settings.buildInfo = "my build";
     settings.promptK8 = "on";
     settings.promptChunk = 16384;
     settings.kv8 = true;
-    settings.promptR16 = true;
-    settings.promptHc2 = true;
-    settings.promptGdnc = true;
-    settings.promptK4x2 = true;
-    settings.promptA16 = true;
     settings.promptK8Min = 0;
     settings.copyWide = true;
     settings.snapStride = true;
@@ -622,11 +615,8 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     const std::string log = install.logText(settings.port);
     NIBBLER_VERIFY(contains(log, "fake: arguments: --port [" + std::to_string(settings.port) + "]"));
     for (const char* part : { " --alias [my-model]", " --no-vision", " --thinking-loop [0]",
-                              " --answer-room [300]", " --late-system-as-user",
-                              " --allowed-host [a.local] --allowed-host [*]",
-                              " --trusted-origin [https://example.com]", " --build-info [my build]",
-                              " --prompt-chunk [16384]", " --kv8", " --prompt-r16 --prompt-hc2",
-                              " --prompt-gdnc", " --prompt-k4x2", " --prompt-a16",
+                              " --answer-room [300]", " --allowed-host [a.local] --allowed-host [*]",
+                              " --trusted-origin [https://example.com]", " --prompt-chunk [16384]", " --kv8",
                               " --prompt-k8-min [0]", " --copy-wide [128]",
                               " --snap-stride [8192]", " --host-cache-gib [8]", " --qsa-key16",
                               " --prompt-slice-ms [600]" }) {
@@ -648,14 +638,6 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     settings.promptChunk = 0;
     // The 16-bit cache: no --kv8.
     settings.kv8 = false;
-    // 32-bit streams and the token-by-token scan: neither flag. The faster
-    // hyper-connections stay on, and go with the streams they read.
-    settings.promptR16 = false;
-    settings.promptGdnc = false;
-    // Experts' inputs in 8-bit: --no-prompt-k4x2, the newest server's
-    // default being on. Attention in two passes: no flag.
-    settings.promptK4x2 = false;
-    settings.promptA16 = false;
     // Short prompts on the 4-bit path, the server's 4096: no flag.
     settings.promptK8Min.reset();
     // Narrow copy rounds, the server's own: no option.
@@ -674,13 +656,6 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     NIBBLER_VERIFY(contains(install.logText(settings.port), " --no-image-fetch"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-chunk"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--kv8"));
-    NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-r16"));
-    NIBBLER_VERIFY(settings.promptHc2);
-    NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-hc2"));
-    NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-gdnc"));
-    NIBBLER_VERIFY(contains(install.logText(settings.port), " --no-prompt-k4x2"));
-    NIBBLER_VERIFY(!contains(install.logText(settings.port), " --prompt-k4x2"));
-    NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-a16"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--prompt-k8-min"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--copy-wide"));
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "--snap-stride"));
@@ -696,65 +671,6 @@ NIBBLER_TEST_CASE(startPassesTheOptionsTheServerTakes)
     NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
     NIBBLER_COMPARE(process.status().state, ServerState::Running);
     NIBBLER_VERIFY(!contains(install.logText(settings.port), "NIBBLER_PROMPT_K8"));
-    process.stop();
-    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
-}
-
-// The two-term experts off, to a 0.4.1 server, which has no
-// --no-prompt-k4x2 and would end at it: nothing passed (off is its
-// default), and it starts. On, it is given --prompt-k4x2.
-NIBBLER_TEST_CASE(aServerWithoutTheOffSwitchIsNotGivenIt)
-{
-    Install install;
-    NIBBLER_VERIFY(install.ready);
-    setSwitch("FAKE_NIBBLER_HELP", "0.4.1");
-
-    ServerProcess process;
-    ServerSettings settings = settingsFor(freePort());
-    settings.promptK4x2 = false;
-    process.setLayout(install.layout);
-    process.setSettings(settings);
-    process.start();
-    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
-    NIBBLER_COMPARE(process.status().error, std::string());
-    NIBBLER_COMPARE(process.status().state, ServerState::Running);
-    NIBBLER_VERIFY(!contains(install.logText(settings.port), "prompt-k4x2"));
-    process.stop();
-    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
-
-    settings.promptK4x2 = true;
-    process.setSettings(settings);
-    process.start();
-    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
-    NIBBLER_COMPARE(process.status().state, ServerState::Running);
-    NIBBLER_VERIFY(contains(install.logText(settings.port), " --prompt-k4x2"));
-    NIBBLER_VERIFY(!contains(install.logText(settings.port), "--no-prompt-k4x2"));
-    process.stop();
-    NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
-}
-
-// The faster hyper-connections on, to the 0.4.2 server, which has no
-// --prompt-hc2 and would end at it: not passed, and it starts, with the
-// 16-bit streams it does take.
-NIBBLER_TEST_CASE(the042ServerIsNotGivenTheFasterHyperConnections)
-{
-    Install install;
-    NIBBLER_VERIFY(install.ready);
-    setSwitch("FAKE_NIBBLER_HELP", "0.4.2");
-
-    ServerProcess process;
-    ServerSettings settings = settingsFor(freePort());
-    settings.promptR16 = true;
-    settings.promptHc2 = true;
-    process.setLayout(install.layout);
-    process.setSettings(settings);
-    process.start();
-    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
-    NIBBLER_COMPARE(process.status().error, std::string());
-    NIBBLER_COMPARE(process.status().state, ServerState::Running);
-    const std::string log = install.logText(settings.port);
-    NIBBLER_VERIFY(contains(log, " --prompt-r16"));
-    NIBBLER_VERIFY(!contains(log, "--prompt-hc2"));
     process.stop();
     NIBBLER_VERIFY(waitFor([&] { return process.status().state == ServerState::Stopped; }, 30000));
 }
@@ -798,11 +714,6 @@ NIBBLER_TEST_CASE(anOldServerIsGivenOnlyWhatItTakes)
     settings.alias = "kept";
     settings.promptChunk = 16384;
     settings.kv8 = true;
-    settings.promptR16 = true;
-    settings.promptHc2 = true;
-    settings.promptGdnc = true;
-    settings.promptK4x2 = true;
-    settings.promptA16 = true;
     settings.promptK8Min = 0;
     settings.copyWide = true;
     settings.snapStride = true;
@@ -819,11 +730,6 @@ NIBBLER_TEST_CASE(anOldServerIsGivenOnlyWhatItTakes)
     NIBBLER_VERIFY(!contains(log, "--no-vision"));
     NIBBLER_VERIFY(!contains(log, "--prompt-chunk"));
     NIBBLER_VERIFY(!contains(log, "--kv8"));
-    NIBBLER_VERIFY(!contains(log, "--prompt-r16"));
-    NIBBLER_VERIFY(!contains(log, "--prompt-hc2"));
-    NIBBLER_VERIFY(!contains(log, "--prompt-gdnc"));
-    NIBBLER_VERIFY(!contains(log, "--prompt-k4x2"));
-    NIBBLER_VERIFY(!contains(log, "--prompt-a16"));
     NIBBLER_VERIFY(!contains(log, "--prompt-k8-min"));
     NIBBLER_VERIFY(!contains(log, "--copy-wide"));
     NIBBLER_VERIFY(!contains(log, "--snap-stride"));

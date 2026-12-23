@@ -26,9 +26,9 @@ struct ServerOptions {
     // one of the base flags.
     bool supports(std::string_view flag) const;
 
-    // Whether this is a server whose kv8, prompt options, wide copy rounds,
-    // snapshot stride and 16-bit index copy are on by default (after
-    // 0.4.8): it takes --no-kv8. Such a server is told only what is off
+    // Whether this is a server whose kv8, wide copy rounds, snapshot
+    // stride and 16-bit index copy are on by default (after 0.4.8): it
+    // takes --no-kv8. Such a server is told only what is off
     // (ServerSettings::defaultsFor).
     bool newDefaults() const;
 
@@ -66,7 +66,7 @@ namespace ServerCommand {
 // models folder, the W4 side file (where the file is there), the model
 // folder (--model-dir, where one is set and there) and the other options,
 // each where it is set (ServerSettings) and the server takes it. To a
-// server with the newer defaults (ServerOptions::newDefaults) the eight
+// server with the newer defaults (ServerOptions::newDefaults) the four
 // switches whose defaults changed are said only where they differ from
 // them: off as --no-kv8, --copy-wide 0, ..., and the wide rounds and the
 // index copy on as --copy-wide 128 and --qsa-key16 with the tables in the

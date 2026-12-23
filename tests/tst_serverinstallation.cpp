@@ -477,18 +477,11 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     settings.imageCacheMib = 256;
     settings.thinkingLoop = 0;
     settings.answerRoom = -1;
-    settings.lateSystemAsUser = true;
     settings.allowedHosts = { "nibbler.local", "*" };
     settings.trustedOrigins = { "https://example.com" };
-    settings.buildInfo = "my build";
     settings.promptK8 = "off";
     settings.promptChunk = 16384;
     settings.kv8 = true;
-    settings.promptR16 = true;
-    settings.promptHc2 = true;
-    settings.promptGdnc = true;
-    settings.promptK4x2 = false;
-    settings.promptA16 = true;
     settings.promptK8Min = 0;
     settings.copyWide = true;
     settings.snapStride = true;
@@ -500,6 +493,11 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     settings.w4 = false;
     settings.ngramSsd = true;
     settings.ngramCacheMib = 2048;
+    settings.imageFetchPrivate = true;
+    settings.unknownCallsAsText = true;
+    settings.agentSliceMs = 900;
+    settings.ultraAccept = "4,0.2";
+    settings.ultraAcceptSampled = "0";
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
 
     const std::string text = fileText(layout.settingsFile());
@@ -512,25 +510,15 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     // Nought is a value, written as one.
     NIBBLER_COMPARE(json["thinkingLoop"].get<int>(), 0);
     NIBBLER_COMPARE(json["answerRoom"].get<int>(), -1);
-    NIBBLER_COMPARE(json["lateSystemAsUser"].get<bool>(), true);
     NIBBLER_COMPARE(json["allowedHosts"].size(), size_t(2));
     NIBBLER_COMPARE(json["allowedHosts"][1].get<std::string>(), std::string("*"));
     NIBBLER_COMPARE(json["trustedOrigins"][0].get<std::string>(), std::string("https://example.com"));
-    NIBBLER_COMPARE(json["buildInfo"].get<std::string>(), std::string("my build"));
     NIBBLER_COMPARE(json["promptK8"].get<std::string>(), std::string("off"));
     // A number, as the start script's [int] takes it.
     NIBBLER_VERIFY(json["promptChunk"].is_number_integer());
     NIBBLER_COMPARE(json["promptChunk"].get<int>(), 16384);
     NIBBLER_VERIFY(json["kv8"].is_boolean());
     NIBBLER_COMPARE(json["kv8"].get<bool>(), true);
-    for (const char* key : { "promptR16", "promptHc2", "promptGdnc", "promptA16" }) {
-        NIBBLER_DATA_ROW(key);
-        NIBBLER_VERIFY(json[key].is_boolean());
-        NIBBLER_COMPARE(json[key].get<bool>(), true);
-    }
-    // On by default: written only when off, as false.
-    NIBBLER_VERIFY(json["promptK4x2"].is_boolean());
-    NIBBLER_COMPARE(json["promptK4x2"].get<bool>(), false);
     // A number, nought, as the start script's [int] takes it.
     NIBBLER_VERIFY(json["promptK8Min"].is_number_integer());
     NIBBLER_COMPARE(json["promptK8Min"].get<int>(), 0);
@@ -561,6 +549,16 @@ NIBBLER_TEST_CASE(everyOptionRoundTrips)
     // A number of MiB, as the start scripts' [int] and int() take it.
     NIBBLER_VERIFY(json["ngramCacheMib"].is_number_integer());
     NIBBLER_COMPARE(json["ngramCacheMib"].get<int>(), 2048);
+    NIBBLER_VERIFY(json["imageFetchPrivate"].is_boolean() && json["imageFetchPrivate"].get<bool>());
+    NIBBLER_VERIFY(json["unknownCallsAsText"].is_boolean() && json["unknownCallsAsText"].get<bool>());
+    // A number of ms, as promptSliceMs.
+    NIBBLER_VERIFY(json["agentSliceMs"].is_number_integer());
+    NIBBLER_COMPARE(json["agentSliceMs"].get<int>(), 900);
+    // Text, as the start scripts pass it on: "0" too, not the number.
+    NIBBLER_VERIFY(json["ultraAccept"].is_string());
+    NIBBLER_COMPARE(json["ultraAccept"].get<std::string>(), std::string("4,0.2"));
+    NIBBLER_VERIFY(json["ultraAcceptSampled"].is_string());
+    NIBBLER_COMPARE(json["ultraAcceptSampled"].get<std::string>(), std::string("0"));
 
     std::string warning;
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == settings);
@@ -632,10 +630,9 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsASwitchAndAPageCache)
 }
 
 // The kernel forms of 2026-12-21, on by default: k8Tma, qfuse and
-// pickParts true or false; hc2Level 2 or 3 (a number, or text that is
-// one); sel8 "v3" or "v1". Left out, null or empty is on; anything else is
-// on, and said. Each is written only where it is off (false, 2, "v1"), and
-// goes from the file once it is on again; other keys stay where they were.
+// pickParts true or false. Left out or null is on; anything else is on,
+// and said. Each is written only where it is off (false), and goes from
+// the file once it is on again; other keys stay where they were.
 NIBBLER_TEST_CASE(theKernelFormsAreOnUnlessTheFileTurnsThemOff)
 {
     TempDir dir("nibbler-installation");
@@ -644,43 +641,23 @@ NIBBLER_TEST_CASE(theKernelFormsAreOnUnlessTheFileTurnsThemOff)
 
     const ServerSettings defaults;
     NIBBLER_VERIFY(defaults.k8Tma && defaults.qfuse && defaults.pickParts);
-    NIBBLER_COMPARE(defaults.hc2Level, 3);
-    NIBBLER_COMPARE(defaults.sel8, std::string("v3"));
 
     struct Case {
         const char* json;
-        bool k8Tma, qfuse;
-        int hc2Level;
-        const char* sel8;
-        bool pickParts;
+        bool k8Tma, qfuse, pickParts;
         const char* warned;
     };
     const Case cases[] = {
-        { "{}", true, true, 3, "v3", true, "" },
-        { R"({"k8Tma": null, "qfuse": null, "hc2Level": null, "sel8": null, "pickParts": null})", true, true, 3,
-          "v3", true, "" },
-        { R"({"hc2Level": "", "sel8": ""})", true, true, 3, "v3", true, "" },
-        { R"({"k8Tma": false})", false, true, 3, "v3", true, "" },
-        { R"({"qfuse": false})", true, false, 3, "v3", true, "" },
-        { R"({"hc2Level": 2})", true, true, 2, "v3", true, "" },
-        { R"({"hc2Level": "2"})", true, true, 2, "v3", true, "" },
-        { R"({"hc2Level": 3})", true, true, 3, "v3", true, "" },
-        { R"({"sel8": "v1"})", true, true, 3, "v1", true, "" },
-        { R"({"sel8": "v3"})", true, true, 3, "v3", true, "" },
-        { R"({"pickParts": false})", true, true, 3, "v3", false, "" },
-        { R"({"k8Tma": true, "qfuse": true, "pickParts": true})", true, true, 3, "v3", true, "" },
-        { R"({"k8Tma": false, "qfuse": false, "hc2Level": 2, "sel8": "v1", "pickParts": false})", false, false,
-          2, "v1", false, "" },
-        { R"({"k8Tma": "off"})", true, true, 3, "v3", true, "k8Tma" },
-        { R"({"qfuse": 0})", true, true, 3, "v3", true, "qfuse" },
-        { R"({"pickParts": "no"})", true, true, 3, "v3", true, "pickParts" },
-        { R"({"hc2Level": 1})", true, true, 3, "v3", true, "hc2Level" },
-        { R"({"hc2Level": 4})", true, true, 3, "v3", true, "hc2Level" },
-        { R"({"hc2Level": 2.5})", true, true, 3, "v3", true, "hc2Level" },
-        { R"({"hc2Level": true})", true, true, 3, "v3", true, "hc2Level" },
-        { R"({"sel8": "v2"})", true, true, 3, "v3", true, "sel8" },
-        { R"({"sel8": 1})", true, true, 3, "v3", true, "sel8" },
-        { R"({"sel8": false})", true, true, 3, "v3", true, "sel8" },
+        { "{}", true, true, true, "" },
+        { R"({"k8Tma": null, "qfuse": null, "pickParts": null})", true, true, true, "" },
+        { R"({"k8Tma": false})", false, true, true, "" },
+        { R"({"qfuse": false})", true, false, true, "" },
+        { R"({"pickParts": false})", true, true, false, "" },
+        { R"({"k8Tma": true, "qfuse": true, "pickParts": true})", true, true, true, "" },
+        { R"({"k8Tma": false, "qfuse": false, "pickParts": false})", false, false, false, "" },
+        { R"({"k8Tma": "off"})", true, true, true, "k8Tma" },
+        { R"({"qfuse": 0})", true, true, true, "qfuse" },
+        { R"({"pickParts": "no"})", true, true, true, "pickParts" },
     };
     for (const Case& c : cases) {
         NIBBLER_DATA_ROW(c.json);
@@ -689,8 +666,6 @@ NIBBLER_TEST_CASE(theKernelFormsAreOnUnlessTheFileTurnsThemOff)
         const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
         NIBBLER_COMPARE(settings.k8Tma, c.k8Tma);
         NIBBLER_COMPARE(settings.qfuse, c.qfuse);
-        NIBBLER_COMPARE(settings.hc2Level, c.hc2Level);
-        NIBBLER_COMPARE(settings.sel8, std::string(c.sel8));
         NIBBLER_COMPARE(settings.pickParts, c.pickParts);
         NIBBLER_COMPARE(warning.empty(), std::string(c.warned).empty());
         if (*c.warned)
@@ -698,8 +673,6 @@ NIBBLER_TEST_CASE(theKernelFormsAreOnUnlessTheFileTurnsThemOff)
         // Nothing else read from them.
         ServerSettings others = settings;
         others.k8Tma = others.qfuse = others.pickParts = true;
-        others.hc2Level = 3;
-        others.sel8 = "v3";
         NIBBLER_VERIFY(others == ServerSettings());
     }
 
@@ -708,7 +681,7 @@ NIBBLER_TEST_CASE(theKernelFormsAreOnUnlessTheFileTurnsThemOff)
     std::filesystem::remove(Paths::toFsPath(layout.settingsFile()), removed);
     NIBBLER_VERIFY(!Paths::isFile(layout.settingsFile()));
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
-    for (const char* key : { "k8Tma", "qfuse", "hc2Level", "sel8", "pickParts" }) {
+    for (const char* key : { "k8Tma", "qfuse", "pickParts" }) {
         NIBBLER_DATA_ROW(std::string("on, left out: ") + key);
         NIBBLER_VERIFY(fileText(layout.settingsFile()).find(key) == std::string::npos);
     }
@@ -716,22 +689,15 @@ NIBBLER_TEST_CASE(theKernelFormsAreOnUnlessTheFileTurnsThemOff)
     // All off: each written as the start scripts read it, after the others.
     ServerSettings off;
     off.k8Tma = off.qfuse = off.pickParts = false;
-    off.hc2Level = 2;
-    off.sel8 = "v1";
     NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"mine": 1, "port": 9000})"));
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, off));
     {
         const std::string text = fileText(layout.settingsFile());
         NIBBLER_COMPARE(keysOf(text), (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine",
-                                                                 "k8Tma", "qfuse", "hc2Level", "sel8",
-                                                                 "pickParts" }));
+                                                                 "k8Tma", "qfuse", "pickParts" }));
         const nlohmann::json json = nlohmann::json::parse(text);
         NIBBLER_VERIFY(json["k8Tma"].is_boolean() && !json["k8Tma"].get<bool>());
         NIBBLER_VERIFY(json["qfuse"].is_boolean() && !json["qfuse"].get<bool>());
-        NIBBLER_VERIFY(json["hc2Level"].is_number_integer());
-        NIBBLER_COMPARE(json["hc2Level"].get<int>(), 2);
-        NIBBLER_VERIFY(json["sel8"].is_string());
-        NIBBLER_COMPARE(json["sel8"].get<std::string>(), std::string("v1"));
         NIBBLER_VERIFY(json["pickParts"].is_boolean() && !json["pickParts"].get<bool>());
     }
     std::string warning;
@@ -741,58 +707,53 @@ NIBBLER_TEST_CASE(theKernelFormsAreOnUnlessTheFileTurnsThemOff)
     // On again, one at a time: that key goes where it was, the rest stay.
     ServerSettings some = off;
     some.qfuse = true;
-    some.sel8 = "v3";
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, some));
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine", "k8Tma",
-                                               "hc2Level", "pickParts" }));
+                                               "pickParts" }));
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == some);
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine" }));
 
     // A file's true stays out once written back: on is the default.
-    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"k8Tma": true, "hc2Level": 3, "sel8": "v3"})"));
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"k8Tma": true})"));
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerInstallation::readSettings(layout)));
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
 }
 
 // Ultra mode (the server's master of 2026-12-22): true or false, left out
-// or null off, written only as true, a file's false kept as it is;
-// blockVerify and gdn16 true or false, left out or null the server's own,
-// written as they are set. Anything else is read as left out, and said. A
-// file's keys survive a write of the settings read from it, and go once
-// off (blockVerify, gdn16: unset) again.
-NIBBLER_TEST_CASE(ultraModeAndBlockVerifyAreKeptAsTheFileSetsThem)
+// or null off, written only as true, a file's false kept as it is; gdn16
+// true or false, left out or null the server's own, written as it is set.
+// Anything else is read as left out, and said. A file's keys survive a
+// write of the settings read from it, and go once off (gdn16: unset)
+// again.
+NIBBLER_TEST_CASE(ultraModeAndTheStateAreKeptAsTheFileSetsThem)
 {
     TempDir dir("nibbler-installation");
     NIBBLER_VERIFY(dir.isValid());
     const ServerLayout layout(rootIn(dir));
 
     const ServerSettings defaults;
-    NIBBLER_VERIFY(!defaults.ultra && !defaults.blockVerify && !defaults.gdn16);
+    NIBBLER_VERIFY(!defaults.ultra && !defaults.gdn16);
 
     struct Case {
         const char* json;
         bool ultra;
-        std::optional<bool> blockVerify;
         std::optional<bool> gdn16;
         const char* warned;
     };
     const Case cases[] = {
-        { "{}", false, std::nullopt, std::nullopt, "" },
-        { R"({"ultra": null, "blockVerify": null, "gdn16": null})", false, std::nullopt, std::nullopt, "" },
-        { R"({"ultra": true})", true, std::nullopt, std::nullopt, "" },
-        { R"({"ultra": false})", false, std::nullopt, std::nullopt, "" },
-        { R"({"blockVerify": true})", false, true, std::nullopt, "" },
-        { R"({"blockVerify": false})", false, false, std::nullopt, "" },
-        { R"({"gdn16": true})", false, std::nullopt, true, "" },
-        { R"({"gdn16": false})", false, std::nullopt, false, "" },
-        { R"({"ultra": true, "blockVerify": true, "gdn16": false})", true, true, false, "" },
-        { R"({"ultra": "on"})", false, std::nullopt, std::nullopt, "ultra" },
-        { R"({"blockVerify": 1})", false, std::nullopt, std::nullopt, "blockVerify" },
-        { R"({"gdn16": "no"})", false, std::nullopt, std::nullopt, "gdn16" },
+        { "{}", false, std::nullopt, "" },
+        { R"({"ultra": null, "gdn16": null})", false, std::nullopt, "" },
+        { R"({"ultra": true})", true, std::nullopt, "" },
+        { R"({"ultra": false})", false, std::nullopt, "" },
+        { R"({"gdn16": true})", false, true, "" },
+        { R"({"gdn16": false})", false, false, "" },
+        { R"({"ultra": true, "gdn16": false})", true, false, "" },
+        { R"({"ultra": "on"})", false, std::nullopt, "ultra" },
+        { R"({"gdn16": "no"})", false, std::nullopt, "gdn16" },
     };
     for (const Case& c : cases) {
         NIBBLER_DATA_ROW(c.json);
@@ -800,7 +761,6 @@ NIBBLER_TEST_CASE(ultraModeAndBlockVerifyAreKeptAsTheFileSetsThem)
         std::string warning;
         const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
         NIBBLER_COMPARE(settings.ultra, c.ultra);
-        NIBBLER_VERIFY(settings.blockVerify == c.blockVerify);
         NIBBLER_VERIFY(settings.gdn16 == c.gdn16);
         NIBBLER_COMPARE(warning.empty(), std::string(c.warned).empty());
         if (*c.warned)
@@ -808,7 +768,6 @@ NIBBLER_TEST_CASE(ultraModeAndBlockVerifyAreKeptAsTheFileSetsThem)
         // Nothing else read from them.
         ServerSettings others = settings;
         others.ultra = false;
-        others.blockVerify.reset();
         others.gdn16.reset();
         NIBBLER_VERIFY(others == ServerSettings());
     }
@@ -817,7 +776,7 @@ NIBBLER_TEST_CASE(ultraModeAndBlockVerifyAreKeptAsTheFileSetsThem)
     std::error_code removed;
     std::filesystem::remove(Paths::toFsPath(layout.settingsFile()), removed);
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
-    for (const char* key : { "ultra", "blockVerify", "gdn16" }) {
+    for (const char* key : { "ultra", "gdn16" }) {
         NIBBLER_DATA_ROW(std::string("off, left out: ") + key);
         NIBBLER_VERIFY(fileText(layout.settingsFile()).find(key) == std::string::npos);
     }
@@ -825,17 +784,15 @@ NIBBLER_TEST_CASE(ultraModeAndBlockVerifyAreKeptAsTheFileSetsThem)
     // On: each written as the start scripts read it, after the others.
     ServerSettings on;
     on.ultra = true;
-    on.blockVerify = true;
     on.gdn16 = false;
     NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"mine": 1, "port": 9000})"));
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, on));
     {
         const std::string text = fileText(layout.settingsFile());
         NIBBLER_COMPARE(keysOf(text), (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine",
-                                                                 "gdn16", "ultra", "blockVerify" }));
+                                                                 "gdn16", "ultra" }));
         const nlohmann::json json = nlohmann::json::parse(text);
         NIBBLER_VERIFY(json["ultra"].is_boolean() && json["ultra"].get<bool>());
-        NIBBLER_VERIFY(json["blockVerify"].is_boolean() && json["blockVerify"].get<bool>());
         NIBBLER_VERIFY(json["gdn16"].is_boolean() && !json["gdn16"].get<bool>());
     }
     std::string warning;
@@ -845,31 +802,27 @@ NIBBLER_TEST_CASE(ultraModeAndBlockVerifyAreKeptAsTheFileSetsThem)
     // A file the server's installer or the user wrote: its keys where they
     // were, through a write of what was read from it (as every save of the
     // application's is).
-    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"ultra": true, "port": 9001, "gdn16": true, "blockVerify": true})"));
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"ultra": true, "port": 9001, "gdn16": true})"));
     ServerSettings read = ServerInstallation::readSettings(layout);
     read.ctx = 65536;
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
-                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "ultra", "gdn16",
-                                               "blockVerify" }));
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "ultra", "gdn16" }));
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == read);
 
-    // Off again: those keys go, the rest stay.
+    // Off again: those keys go.
     read.ultra = false;
     read.gdn16.reset();
-    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
-    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
-                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "blockVerify" }));
-    read.blockVerify.reset();
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
 }
 
-// A settings.json written by hand for the start scripts, with the three
-// keys in any mix of true and false, comes through a save of what was read
-// from it as it was: every key where it was, with its value -- a false
-// that says the default included -- and the other keys after them.
+// A settings.json written by hand for the start scripts, with Ultra mode's
+// keys in any mix of true and false (and an older App's blockVerify, now a
+// key like any other the App does not know), comes through a save of what
+// was read from it as it was: every key where it was, with its value -- a
+// false that says the default included -- and the other keys after them.
 NIBBLER_TEST_CASE(aHandWrittenUltraFileSurvivesASave)
 {
     TempDir dir("nibbler-installation");
@@ -904,7 +857,7 @@ NIBBLER_TEST_CASE(aHandWrittenUltraFileSurvivesASave)
 // written only above 0; sc5 true or false, left out or null on, written
 // only as false. Anything else is read as the default, and said. A file's
 // keys survive a write of the settings read from it -- the settings page
-// has no switch for them -- and go once back at their defaults.
+// has no switch for the scale codes -- and go once back at their defaults.
 NIBBLER_TEST_CASE(theCopyCorpusAndTheScaleCodesAreKeptAsTheFileSetsThem)
 {
     TempDir dir("nibbler-installation");
@@ -1261,11 +1214,9 @@ NIBBLER_TEST_CASE(theEightBitCacheIsOnOnlyAtTrue)
     NIBBLER_VERIFY(fileText(layout.settingsFile()).find("kv8") == std::string::npos);
 }
 
-// promptR16, promptHc2, promptGdnc, promptA16 and qsaKey16, as kv8: true is on;
-// left out, null or false is off, quietly; anything else is off, and said. Off,
-// the key goes. (promptK4x2, on by default, below.) promptHc2 is read and kept
-// whatever promptR16 says: the start leaves it out without the 16-bit streams.
-NIBBLER_TEST_CASE(theReadingSwitchesAreOnOnlyAtTrue)
+// qsaKey16 and tablesGpu, as kv8: true is on; left out, null or false is
+// off, quietly; anything else is off, and said. Off, the key goes.
+NIBBLER_TEST_CASE(theSwitchesAreOnOnlyAtTrue)
 {
     TempDir dir("nibbler-installation");
     NIBBLER_VERIFY(dir.isValid());
@@ -1276,10 +1227,6 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreOnOnlyAtTrue)
         bool ServerSettings::* flag;
     };
     const Key keys[] = {
-        { "promptR16", &ServerSettings::promptR16 },
-        { "promptHc2", &ServerSettings::promptHc2 },
-        { "promptGdnc", &ServerSettings::promptGdnc },
-        { "promptA16", &ServerSettings::promptA16 },
         { "qsaKey16", &ServerSettings::qsaKey16 },
         { "tablesGpu", &ServerSettings::tablesGpu },
     };
@@ -1334,17 +1281,11 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreOnOnlyAtTrue)
         NIBBLER_VERIFY(fileText(layout.settingsFile()).find(key.name) == std::string::npos);
     }
 
-    // All the switches on, short prompts on the 8-bit path, wide copy
-    // rounds, the snapshots, the RAM cache and the index copy: written in
-    // this order, after the rest (the two-term experts, on by default, not
-    // at all).
+    // The 8-bit cache, short prompts on the 8-bit path, wide copy rounds,
+    // the snapshots, the RAM cache and the index copy: written in this
+    // order, after the rest.
     ServerSettings all;
     all.kv8 = true;
-    all.promptR16 = true;
-    all.promptHc2 = true;
-    all.promptGdnc = true;
-    all.promptK4x2 = true;
-    all.promptA16 = true;
     all.promptK8Min = 0;
     all.copyWide = true;
     all.snapStride = true;
@@ -1353,82 +1294,36 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreOnOnlyAtTrue)
     NIBBLER_VERIFY(writeText(layout.settingsFile(), "{}"));
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, all));
     NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
-                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "kv8",
-                                               "promptR16", "promptHc2", "promptGdnc",
-                                               "promptA16", "promptK8Min", "copyWide",
-                                               "snapStride", "hostCacheGib", "qsaKey16" }));
-    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == all);
-    // Off as well: promptK4x2 between promptGdnc and promptA16.
-    all.promptK4x2 = false;
-    NIBBLER_VERIFY(writeText(layout.settingsFile(), "{}"));
-    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, all));
-    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
-                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "kv8",
-                                               "promptR16", "promptHc2", "promptGdnc", "promptK4x2",
-                                               "promptA16", "promptK8Min", "copyWide",
-                                               "snapStride", "hostCacheGib", "qsaKey16" }));
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "kv8", "promptK8Min",
+                                               "copyWide", "snapStride", "hostCacheGib", "qsaKey16" }));
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == all);
 }
 
-// promptK4x2, on by default since server 0.4.2: false is off; left out,
-// null or true (as older applications wrote on) is on, quietly; anything
-// else is on, and said. Off is written as false; on, the key goes.
-NIBBLER_TEST_CASE(theTwoTermExpertsAreOffOnlyAtFalse)
+// The keys of the options the App no longer has, as an older App wrote
+// them: read without a word and without effect, for either generation of
+// server, and kept as they are -- values, places -- through a save.
+NIBBLER_TEST_CASE(theKeysOfRemovedOptionsAreKeptButNotRead)
 {
     TempDir dir("nibbler-installation");
     NIBBLER_VERIFY(dir.isValid());
     const ServerLayout layout(rootIn(dir));
-    NIBBLER_VERIFY(ServerSettings().promptK4x2);
-
-    struct Case {
-        const char* value;
-        bool expected;
-        bool warned;
-    };
-    const Case cases[] = {
-        { nullptr, true, false }, { "null", true, false },     { "false", false, false },
-        { "true", true, false },  { "\"true\"", true, true },  { "\"false\"", true, true },
-        { "\"\"", true, true },   { "1", true, true },         { "0", true, true },
-        { "\"off\"", true, true }, { "[false]", true, true },   { "{}", true, true },
-    };
-    for (const Case& c : cases) {
-        const std::string json = c.value ? std::string("{\"promptK4x2\": ") + c.value + "}"
-                                         : std::string("{}");
-        NIBBLER_DATA_ROW(json);
-        NIBBLER_VERIFY(writeText(layout.settingsFile(), json));
+    const std::string text =
+        R"({"port": 9001, "ctx": 196608, "slots": 8, "listen": "127.0.0.1", "apiKey": "", "promptR16": false, )"
+        R"("promptHc2": true, "promptGdnc": "maybe", "promptK4x2": false, "promptA16": 1, )"
+        R"("lateSystemAsUser": true, "buildInfo": "mine", "hc2Level": 2, "sel8": "v1", "blockVerify": true})";
+    for (const bool newer : { false, true }) {
+        NIBBLER_DATA_ROW(newer ? "newer" : "older");
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), text));
         std::string warning;
-        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
-        NIBBLER_COMPARE(settings.promptK4x2, c.expected);
-        NIBBLER_COMPARE(warning.find("promptK4x2") != std::string::npos, c.warned);
-        // Nothing else is touched by it.
-        ServerSettings others = settings;
-        others.promptK4x2 = true;
-        NIBBLER_VERIFY(others == ServerSettings());
+        const ServerSettings read = ServerInstallation::readSettings(layout, &warning, newer);
+        NIBBLER_COMPARE(warning, std::string());
+        ServerSettings expected = ServerSettings::defaultsFor(newer);
+        expected.port = 9001;
+        NIBBLER_VERIFY(read == expected);
+        NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, read));
+        NIBBLER_COMPARE(nlohmann::ordered_json::parse(fileText(layout.settingsFile())).dump(),
+                        nlohmann::ordered_json::parse(text).dump());
     }
-
-    // An older application's true, written back: on, so the key goes.
-    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"promptK4x2": true, "mine": 1})"));
-    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerInstallation::readSettings(layout)));
-    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
-                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine" }));
-    NIBBLER_VERIFY(ServerInstallation::readSettings(layout).promptK4x2);
-
-    // Off: written as false, and read back off.
-    ServerSettings off;
-    off.promptK4x2 = false;
-    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, off));
-    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
-                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "mine",
-                                               "promptK4x2" }));
-    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("\"promptK4x2\": false") != std::string::npos);
-    std::string warning;
-    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == off);
-    NIBBLER_COMPARE(warning, std::string());
-
-    // Back on, the key goes again.
-    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
-    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("promptK4x2") == std::string::npos);
-    NIBBLER_VERIFY(ServerInstallation::readSettings(layout).promptK4x2);
 }
 
 // w4, the dense W4 side file, on by default as servers have always used
@@ -1494,11 +1389,11 @@ NIBBLER_TEST_CASE(theSideFileIsOffOnlyAtFalse)
 // as 128; off, the key goes.
 namespace {
 
-// The eight switches whose defaults are the server generation's, as one
+// The four switches whose defaults are the server generation's, as one
 // value to compare.
-std::vector<bool> eightOf(const ServerSettings& s)
+std::vector<bool> fourOf(const ServerSettings& s)
 {
-    return { s.kv8, s.promptR16, s.promptHc2, s.promptGdnc, s.promptA16, s.copyWide, s.snapStride, s.qsaKey16 };
+    return { s.kv8, s.copyWide, s.snapStride, s.qsaKey16 };
 }
 
 nlohmann::ordered_json jsonOf(const std::string& text)
@@ -1508,7 +1403,7 @@ nlohmann::ordered_json jsonOf(const std::string& text)
 
 } // namespace
 
-// Read for a server with the newer defaults: each of the eight on where
+// Read for a server with the newer defaults: each of the four on where
 // the file leaves it out, off at false (copyWide, snapStride: 0); with
 // the tables in the share the wide rounds and the index copy off unless
 // the file turns them on. Read for an older server, the same files: off
@@ -1518,10 +1413,9 @@ NIBBLER_TEST_CASE(theNewerDefaultsAreOnUnlessTheFileSaysOff)
     TempDir dir("nibbler-installation");
     NIBBLER_VERIFY(dir.isValid());
     const ServerLayout layout(rootIn(dir));
-    const std::vector<bool> allOn(8, true);
-    const std::vector<bool> allOff(8, false);
-    const char* const offFile = R"({"kv8": false, "promptR16": false, "promptHc2": false, "promptGdnc": false,
-        "promptA16": false, "copyWide": 0, "snapStride": 0, "qsaKey16": false})";
+    const std::vector<bool> allOn(4, true);
+    const std::vector<bool> allOff(4, false);
+    const char* const offFile = R"({"kv8": false, "copyWide": 0, "snapStride": 0, "qsaKey16": false})";
 
     struct Case {
         const char* json;
@@ -1531,11 +1425,10 @@ NIBBLER_TEST_CASE(theNewerDefaultsAreOnUnlessTheFileSaysOff)
     const Case cases[] = {
         { "{}", allOn, allOff },
         { offFile, allOff, allOff },
-        { R"({"kv8": true, "copyWide": 128})", allOn, { true, false, false, false, false, true, false, false } },
-        { R"({"kv8": false, "snapStride": 0})", { false, true, true, true, true, true, false, true }, allOff },
-        { R"({"tablesGpu": true})", { true, true, true, true, true, false, true, false }, allOff },
-        { R"({"tablesGpu": true, "copyWide": 128, "qsaKey16": true})", allOn,
-          { false, false, false, false, false, true, false, true } },
+        { R"({"kv8": true, "copyWide": 128})", allOn, { true, true, false, false } },
+        { R"({"kv8": false, "snapStride": 0})", { false, true, false, true }, allOff },
+        { R"({"tablesGpu": true})", { true, false, true, false }, allOff },
+        { R"({"tablesGpu": true, "copyWide": 128, "qsaKey16": true})", allOn, { false, true, false, true } },
     };
     for (const Case& c : cases) {
         NIBBLER_DATA_ROW(c.json);
@@ -1543,11 +1436,11 @@ NIBBLER_TEST_CASE(theNewerDefaultsAreOnUnlessTheFileSaysOff)
         std::string warning;
         const ServerSettings newer = ServerInstallation::readSettings(layout, &warning, true);
         NIBBLER_VERIFY(newer.newDefaults);
-        NIBBLER_COMPARE(eightOf(newer), c.newer);
+        NIBBLER_COMPARE(fourOf(newer), c.newer);
         NIBBLER_COMPARE(warning, std::string());
         const ServerSettings older = ServerInstallation::readSettings(layout, &warning, false);
         NIBBLER_VERIFY(!older.newDefaults);
-        NIBBLER_COMPARE(eightOf(older), c.older);
+        NIBBLER_COMPARE(fourOf(older), c.older);
         NIBBLER_COMPARE(warning, std::string());
     }
     // Nothing in the file: the defaults of either.
@@ -1565,13 +1458,11 @@ NIBBLER_TEST_CASE(theNewerDefaultsAreWrittenAsOffSwitches)
     TempDir dir("nibbler-installation");
     NIBBLER_VERIFY(dir.isValid());
     const ServerLayout layout(rootIn(dir));
-    const char* const keys[] = { "kv8", "promptR16", "promptHc2", "promptGdnc", "promptA16", "copyWide",
-                                 "snapStride", "qsaKey16" };
+    const char* const keys[] = { "kv8", "copyWide", "snapStride", "qsaKey16" };
 
     NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"mine": 1})"));
     ServerSettings off = ServerInstallation::readSettings(layout, nullptr, true);
-    off.kv8 = off.promptR16 = off.promptHc2 = off.promptGdnc = off.promptA16 = false;
-    off.copyWide = off.snapStride = off.qsaKey16 = false;
+    off.kv8 = off.copyWide = off.snapStride = off.qsaKey16 = false;
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, off));
     {
         const nlohmann::ordered_json file = jsonOf(fileText(layout.settingsFile()));
@@ -1591,8 +1482,7 @@ NIBBLER_TEST_CASE(theNewerDefaultsAreWrittenAsOffSwitches)
 
     // On again: the keys leave.
     ServerSettings on = off;
-    on.kv8 = on.promptR16 = on.promptHc2 = on.promptGdnc = on.promptA16 = true;
-    on.copyWide = on.snapStride = on.qsaKey16 = true;
+    on.kv8 = on.copyWide = on.snapStride = on.qsaKey16 = true;
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, on));
     {
         const std::vector<std::string> written = keysOf(fileText(layout.settingsFile()));
@@ -1674,7 +1564,6 @@ NIBBLER_TEST_CASE(aFileOfOneGenerationRoundTripsThroughTheOther)
     {
         const nlohmann::ordered_json file = jsonOf(fileText(layout.settingsFile()));
         NIBBLER_VERIFY(file["kv8"] == true);
-        NIBBLER_VERIFY(!file.contains("promptR16"));
         NIBBLER_VERIFY(!file.contains("copyWide"));
     }
     older.kv8 = false;
@@ -1935,6 +1824,235 @@ NIBBLER_TEST_CASE(thePromptSlicesAreANumberOfMs)
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == on);
 }
 
+// agentSliceMs, the agents' slices: read as promptSliceMs is, 0 to the
+// server's 60000 to the whole ms, a value set by hand kept; 0, null, empty
+// or left out off, quietly; anything else off, and said. At 0, the key
+// goes; set, it comes after promptSliceMs.
+NIBBLER_TEST_CASE(theAgentSlicesAreANumberOfMs)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+
+    struct Case {
+        const char* json;
+        int expected;
+        bool warned;
+    };
+    const Case cases[] = {
+        { R"({})", 0, false },
+        { R"({"agentSliceMs": null})", 0, false },
+        { R"({"agentSliceMs": ""})", 0, false },
+        { R"({"agentSliceMs": 0})", 0, false },
+        { R"({"agentSliceMs": 600})", 600, false },
+        { R"({"agentSliceMs": " 900 "})", 900, false },
+        { R"({"agentSliceMs": 250.4})", 250, false },
+        { R"({"agentSliceMs": 60000})", 60000, false },
+        { R"({"agentSliceMs": 60001})", 0, true },
+        { R"({"agentSliceMs": -1})", 0, true },
+        { R"({"agentSliceMs": true})", 0, true },
+        { R"({"agentSliceMs": "on"})", 0, true },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), c.json));
+        std::string warning;
+        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_COMPARE(settings.agentSliceMs, c.expected);
+        NIBBLER_COMPARE(warning.find("agentSliceMs") != std::string::npos, c.warned);
+        NIBBLER_COMPARE(warning.find("promptSliceMs") != std::string::npos, false);
+        ServerSettings others = settings;
+        others.agentSliceMs = 0;
+        NIBBLER_VERIFY(others == ServerSettings());
+    }
+    // Both in one file, each its own.
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), R"({"promptSliceMs": 300, "agentSliceMs": "x"})"));
+    std::string warning;
+    const ServerSettings both = ServerInstallation::readSettings(layout, &warning);
+    NIBBLER_COMPARE(both.promptSliceMs, 300);
+    NIBBLER_COMPARE(both.agentSliceMs, 0);
+    NIBBLER_VERIFY(warning.find("agentSliceMs") != std::string::npos);
+    NIBBLER_VERIFY(warning.find("promptSliceMs") == std::string::npos);
+
+    std::error_code removed;
+    std::filesystem::remove(Paths::toFsPath(layout.settingsFile()), removed);
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
+    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("agentSliceMs") == std::string::npos);
+    ServerSettings on;
+    on.agentSliceMs = 600;
+    on.promptSliceMs = 300;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, on));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "promptSliceMs",
+                                               "agentSliceMs" }));
+    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("\"agentSliceMs\": 600") != std::string::npos);
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == on);
+    on.agentSliceMs = 0;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, on));
+    NIBBLER_VERIFY(fileText(layout.settingsFile()).find("agentSliceMs") == std::string::npos);
+}
+
+// Ultra mode's acceptances: "K,A" with K a whole number from 0 to 16 and
+// A above 0 up to 1, or "0"; spaces around the parts dropped. A number 0
+// is "0", as the start scripts' text of it. Left out, null or empty: the
+// server's own, quietly; anything else, and said. Kept with Ultra mode
+// off (the start scripts pass them only with it), written as text after
+// ultra, gone once empty.
+NIBBLER_TEST_CASE(ultraModesAcceptancesAreKeptAsText)
+{
+    struct Text {
+        const char* text;
+        const char* read;
+    };
+    const Text texts[] = {
+        { "0", "0" },         { " 0 ", "0" },      { "3,0.1", "3,0.1" }, { " 4 , 0.25 ", "4,0.25" },
+        { "16,1", "16,1" },   { "0,0.5", "0,0.5" }, { "03,0.1", "3,0.1" }, { "", nullptr },
+        { "17,0.1", nullptr }, { "3,0", nullptr },  { "3,1.01", nullptr }, { "3", nullptr },
+        { "-1,0.1", nullptr }, { "3,-0.1", nullptr }, { "3,0.1,2", nullptr }, { "3,1e-1", nullptr },
+        { "3,inf", nullptr }, { "3,nan", nullptr }, { "100,0.1", nullptr }, { "a,0.1", nullptr },
+    };
+    for (const Text& t : texts) {
+        NIBBLER_DATA_ROW(std::string("'") + t.text + "'");
+        const std::optional<std::string> read = ServerLimits::ultraAcceptOf(t.text);
+        NIBBLER_COMPARE(read.has_value(), t.read != nullptr);
+        if (read && t.read)
+            NIBBLER_COMPARE(*read, std::string(t.read));
+    }
+
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+    struct Case {
+        const char* json;
+        const char* greedy;
+        const char* sampled;
+        const char* warned;
+    };
+    const Case cases[] = {
+        { "{}", "", "", "" },
+        { R"({"ultraAccept": null, "ultraAcceptSampled": ""})", "", "", "" },
+        { R"({"ultraAccept": "3,0.1"})", "3,0.1", "", "" },
+        { R"({"ultraAcceptSampled": " 2 , 0.5 "})", "", "2,0.5", "" },
+        { R"({"ultraAccept": "0", "ultraAcceptSampled": 0})", "0", "0", "" },
+        { R"({"ultraAccept": "17,0.1"})", "", "", "ultraAccept" },
+        { R"({"ultraAcceptSampled": "3"})", "", "", "ultraAcceptSampled" },
+        { R"({"ultraAccept": 3})", "", "", "ultraAccept" },
+        { R"({"ultraAccept": true})", "", "", "ultraAccept" },
+        { R"({"ultraAccept": [3, 0.1]})", "", "", "ultraAccept" },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), c.json));
+        std::string warning;
+        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_COMPARE(settings.ultraAccept, std::string(c.greedy));
+        NIBBLER_COMPARE(settings.ultraAcceptSampled, std::string(c.sampled));
+        NIBBLER_COMPARE(warning.empty(), std::string(c.warned).empty());
+        if (*c.warned)
+            NIBBLER_VERIFY(warning.find(c.warned) != std::string::npos);
+        ServerSettings others = settings;
+        others.ultraAccept.clear();
+        others.ultraAcceptSampled.clear();
+        NIBBLER_VERIFY(others == ServerSettings());
+    }
+
+    std::error_code removed;
+    std::filesystem::remove(Paths::toFsPath(layout.settingsFile()), removed);
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
+    for (const char* key : { "ultraAccept", "ultraAcceptSampled" }) {
+        NIBBLER_DATA_ROW(std::string("empty, left out: ") + key);
+        NIBBLER_VERIFY(fileText(layout.settingsFile()).find(key) == std::string::npos);
+    }
+    ServerSettings set;
+    set.ultra = true;
+    set.ultraAccept = "4,0.2";
+    set.ultraAcceptSampled = "0";
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, set));
+    {
+        const std::string text = fileText(layout.settingsFile());
+        NIBBLER_COMPARE(keysOf(text), (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "ultra",
+                                                                 "ultraAccept", "ultraAcceptSampled" }));
+        const nlohmann::json json = nlohmann::json::parse(text);
+        NIBBLER_VERIFY(json["ultraAccept"].is_string() && json["ultraAccept"].get<std::string>() == "4,0.2");
+        NIBBLER_VERIFY(json["ultraAcceptSampled"].is_string() && json["ultraAcceptSampled"].get<std::string>() == "0");
+    }
+    std::string warning;
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == set);
+    NIBBLER_COMPARE(warning, std::string());
+    // Ultra mode off: kept.
+    set.ultra = false;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, set));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "ultraAccept",
+                                               "ultraAcceptSampled" }));
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == set);
+    // Empty: gone.
+    set.ultraAccept.clear();
+    set.ultraAcceptSampled.clear();
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, set));
+    NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                    (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
+}
+
+// Pictures from the local network and unknown tool calls as text: true or
+// false, left out or null off, written only as true (after imageFetch and
+// answerRoom). Anything else -- words included, which the start scripts
+// do not take -- is off, and said.
+NIBBLER_TEST_CASE(localPicturesAndUnknownCallsAsTextAreOnOnlyAtTrue)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+    for (const char* key : { "imageFetchPrivate", "unknownCallsAsText" }) {
+        const bool fetch = std::string(key) == "imageFetchPrivate";
+        const auto of = [&](const ServerSettings& s) { return fetch ? s.imageFetchPrivate : s.unknownCallsAsText; };
+        struct Case {
+            const char* value;
+            bool on;
+            bool warned;
+        };
+        const Case cases[] = {
+            { nullptr, false, false }, { "null", false, false }, { "true", true, false },
+            { "false", false, false }, { "\"true\"", false, true }, { "\"yes\"", false, true },
+            { "1", false, true },
+        };
+        for (const Case& c : cases) {
+            const std::string json =
+                c.value ? std::string("{\"") + key + "\": " + c.value + "}" : std::string("{}");
+            NIBBLER_DATA_ROW(json);
+            NIBBLER_VERIFY(writeText(layout.settingsFile(), json));
+            std::string warning;
+            const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+            NIBBLER_COMPARE(of(settings), c.on);
+            NIBBLER_COMPARE(warning.find(key) != std::string::npos, c.warned);
+            ServerSettings others = settings;
+            others.imageFetchPrivate = others.unknownCallsAsText = false;
+            NIBBLER_VERIFY(others == ServerSettings());
+        }
+    }
+    std::error_code removed;
+    std::filesystem::remove(Paths::toFsPath(layout.settingsFile()), removed);
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
+    for (const char* key : { "imageFetchPrivate", "unknownCallsAsText" }) {
+        NIBBLER_DATA_ROW(std::string("off, left out: ") + key);
+        NIBBLER_VERIFY(fileText(layout.settingsFile()).find(key) == std::string::npos);
+    }
+    ServerSettings on;
+    on.imageFetch = false;
+    on.imageFetchPrivate = true;
+    on.answerRoom = 300;
+    on.unknownCallsAsText = true;
+    NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, on));
+    const std::string text = fileText(layout.settingsFile());
+    NIBBLER_COMPARE(keysOf(text), (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "imageFetch",
+                                                             "imageFetchPrivate", "answerRoom",
+                                                             "unknownCallsAsText" }));
+    const nlohmann::json json = nlohmann::json::parse(text);
+    NIBBLER_VERIFY(json["imageFetchPrivate"].is_boolean() && json["imageFetchPrivate"].get<bool>());
+    NIBBLER_VERIFY(json["unknownCallsAsText"].is_boolean() && json["unknownCallsAsText"].get<bool>());
+    NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == on);
+}
+
 // The file's own keys keep their places, options among them, and keys the
 // application does not know stay; a new option goes at the end.
 NIBBLER_TEST_CASE(optionsKeepTheFilesOrderAndItsOtherKeys)
@@ -1955,7 +2073,7 @@ NIBBLER_TEST_CASE(optionsKeepTheFilesOrderAndItsOtherKeys)
     settings.alias = "second";
     // Pictures from links back on, the default: its key goes.
     settings.imageFetch = true;
-    settings.buildInfo = "new";
+    settings.answerRoom = 300;
     NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
 
     const std::string text = fileText(layout.settingsFile());
@@ -1964,7 +2082,7 @@ NIBBLER_TEST_CASE(optionsKeepTheFilesOrderAndItsOtherKeys)
     NIBBLER_COMPARE(keysOf(text),
                     (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey",
                                                "thinkingLoop", "mine", "alias", "later",
-                                               "buildInfo" }));
+                                               "answerRoom" }));
     const nlohmann::json json = nlohmann::json::parse(text);
     NIBBLER_COMPARE(json["mine"][1].get<std::string>(), std::string("two"));
     NIBBLER_COMPARE(json["later"]["x"].get<int>(), 1);
@@ -1981,14 +2099,13 @@ NIBBLER_TEST_CASE(optionsReadAsTheStartScriptReadsThem)
     NIBBLER_VERIFY(dir.isValid());
     const ServerLayout layout(rootIn(dir));
     NIBBLER_VERIFY(writeText(layout.settingsFile(),
-                             R"({"images": "false", "lateSystemAsUser": "True", )"
+                             R"({"images": "false", )"
                              R"("imageCacheMib": "128", "answerRoom": null, "alias": "  spaced  ", )"
                              R"("promptK8": "ON", "allowedHosts": "one", "imageFetch": "false"})"));
     std::string warning;
     const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
     NIBBLER_COMPARE(warning, std::string());
     NIBBLER_VERIFY(!settings.images);
-    NIBBLER_VERIFY(settings.lateSystemAsUser);
     NIBBLER_VERIFY(!settings.imageFetch);
     NIBBLER_COMPARE(settings.imageCacheMib.value_or(0), 128);
     NIBBLER_VERIFY(!settings.answerRoom);

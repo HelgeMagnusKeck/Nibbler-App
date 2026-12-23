@@ -4,6 +4,7 @@
 #include "ServerCommand.h"
 #include "ServerRelease.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -47,6 +48,9 @@ inline constexpr int kDefaultPort = 8086;
 // multiple of 4096, at least 8192) and says what it took.
 inline constexpr int kCtxMin = 8192;
 inline constexpr int kCtxMax = 2097152;
+// The context lengths the settings page's slider offers, 8K to 2M tokens.
+inline constexpr std::array<int, 9> kCtxSteps { 8192,   16384,  32768,   65536,  131072,
+                                                262144, 524288, 1048576, 2097152 };
 inline constexpr int kSlotsMin = 1;
 inline constexpr int kSlotsMax = 32;
 inline constexpr int kSnapshotsMax = 8;
@@ -59,6 +63,18 @@ inline constexpr int kSnapStrideMax = 1048576;
 inline constexpr int kThinkingLoopMax = 65536;
 inline constexpr int kAnswerRoomMin = -1;
 inline constexpr int kAnswerRoomMax = 1048576;
+// The rows a wide copy window may verify (--copy-wide), and the copy
+// drafts it needs: the engine widens only a copy that kept 16 or more.
+inline constexpr int kCopyWideRows = 128;
+inline constexpr int kCopyWideMinCopy = 16;
+// The longer side of a picture (--image-size) and the encoder rows' cache
+// (--image-cache-mib), as the server checks them.
+inline constexpr int kImageSizeMin = 28;
+inline constexpr int kImageSizeMax = 1540;
+inline constexpr int kImageCacheMibMin = 16;
+inline constexpr int kImageCacheMibMax = 65536;
+// The trunk's blocks, numbered from 0 (--trunk4-skip).
+inline constexpr int kBlocks = 40;
 inline constexpr const char* kDefaultAlias = "mistral-5-nano";
 // The 4-bit trunk's groups the server knows, and those its fastest
 // measured set (start-nano.ps1 -Best) takes.
@@ -113,8 +129,23 @@ struct MistralSettings {
     // (--mtp-hot, 0 the whole head).
     int mtp = 1;
     int mtpHot = 32768;
+    // MTP drafts by their own probability, 0 to mtp a round (--mtp-auto,
+    // only with mtp; meant for mtp 3). Off by default.
+    bool mtpAuto = false;
     // Copy drafts per round at most (--copy, 0 off).
     int copy = 32;
+    // A copy that kept a whole window may verify kCopyWideRows rows
+    // (--copy-wide, only with copy at kCopyWideMinCopy or more): faster
+    // rewrites, the same tokens. Off by default.
+    bool copyWide = false;
+    // With moeSparse: the experts' block scales as 2-bit steps (off:
+    // --no-expert-s2, E4M3 bytes; the same tokens, 4.6 GiB more memory).
+    bool expertS2 = true;
+    // A context that does not fit stops the start (--ctx-strict) rather
+    // than shrinking to what does.
+    bool ctxStrict = false;
+    // With trunk4: blocks left out of it (--trunk4-skip, "0-2,12,38-39").
+    std::string trunk4Skip;
     // The conversation cache (off: --no-cache), its snapshots per slot
     // (--snapshots; empty the server's 2) and a snapshot every this many
     // tokens of a long read (--snap-stride, 0 off).
@@ -135,6 +166,20 @@ struct MistralSettings {
     std::vector<std::string> allowedHosts;
     std::vector<std::string> trustedOrigins;
     std::string buildInfo;
+    // A call to a tool the request does not offer as the text the model
+    // wrote (--unknown-calls-as-text) rather than a tool call.
+    bool unknownCallsAsText = false;
+
+    // Pictures (off: --no-vision, no image encoder in memory); fetched
+    // from web links (off: --no-image-fetch), from private addresses too
+    // (--image-fetch-private); their longer side at most (--image-size;
+    // empty the server's 1540) and the encoder rows' cache in MiB
+    // (--image-cache-mib; empty the server's 256).
+    bool vision = true;
+    bool imageFetch = true;
+    bool imageFetchPrivate = false;
+    std::optional<int> imageSize;
+    std::optional<int> imageCacheMib;
 
     // As the application keeps them: a JSON object of the values that are
     // not the defaults (an empty object for none), and back. A key missing,
@@ -165,8 +210,11 @@ namespace MistralCommand {
 // always, then each option set; with `options` known (its --help), only
 // those it lists -- an option it does not know would end it. Its start
 // script's rules: --head-screen only with head8, --prompt-a8 only with
-// trunk8, --no-k8-tma only with trunk8 and --prompt-a8 2, --trunk4-file
-// and --prompt-t4x2 only with trunk4, --mtp-hot only with mtp. `forLog`
+// trunk8, --no-k8-tma only with trunk8 and --prompt-a8 2, --trunk4-file,
+// --trunk4-skip and --prompt-t4x2 only with trunk4, --mtp-hot and
+// --mtp-auto only with mtp, --copy-wide only with --copy 16 or more,
+// --no-expert-s2 only with moe-sparse, the picture options only with
+// pictures on (--image-fetch-private only with fetching on). `forLog`
 // puts "(hidden)" in the key's place.
 std::vector<std::string> arguments(const MistralSettings& settings, const std::string& modelFolder,
                                    const ServerOptions& options, bool forLog = false);

@@ -45,6 +45,17 @@ std::string firstLine(const std::string& text)
 
 } // namespace
 
+std::string contextLength(int64_t tokens)
+{
+    constexpr int64_t kKilo = 1024;
+    constexpr int64_t kMega = 1024 * 1024;
+    if (tokens > 0 && tokens % kMega == 0)
+        return std::to_string(tokens / kMega) + "M";
+    if (tokens > 0 && tokens % kKilo == 0)
+        return std::to_string(tokens / kKilo) + "K";
+    return count(tokens);
+}
+
 std::string count(int64_t value)
 {
     const bool negative = value < 0;

@@ -3,6 +3,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nibbler {
@@ -117,6 +118,13 @@ struct ServerSettings {
     // where a web-fetch tool could return one only as text (imageFetch);
     // false starts the server with --no-image-fetch.
     bool imageFetch = true;
+    // Those links may lead to any address, this PC and the local network
+    // included (imageFetchPrivate, --image-fetch-private; servers from
+    // 2026-12-23): without it the server fetches from public addresses
+    // only, so a link cannot reach what the network keeps to itself. Off
+    // by default, written only as true; passed only where pictures are
+    // fetched at all.
+    bool imageFetchPrivate = false;
     // Larger pictures are made this small, in pixels (imageMaxPixels,
     // --image-max-pixels).
     std::optional<long long> imageMaxPixels;
@@ -129,16 +137,17 @@ struct ServerSettings {
     // The tokens of a thinking request's cap kept for its answer; -1
     // the server's own rule, 0 none (answerRoom, --answer-room).
     std::optional<int> answerRoom;
-    // System messages after the first become the user's
-    // (lateSystemAsUser, --late-system-as-user).
-    bool lateSystemAsUser = false;
+    // A call to a tool the request does not offer goes out as the text the
+    // model wrote rather than as a tool call (unknownCallsAsText,
+    // --unknown-calls-as-text; servers from 2026-12-23). Off, the default
+    // and written only as true, it is a call like the others, which lets
+    // an agent answer that the tool does not exist.
+    bool unknownCallsAsText = false;
     // Without an API key: more host names the server answers, and the web
     // pages that may send it requests; "*" for any (allowedHosts,
     // trustedOrigins: --allowed-host and --trusted-origin, once each).
     std::vector<std::string> allowedHosts;
     std::vector<std::string> trustedOrigins;
-    // What /props says the server is (buildInfo, --build-info).
-    std::string buildInfo;
     // The 8-bit prompt path: "on", "off", or empty for the build's own
     // choice (promptK8). Not an option: NIBBLER_PROMPT_K8, 1 or 0, in the
     // server's environment.
@@ -148,9 +157,9 @@ struct ServerSettings {
     // server takes (the settings for 64 GB may want one; settings.json
     // may have one), or 0 for the server's own (kPromptChunkDefault).
     int promptChunk = 0;
-    // Which servers' defaults the eight switches below (kv8, promptR16,
-    // promptHc2, promptGdnc, promptA16, copyWide, snapStride, qsaKey16)
-    // are read and written by. False: servers up to 0.4.8, where each is
+    // Which servers' defaults the four switches below (kv8, copyWide,
+    // snapStride, qsaKey16) are read and written by. False: servers up to
+    // 0.4.8, where each is
     // off unless settings.json turns it on, and only on is written. True:
     // later servers (ServerOptions::newDefaults()), where each is on unless
     // settings.json says false (copyWide and snapStride: 0) -- copyWide and
@@ -163,29 +172,6 @@ struct ServerSettings {
     // rather than 16-bit (kv8, --kv8): twice the context in the same
     // memory, answers no longer bit-for-bit those of the 16-bit cache.
     bool kv8 = false;
-    // Long prompts (4,096 tokens and more) read with the model's inner
-    // streams in 16-bit rather than 32-bit (promptR16, --prompt-r16):
-    // faster, the numbers slightly different.
-    bool promptR16 = false;
-    // With promptR16: those prompts' hyper-connection reads run the faster
-    // kernels (promptHc2, --prompt-hc2): faster, the numbers slightly
-    // different. Without promptR16 the server does nothing with it, and it
-    // is not passed. Servers after 0.4.2.
-    bool promptHc2 = false;
-    // Prompts read with the linear-attention (GDN) scan in chunked form on
-    // the tensor cores, 16 tokens at a time (promptGdnc, --prompt-gdnc):
-    // faster, the numbers slightly different.
-    bool promptGdnc = false;
-    // Long prompts (those read on the 8-bit path) run the routed experts'
-    // inputs as two 4-bit terms each rather than one 8-bit (promptK4x2,
-    // --prompt-k4x2): faster, the numbers slightly different, closer to
-    // 16-bit. On by default, as servers from 0.4.2 run it; false starts the
-    // server with --no-prompt-k4x2.
-    bool promptK4x2 = true;
-    // With kv8: long prompts' attention in one 16-bit tensor-core pass
-    // rather than two (promptA16, --prompt-a16): faster, the numbers
-    // slightly different.
-    bool promptA16 = false;
     // The shortest prompt, in tokens, read on the 8-bit path (promptK8Min,
     // --prompt-k8-min): 0 for every prompt, or empty for the server's own
     // (kPromptK8MinDefault). The settings offer 0 alone: short prompts read
@@ -234,6 +220,15 @@ struct ServerSettings {
     // No memory. The settings offer off and ServerLimits::kPromptSliceMs,
     // and keep any other number settings.json has.
     int promptSliceMs = 0;
+    // The same, but only while no request being written is watched
+    // (agentSliceMs, --agent-slice-ms; servers from 2026-12-23): a stream
+    // without tools (a chat) or with service_tier "priority" is; agents,
+    // answers sent whole and service_tier "flex" are not. So agents get
+    // their first tokens sooner and a chat never pauses beside a long
+    // read. It acts only where it is longer than promptSliceMs. 0 off, the
+    // default; the settings offer off and ServerLimits::kPromptSliceMs, as
+    // for promptSliceMs, and keep any other number settings.json has.
+    int agentSliceMs = 0;
     // The model's n-gram table (19.07 GiB of the lookup tables) left in
     // the checkpoint's files on the SSD, its rows read through a page
     // cache of plain RAM (ngramSsd, --ngram-ssd; servers after 0.4.8):
@@ -245,29 +240,21 @@ struct ServerSettings {
     // only with ngramSsd); empty for the server's own
     // (ServerLimits::kNgramCacheMibDefault).
     std::optional<int> ngramCacheMib;
-    // The kernel forms of 2026-12-21 (servers from that day on): five newer
+    // The kernel forms of 2026-12-21 (servers from that day on): newer
     // kernels, on by default, each with a way back to the form before it
     // -- the same tokens, reads 1-3 % slower -- for a machine where one
-    // misbehaves. Left out of settings.json while on (k8Tma, qfuse and
-    // pickParts written only as false, hc2Level only as 2, sel8 only as
-    // "v1"); passed only where off (--no-k8-tma, --no-qfuse, --hc2-level
-    // 2, --sel8 v1, --no-pick-parts) and the server takes it.
+    // misbehaves. Left out of settings.json while on (written only as
+    // false); passed only where off (--no-k8-tma, --no-qfuse,
+    // --no-pick-parts) and the server takes it.
     // Long prompts' 8-bit dense products on the TMA-fed tiles (k8Tma).
     bool k8Tma = true;
     // Long prompts' GDN scan and attention write their 8-bit rows
     // themselves rather than through a quantization pass (qfuse).
     bool qfuse = true;
-    // The level the faster hyper-connection kernels (promptHc2) run at
-    // (hc2Level): 3, or 2, the kernels before the tensor copies. The
-    // server does nothing with it without them.
-    int hc2Level = 3;
-    // Long prompts' 8-bit attention kernel (sel8): "v3", or "v1", the one
-    // before it.
-    std::string sel8 = "v3";
     // Writing beyond 256K tokens of context picks the attended groups in
     // several blocks per row rather than one (pickParts).
     bool pickParts = true;
-    // Ultra mode and a lever beside it (the server's master of 2026-12-22,
+    // Ultra mode and its 16-bit state (the server's master of 2026-12-22,
     // after 0.4.11), mapped as the start scripts map them, so a file works
     // the same from either; each passed only where the server takes it.
     // Ultra mode (ultra, --ultra): speed levers that change the written
@@ -276,13 +263,6 @@ struct ServerSettings {
     // attention's state in 16 bits. Off by default, written only as true
     // (a file's false is kept as it is).
     bool ultra = false;
-    // Sampled requests' drafts checked as one block rather than token by
-    // token (blockVerify): true passes --block-verify, false
-    // --no-block-verify (off is the server's default today; said all the
-    // same, as the start scripts say it), empty neither. The same text
-    // distribution, at least as many drafts kept. Written as the file has
-    // it.
-    std::optional<bool> blockVerify;
     // The linear attention layers' state in 16 bits (gdn16): true passes
     // --gdn16, false --no-gdn16 (the 32-bit state under Ultra mode too),
     // empty neither -- the server's own, 16-bit with ultra, else 32-bit.
@@ -290,20 +270,29 @@ struct ServerSettings {
     // it --no-gdn16 is the server's default anyway. Written as the file
     // has it.
     std::optional<bool> gdn16;
+    // Ultra mode's lossy acceptances, for greedy requests (ultraAccept,
+    // --ultra-accept) and for sampled ones (ultraAcceptSampled,
+    // --ultra-accept-sampled): "K,A" keeps a drafted token among the
+    // model's K most likely with at least A times the best one's
+    // probability, "0" turns that acceptance off
+    // (ServerLimits::ultraAcceptOf()). Empty, the default and left out of
+    // settings.json: the server's own, 3,0.1. Text in settings.json, as the
+    // server takes them; passed only with Ultra mode, where alone they act.
+    std::string ultraAccept;
+    std::string ultraAcceptSampled;
     // Two more of the same day, after Ultra mode (servers whose --help
-    // names them), as the start scripts take them and without a switch on
-    // the settings page either. The copy corpus (copyCorpusMib,
-    // --copy-corpus N): N MiB of RAM, 1 to ServerLimits::kCopyCorpusMibMax,
-    // that keep what earlier requests read new and wrote, as drafts for
-    // later ones -- a retried request or a file written again comes
-    // faster, the same tokens. A request's speed then shows whether
-    // another user's text was alike, so it is off by default: 0, which is
-    // neither written nor passed.
+    // names them), as the start scripts take them. The copy corpus
+    // (copyCorpusMib, --copy-corpus N): N MiB of RAM, 1 to
+    // ServerLimits::kCopyCorpusMibMax, that keep what earlier requests read
+    // new and wrote, as drafts for later ones -- a retried request or a
+    // file written again comes faster, the same tokens. A request's speed
+    // then shows whether another user's text was alike, so it is off by
+    // default: 0, which is neither written nor passed.
     int copyCorpusMib = 0;
-    // The routed experts' block scales as 5-bit codes (sc5): the same
-    // tokens, about 4 % fewer expert bytes a round. On by default, as the
-    // server runs it untold; false passes --no-sc5, and is the only value
-    // written.
+    // The routed experts' block scales as 5-bit codes (sc5), without a
+    // switch on the settings page: the same tokens, about 4 % fewer expert
+    // bytes a round. On by default, as the server runs it untold; false
+    // passes --no-sc5, and is the only value written.
     bool sc5 = true;
 
     // Settings.json with none of the keys, for a server of that generation
@@ -333,6 +322,20 @@ inline constexpr int kCtxStep = 256;
 // (ServerSettings::ctx), 1M the model's longest.
 inline constexpr std::array<int, 10> kCtxSteps { 4096,   8192,   16384,  32768,  65536,
                                                  131072, 196608, 262144, 524288, 1048576 };
+// The index of the step nearest a number of tokens (the first of two as
+// near): where a context slider's thumb stands for a context off its steps.
+template <size_t N>
+constexpr int nearestStep(const std::array<int, N>& steps, long long tokens)
+{
+    int best = 0;
+    for (int i = 1; i < static_cast<int>(N); ++i) {
+        const long long d = steps[static_cast<size_t>(i)] - tokens;
+        const long long b = steps[static_cast<size_t>(best)] - tokens;
+        if ((d < 0 ? -d : d) < (b < 0 ? -b : b))
+            best = i;
+    }
+    return best;
+}
 inline constexpr int kSlotsMin = 1;
 inline constexpr int kSlotsMax = 32;
 // Less than about 433 MiB the engine refuses: its expert re-layout
@@ -393,8 +396,15 @@ inline constexpr int kNgramCacheMibMax = 65536;
 inline constexpr int kNgramCacheMibDefault = 1024;
 // The copy corpus in MiB: the server takes 0 (off) to 4096.
 inline constexpr int kCopyCorpusMibMax = 4096;
-// Text the server is given on its command line: a model name, a build
-// line, a key, a host name. Longer is a mistake, not a setting.
+// Ultra mode's acceptances, "K,A": the server takes a top K from 0 to 16
+// and a probability ratio A above 0 up to 1; K 0, or "0" alone, is off.
+inline constexpr int kUltraAcceptTopKMax = 16;
+// An acceptance as the server is given it: "K,A" without spaces (K as a
+// plain number, A as written), or "0"; nothing where `text` breaks that
+// rule. Spaces round the parts are taken, as a person types them.
+std::optional<std::string> ultraAcceptOf(std::string_view text);
+// Text the server is given on its command line: a model name, a key, a
+// host name. Longer is a mistake, not a setting.
 inline constexpr int kTextMaxLength = 256;
 
 } // namespace ServerLimits

@@ -184,20 +184,17 @@ void readList(const Json& object, const char* key, std::vector<std::string>* tar
 }
 
 // The options' keys, in the order a file that has none of them gets them.
-constexpr const char* kOptionKeys[] = { "alias",           "images",       "imageFetch",
-                                        "imageMaxPixels",  "imageCacheMib", "thinkingLoop",
-                                        "answerRoom",      "lateSystemAsUser", "allowedHosts",
-                                        "trustedOrigins",  "buildInfo",    "promptK8",
-                                        "promptChunk",     "kv8",          "promptR16",
-                                        "promptHc2",       "promptGdnc",   "promptK4x2",
-                                        "promptA16",       "promptK8Min",  "copyWide",
-                                        "snapStride",      "hostCacheGib", "qsaKey16",
-                                        "snapshots",       "tablesGpu",    "promptSliceMs",
-                                        "w4",              "ngramSsd",     "ngramCacheMib",
-                                        "k8Tma",           "qfuse",        "hc2Level",
-                                        "sel8",            "pickParts",    "gdn16",
-                                        "ultra",           "blockVerify",  "copyCorpusMib",
-                                        "sc5" };
+// Keys of options the App no longer has (promptR16, buildInfo, ...) are
+// not among them: a file's such key stays as it is and is not passed.
+constexpr const char* kOptionKeys[] = { "alias",          "images",        "imageFetch",   "imageFetchPrivate",
+                                        "imageMaxPixels", "imageCacheMib", "thinkingLoop", "answerRoom",
+                                        "unknownCallsAsText", "allowedHosts", "trustedOrigins", "promptK8",
+                                        "promptChunk",    "kv8",           "promptK8Min",  "copyWide",
+                                        "snapStride",     "hostCacheGib",  "qsaKey16",     "snapshots",
+                                        "tablesGpu",      "promptSliceMs", "agentSliceMs", "w4",
+                                        "ngramSsd",       "ngramCacheMib", "k8Tma",        "qfuse",
+                                        "pickParts",      "gdn16",         "ultra",        "ultraAccept",
+                                        "ultraAcceptSampled", "copyCorpusMib", "sc5" };
 
 bool isOptionKey(const std::string& key)
 {
@@ -219,7 +216,7 @@ OrderedJson listValue(const std::vector<std::string>& items)
 // is at its default, which leaves the key out of the file.
 std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::string& key)
 {
-    // The eight switches whose defaults are the server generation's.
+    // The four switches whose defaults are the server generation's.
     const ServerSettings d = ServerSettings::defaultsFor(s.newDefaults, s.tablesGpu);
     if (key == "alias" && !s.alias.empty())
         return OrderedJson(s.alias);
@@ -227,6 +224,10 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
         return OrderedJson(false);
     if (key == "imageFetch" && !s.imageFetch)
         return OrderedJson(false);
+    // Kept with the pictures or their fetching off, as the picture cache
+    // is: the server is given it only with both on.
+    if (key == "imageFetchPrivate" && s.imageFetchPrivate)
+        return OrderedJson(true);
     if (key == "imageMaxPixels" && s.imageMaxPixels)
         return OrderedJson(*s.imageMaxPixels);
     if (key == "imageCacheMib" && s.imageCacheMib)
@@ -235,30 +236,18 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
         return OrderedJson(*s.thinkingLoop);
     if (key == "answerRoom" && s.answerRoom)
         return OrderedJson(*s.answerRoom);
-    if (key == "lateSystemAsUser" && s.lateSystemAsUser)
+    if (key == "unknownCallsAsText" && s.unknownCallsAsText)
         return OrderedJson(true);
     if (key == "allowedHosts" && !s.allowedHosts.empty())
         return listValue(s.allowedHosts);
     if (key == "trustedOrigins" && !s.trustedOrigins.empty())
         return listValue(s.trustedOrigins);
-    if (key == "buildInfo" && !s.buildInfo.empty())
-        return OrderedJson(s.buildInfo);
     if (key == "promptK8" && (s.promptK8 == "on" || s.promptK8 == "off"))
         return OrderedJson(s.promptK8);
     if (key == "promptChunk" && s.promptChunk > 0)
         return OrderedJson(s.promptChunk);
     if (key == "kv8" && s.kv8 != d.kv8)
         return OrderedJson(s.kv8);
-    if (key == "promptR16" && s.promptR16 != d.promptR16)
-        return OrderedJson(s.promptR16);
-    if (key == "promptHc2" && s.promptHc2 != d.promptHc2)
-        return OrderedJson(s.promptHc2);
-    if (key == "promptGdnc" && s.promptGdnc != d.promptGdnc)
-        return OrderedJson(s.promptGdnc);
-    if (key == "promptK4x2" && !s.promptK4x2)
-        return OrderedJson(false);
-    if (key == "promptA16" && s.promptA16 != d.promptA16)
-        return OrderedJson(s.promptA16);
     if (key == "promptK8Min" && s.promptK8Min == 0)
         return OrderedJson(0);
     if (key == "copyWide" && s.copyWide != d.copyWide)
@@ -275,6 +264,8 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
         return OrderedJson(true);
     if (key == "promptSliceMs" && s.promptSliceMs > 0)
         return OrderedJson(s.promptSliceMs);
+    if (key == "agentSliceMs" && s.agentSliceMs > 0)
+        return OrderedJson(s.agentSliceMs);
     // On is the default, which servers have always run: the key is written
     // only as false.
     if (key == "w4" && !s.w4)
@@ -291,20 +282,20 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
         return OrderedJson(false);
     if (key == "qfuse" && !s.qfuse)
         return OrderedJson(false);
-    if (key == "hc2Level" && s.hc2Level == 2)
-        return OrderedJson(2);
-    if (key == "sel8" && s.sel8 == "v1")
-        return OrderedJson("v1");
     if (key == "pickParts" && !s.pickParts)
         return OrderedJson(false);
     // Ultra mode, off by default: written only as true. The 16-bit state
-    // and block verification either way, as set.
+    // either way, as set.
     if (key == "gdn16" && s.gdn16)
         return OrderedJson(*s.gdn16);
     if (key == "ultra" && s.ultra)
         return OrderedJson(true);
-    if (key == "blockVerify" && s.blockVerify)
-        return OrderedJson(*s.blockVerify);
+    // Its acceptances as text, as the server takes them; kept with Ultra
+    // mode off, as the 16-bit state is.
+    if (key == "ultraAccept" && !s.ultraAccept.empty())
+        return OrderedJson(s.ultraAccept);
+    if (key == "ultraAcceptSampled" && !s.ultraAcceptSampled.empty())
+        return OrderedJson(s.ultraAcceptSampled);
     // The copy corpus, off by default: written only above 0. The scale
     // codes, on by default: written only as false.
     if (key == "copyCorpusMib" && s.copyCorpusMib > 0)
@@ -336,10 +327,6 @@ bool saysTheSame(const ServerSettings& s, const std::string& key, const OrderedJ
         return value.is_number() && value.get<double>() >= 0 && (value.get<double>() > 0) == setting;
     };
     if (key == "kv8") return flag(s.kv8);
-    if (key == "promptR16") return flag(s.promptR16);
-    if (key == "promptHc2") return flag(s.promptHc2);
-    if (key == "promptGdnc") return flag(s.promptGdnc);
-    if (key == "promptA16") return flag(s.promptA16);
     if (key == "qsaKey16") return flag(s.qsaKey16);
     if (key == "copyWide") return count(s.copyWide);
     if (key == "snapStride") return count(s.snapStride);
@@ -419,10 +406,8 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bo
     readOption(file, "thinkingLoop", 0, L::kThinkingLoopMax, &settings.thinkingLoop, &problems);
     readOption(file, "answerRoom", L::kAnswerRoomMin, L::kAnswerRoomMax, &settings.answerRoom,
                &problems);
-    readFlag(file, "lateSystemAsUser", &settings.lateSystemAsUser, &problems);
     readList(file, "allowedHosts", &settings.allowedHosts, &problems);
     readList(file, "trustedOrigins", &settings.trustedOrigins, &problems);
-    readText(file, "buildInfo", &settings.buildInfo, &problems);
     if (!isUnset(file, "promptK8")) {
         std::string word;
         readText(file, "promptK8", &word, &problems);
@@ -447,9 +432,8 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bo
         else if (!taken && (!chunk || *chunk != 0))
             problems.push_back("promptChunk is not 64, 256, 1024, 4096, 8192, 16384 or 0");
     }
-    // true or false; left out or null is the default (off for all but
-    // promptK4x2, on since servers 0.4.2). Anything else -- the words, a
-    // number -- is read as the default, and said.
+    // true or false; left out or null is the default. Anything else -- the
+    // words, a number -- is read as the default, and said.
     // True where the file set it.
     const auto readSwitch = [&](const char* key, bool* target) {
         const auto it = file.find(key);
@@ -463,11 +447,6 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bo
         return false;
     };
     readSwitch("kv8", &settings.kv8);
-    readSwitch("promptR16", &settings.promptR16);
-    readSwitch("promptHc2", &settings.promptHc2);
-    readSwitch("promptGdnc", &settings.promptGdnc);
-    readSwitch("promptK4x2", &settings.promptK4x2);
-    readSwitch("promptA16", &settings.promptA16);
     if (!isUnset(file, "promptK8Min")) {
         // 0, every prompt, is the one value the settings know; left out is
         // the server's own 4096. Anything else -- another number, text --
@@ -529,52 +508,59 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bo
     }
     // The side file: left out, null or true is on; false is off.
     readSwitch("w4", &settings.w4);
-    if (!isUnset(file, "promptSliceMs")) {
-        // Milliseconds, as the start script's [double] takes them: any from
-        // 0 (off, as left out) to the server's 60000 is kept as it is, to
-        // the whole ms. Anything else -- true or false, other text, below 0
-        // or above 60000 -- is read as off, and said.
-        const std::optional<double> ms = numberOf(file["promptSliceMs"]);
+    // The prompt slices, for every writer and for unwatched ones only:
+    // milliseconds, as the start scripts' [double] takes them, any from 0
+    // (off, as left out) to the server's 60000 kept as it is, to the whole
+    // ms. Anything else -- true or false, other text, below 0 or above
+    // 60000 -- is read as off, and said.
+    const auto readSlice = [&](const char* key, int* target) {
+        if (isUnset(file, key))
+            return;
+        const std::optional<double> ms = numberOf(file[key]);
         if (ms && *ms >= 0 && *ms <= L::kPromptSliceMsMax)
-            settings.promptSliceMs = static_cast<int>(std::llround(*ms));
+            *target = static_cast<int>(std::llround(*ms));
         else
-            problems.push_back(format("promptSliceMs is not a number of ms from 0 to %d", L::kPromptSliceMsMax));
-    }
+            problems.push_back(format("%s is not a number of ms from 0 to %d", key, L::kPromptSliceMsMax));
+    };
+    readSlice("promptSliceMs", &settings.promptSliceMs);
+    readSlice("agentSliceMs", &settings.agentSliceMs);
     // The n-gram table on the SSD: true or false, left out or null off;
     // its page cache a whole number of MiB the server takes.
     readSwitch("ngramSsd", &settings.ngramSsd);
     readOption(file, "ngramCacheMib", L::kNgramCacheMibMin, L::kNgramCacheMibMax, &settings.ngramCacheMib,
                &problems);
     // The kernel forms of 2026-12-21, as the start scripts take them: true
-    // or false, left out or null on; hc2Level 2 or 3 (a number, or text
-    // that is one), sel8 "v3" or "v1". Anything else is read as on, and
+    // or false, left out or null on. Anything else is read as on, and
     // said, where the start scripts pass nothing for it.
     readSwitch("k8Tma", &settings.k8Tma);
     readSwitch("qfuse", &settings.qfuse);
-    if (!isUnset(file, "hc2Level")) {
-        const std::optional<double> level = numberOf(file["hc2Level"]);
-        if (level && (*level == 2 || *level == 3))
-            settings.hc2Level = static_cast<int>(*level);
-        else
-            problems.push_back("hc2Level is not 2 or 3");
-    }
-    if (!isUnset(file, "sel8")) {
-        const Json& form = file["sel8"];
-        if (form.is_string() && (form.get<std::string>() == "v3" || form.get<std::string>() == "v1"))
-            settings.sel8 = form.get<std::string>();
-        else
-            problems.push_back("sel8 is not \"v3\" or \"v1\"");
-    }
     readSwitch("pickParts", &settings.pickParts);
-    // Ultra mode: true or false, left out or null off; blockVerify and
-    // gdn16 true or false, left out or null the server's own. Anything
-    // else is read as left out, and said, where the start scripts pass
-    // nothing for it.
+    // Ultra mode: true or false, left out or null off; gdn16 true or
+    // false, left out or null the server's own. Anything else is read as
+    // left out, and said, where the start scripts pass nothing for it.
     readSwitch("ultra", &settings.ultra);
-    if (bool blockVerify = false; readSwitch("blockVerify", &blockVerify))
-        settings.blockVerify = blockVerify;
     if (bool gdn16 = false; readSwitch("gdn16", &gdn16))
         settings.gdn16 = gdn16;
+    // Its acceptances: text the server takes, "K,A" or "0" (a number 0
+    // too), left out, null or empty the server's own. Anything else is
+    // read as left out, and said: the server would end at it.
+    const auto readAcceptance = [&](const char* key, std::string* target) {
+        if (isUnset(file, key))
+            return;
+        const Json& value = file[key];
+        std::optional<std::string> taken;
+        if (value.is_string())
+            taken = L::ultraAcceptOf(value.get<std::string>());
+        else if (value.is_number() && value.get<double>() == 0)
+            taken = "0";
+        if (taken)
+            *target = *taken;
+        else
+            problems.push_back(format("%s is not K,A (K from 0 to %d, A above 0 up to 1) or 0", key,
+                                      L::kUltraAcceptTopKMax));
+    };
+    readAcceptance("ultraAccept", &settings.ultraAccept);
+    readAcceptance("ultraAcceptSampled", &settings.ultraAcceptSampled);
     // The copy corpus: a whole number of MiB the server takes, a number
     // written as text too (as the start scripts take it), 0 off as left
     // out; anything else is read as off, and said. The scale codes: true
@@ -583,6 +569,11 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bo
     readOption(file, "copyCorpusMib", 0, L::kCopyCorpusMibMax, &copyCorpusMib, &problems);
     settings.copyCorpusMib = copyCorpusMib.value_or(0);
     readSwitch("sc5", &settings.sc5);
+    // Of 2026-12-23, as the start scripts take them: true or false, left
+    // out or null off; anything else is read as off, and said, where the
+    // scripts pass nothing for it.
+    readSwitch("imageFetchPrivate", &settings.imageFetchPrivate);
+    readSwitch("unknownCallsAsText", &settings.unknownCallsAsText);
 
     if (warning && !problems.empty()) {
         std::string joined;

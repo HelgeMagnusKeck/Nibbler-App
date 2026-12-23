@@ -43,6 +43,9 @@ std::string& textOf(SettingsForm& form, SettingsField field)
     case SettingsField::KvGib: return form.kvGib;
     case SettingsField::Snapshots: return form.snapshots;
     case SettingsField::HostCacheGib: return form.hostCacheGib;
+    case SettingsField::CopyCorpusMib: return form.copyCorpusMib;
+    case SettingsField::UltraAccept: return form.ultraAccept;
+    case SettingsField::UltraAcceptSampled: return form.ultraAcceptSampled;
     case SettingsField::NgramCacheMib: return form.ngramCacheMib;
     case SettingsField::W4File: return form.w4File;
     case SettingsField::ImageMaxPixels: return form.imageMaxPixels;
@@ -50,7 +53,6 @@ std::string& textOf(SettingsForm& form, SettingsField field)
     case SettingsField::ThinkingLoop: return form.thinkingLoop;
     case SettingsField::AnswerRoom: return form.answerRoom;
     case SettingsField::Alias: return form.alias;
-    case SettingsField::BuildInfo: return form.buildInfo;
     default: return form.promptK8;
     }
 }
@@ -84,25 +86,19 @@ ServerSettings everythingSet()
     s.w4File = "/home/me/models/w4/dense-nvfp4.safetensors";
 #endif
     s.alias = "my-model";
+    s.unknownCallsAsText = true;
     s.images = false;
     s.imageFetch = false;
+    s.imageFetchPrivate = true;
     s.imageMaxPixels = 1048576;
     s.imageCacheMib = 256;
     s.thinkingLoop = 0;
     s.answerRoom = -1;
-    s.lateSystemAsUser = true;
     s.allowedHosts = { "nibbler.local", "my-pc" };
     s.trustedOrigins = { "https://example.com" };
-    s.buildInfo = "Nibbler 0.2.1 (test)";
     s.promptK8 = "off";
     s.promptChunk = 16384;
     s.kv8 = true;
-    s.promptR16 = true;
-    s.promptHc2 = true;
-    s.promptGdnc = true;
-    // On by default: away from it is off.
-    s.promptK4x2 = false;
-    s.promptA16 = true;
     s.promptK8Min = 0;
     s.copyWide = true;
     s.snapStride = true;
@@ -111,6 +107,8 @@ ServerSettings everythingSet()
     s.snapshots = 16;
     s.tablesGpu = true;
     s.promptSliceMs = 600;
+    s.agentSliceMs = 600;
+    s.copyCorpusMib = 64;
     // On by default: away from it is off.
     s.w4 = false;
     s.ngramSsd = true;
@@ -118,14 +116,13 @@ ServerSettings everythingSet()
     // The kernel forms, on by default: away from them is the forms before.
     s.k8Tma = false;
     s.qfuse = false;
-    s.hc2Level = 2;
-    s.sel8 = "v1";
     s.pickParts = false;
-    // Ultra mode on, its 16-bit state turned off under it, block
-    // verification on.
+    // Ultra mode on, its 16-bit state turned off under it, its acceptances
+    // the user's own.
     s.ultra = true;
     s.gdn16 = false;
-    s.blockVerify = true;
+    s.ultraAccept = "4,0.2";
+    s.ultraAcceptSampled = "0";
     return s;
 }
 
@@ -144,20 +141,10 @@ NIBBLER_TEST_CASE(theDefaultsAreTheServers)
     NIBBLER_VERIFY(form.images);
     // Pictures from links: on.
     NIBBLER_VERIFY(form.imageFetch);
-    NIBBLER_VERIFY(!form.lateSystemAsUser);
     // The server's own prompt chunk, 8192.
     NIBBLER_VERIFY(!form.largePromptChunks);
     // The 16-bit conversation cache.
     NIBBLER_VERIFY(!form.kv8);
-    // 32-bit streams, the hyper-connections' own kernels and the
-    // token-by-token scan while reading.
-    NIBBLER_VERIFY(!form.promptR16);
-    NIBBLER_VERIFY(!form.promptHc2);
-    NIBBLER_VERIFY(!form.promptGdnc);
-    // The experts' inputs as two 4-bit terms (on, as servers from 0.4.2
-    // run them), the attention in two passes.
-    NIBBLER_VERIFY(form.promptK4x2);
-    NIBBLER_VERIFY(!form.promptA16);
     // Short prompts on the 4-bit path, the server's 4096.
     NIBBLER_VERIFY(!form.shortPromptsK8);
     // Narrow copy rounds, the server's own.
@@ -168,22 +155,27 @@ NIBBLER_TEST_CASE(theDefaultsAreTheServers)
     NIBBLER_VERIFY(!form.qsaKey16);
     // The tables pinned; the resume points the server's own choice.
     NIBBLER_VERIFY(!form.tablesGpu);
-    // No prompt slices: the server's own.
+    // No prompt slices of either kind: the server's own.
     NIBBLER_VERIFY(!form.promptSlices);
     NIBBLER_COMPARE(form.promptSliceMs, 0);
+    NIBBLER_VERIFY(!form.agentSlices);
+    NIBBLER_COMPARE(form.agentSliceMs, 0);
+    // Picture links to public addresses only, unknown tool calls as calls.
+    NIBBLER_VERIFY(!form.imageFetchPrivate);
+    NIBBLER_VERIFY(!form.unknownCallsAsText);
     // The n-gram table in memory, its page cache the server's own.
     NIBBLER_VERIFY(!form.ngramSsd);
     // The kernel forms of 2026-12-21 all on.
-    NIBBLER_VERIFY(form.k8Tma && form.qfuse && form.hc2Level3 && form.sel8V3 && form.pickParts);
-    // Ultra mode off, the 16-bit state and block verification the server's
-    // own: their keys left out.
+    NIBBLER_VERIFY(form.k8Tma && form.qfuse && form.pickParts);
+    // Ultra mode off, the 16-bit state the server's own: their keys left
+    // out.
     NIBBLER_VERIFY(!form.ultra);
     NIBBLER_VERIFY(!form.gdn16);
-    NIBBLER_VERIFY(!form.blockVerify);
     for (const std::string* text :
          { &form.apiKey, &form.allowedHosts, &form.trustedOrigins, &form.w4File, &form.promptK8,
            &form.imageMaxPixels, &form.imageCacheMib, &form.thinkingLoop, &form.answerRoom,
-           &form.alias, &form.buildInfo, &form.hostCacheGib, &form.snapshots, &form.ngramCacheMib })
+           &form.alias, &form.hostCacheGib, &form.snapshots, &form.ngramCacheMib, &form.copyCorpusMib,
+           &form.ultraAccept, &form.ultraAcceptSampled })
         NIBBLER_COMPARE(*text, std::string());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -301,6 +293,58 @@ NIBBLER_TEST_CASE(theRamCacheTakesGibFrom0To32)
     NIBBLER_COMPARE(form.toSettings(eight).hostCacheGib, 0.0);
 }
 
+// The copy corpus: a whole number of MiB from 0 to 4096; empty or 0 is
+// off, and leaves the key out. Not one of the presets'.
+NIBBLER_TEST_CASE(theCopyCorpusTakesMibFrom0To4096)
+{
+    const char* const mib = "Enter a whole number of MiB from 0 to 4096, or leave it empty.";
+    checkCases({
+        { SettingsField::CopyCorpusMib, "", "" },
+        { SettingsField::CopyCorpusMib, "  ", "" },
+        { SettingsField::CopyCorpusMib, "0", "" },
+        { SettingsField::CopyCorpusMib, "1", "" },
+        { SettingsField::CopyCorpusMib, " 64 ", "" },
+        { SettingsField::CopyCorpusMib, "4096", "" },
+        { SettingsField::CopyCorpusMib, "4097", mib },
+        { SettingsField::CopyCorpusMib, "-1", mib },
+        { SettingsField::CopyCorpusMib, "1.5", mib },
+        { SettingsField::CopyCorpusMib, "64 MiB", mib },
+    });
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.isDefault(SettingsField::CopyCorpusMib));
+    NIBBLER_COMPARE(form.toSettings().copyCorpusMib, 0);
+    // 0 typed is off, as nothing typed.
+    form.copyCorpusMib = "0";
+    NIBBLER_VERIFY(form.isDefault(SettingsField::CopyCorpusMib));
+    NIBBLER_VERIFY(form.toSettings() == ServerSettings());
+    form.copyCorpusMib = " 64 ";
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::CopyCorpusMib));
+    const ServerSettings on = form.toSettings();
+    NIBBLER_COMPARE(on.copyCorpusMib, 64);
+    {
+        ServerSettings rest = on;
+        rest.copyCorpusMib = 0;
+        NIBBLER_VERIFY(rest == ServerSettings());
+    }
+    NIBBLER_COMPARE(SettingsForm::fromSettings(on).copyCorpusMib, std::string("64"));
+    // A number with a problem keeps what was saved.
+    form.copyCorpusMib = "lots";
+    NIBBLER_COMPARE(form.toSettings(on).copyCorpusMib, 64);
+    // Back to the default: empty, off.
+    form.resetField(SettingsField::CopyCorpusMib);
+    NIBBLER_COMPARE(form.copyCorpusMib, std::string());
+    NIBBLER_COMPARE(form.toSettings(on).copyCorpusMib, 0);
+    // The presets leave it as it is, and match as without it.
+    SettingsForm preset = SettingsForm::defaults(true);
+    preset.copyCorpusMib = "64";
+    NIBBLER_COMPARE(static_cast<int>(preset.performancePreset()), static_cast<int>(PerformancePreset::Default));
+    for (const PerformancePreset p : SettingsForm::performancePresets()) {
+        NIBBLER_DATA_ROW(SettingsForm::presetName(p));
+        preset.applyPerformancePreset(p);
+        NIBBLER_COMPARE(preset.copyCorpusMib, std::string("64"));
+    }
+}
+
 NIBBLER_TEST_CASE(optionalNumbersMayBeLeftEmpty)
 {
     const char* const pixels =
@@ -364,17 +408,11 @@ NIBBLER_TEST_CASE(textIsOneLineAndNotTooLong)
         { SettingsField::Alias, " my-model ", "" },
         { SettingsField::Alias, "my model", "A model name cannot have spaces in it." },
         { SettingsField::Alias, tooLong.c_str(), atMost },
-        // A build line may have spaces, but is one line.
-        { SettingsField::BuildInfo, "Nibbler 0.2.1 (test)", "" },
-        { SettingsField::BuildInfo, "one\ntwo", "Enter one line of text." },
-        { SettingsField::BuildInfo, tooLong.c_str(), atMost },
     });
     SettingsForm form = SettingsForm::defaults();
     form.alias = "  my-model ";
-    form.buildInfo = " Nibbler test ";
     const ServerSettings s = form.toSettings();
     NIBBLER_COMPARE(s.alias, std::string("my-model"));
-    NIBBLER_COMPARE(s.buildInfo, std::string("Nibbler test"));
 }
 
 NIBBLER_TEST_CASE(listsAreSeparatedByCommas)
@@ -659,14 +697,8 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_COMPARE(form.promptK8, std::string("off"));
     NIBBLER_VERIFY(!form.images);
     NIBBLER_VERIFY(!form.imageFetch);
-    NIBBLER_VERIFY(form.lateSystemAsUser);
     NIBBLER_VERIFY(form.largePromptChunks);
     NIBBLER_VERIFY(form.kv8);
-    NIBBLER_VERIFY(form.promptR16);
-    NIBBLER_VERIFY(form.promptHc2);
-    NIBBLER_VERIFY(form.promptGdnc);
-    NIBBLER_VERIFY(!form.promptK4x2);
-    NIBBLER_VERIFY(form.promptA16);
     NIBBLER_VERIFY(form.shortPromptsK8);
     NIBBLER_VERIFY(form.copyWide);
     NIBBLER_VERIFY(form.snapStride);
@@ -675,13 +707,19 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_COMPARE(form.snapshots, std::string("16"));
     NIBBLER_VERIFY(form.tablesGpu);
     NIBBLER_VERIFY(form.promptSlices);
+    NIBBLER_VERIFY(form.agentSlices);
+    NIBBLER_COMPARE(form.agentSliceMs, 600);
+    NIBBLER_COMPARE(form.copyCorpusMib, std::string("64"));
+    NIBBLER_VERIFY(form.imageFetchPrivate);
+    NIBBLER_VERIFY(form.unknownCallsAsText);
     NIBBLER_VERIFY(!form.w4);
     NIBBLER_VERIFY(form.ngramSsd);
     NIBBLER_COMPARE(form.ngramCacheMib, std::string("2048"));
-    NIBBLER_VERIFY(!form.k8Tma && !form.qfuse && !form.hc2Level3 && !form.sel8V3 && !form.pickParts);
+    NIBBLER_VERIFY(!form.k8Tma && !form.qfuse && !form.pickParts);
     NIBBLER_VERIFY(form.ultra);
     NIBBLER_VERIFY(form.gdn16 == std::optional<bool>(false));
-    NIBBLER_VERIFY(form.blockVerify == std::optional<bool>(true));
+    NIBBLER_COMPARE(form.ultraAccept, std::string("4,0.2"));
+    NIBBLER_COMPARE(form.ultraAcceptSampled, std::string("0"));
     NIBBLER_VERIFY(form.valid());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
@@ -862,6 +900,85 @@ NIBBLER_TEST_CASE(thePromptSlicesAreASwitchThatKeepsAHandSetNumber)
     NIBBLER_VERIFY(!preset.promptSlices);
 }
 
+// The agents' slices: a switch for 600 ms, as the prompt slices are; a
+// number settings.json has is kept while it is on, and one other than 600
+// is said; off is 0, the key left out. Where every writer's slices are as
+// long it does nothing, which is said. Not one of the presets'.
+NIBBLER_TEST_CASE(theAgentSlicesAreASwitchThatKeepsAHandSetNumber)
+{
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.isDefault(SettingsField::AgentSliceMs));
+    NIBBLER_COMPARE(form.problem(SettingsField::AgentSliceMs), std::string());
+    NIBBLER_COMPARE(form.toSettings().agentSliceMs, 0);
+
+    form.agentSlices = true;
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::AgentSliceMs));
+    NIBBLER_VERIFY(form.valid());
+    const ServerSettings on = form.toSettings();
+    NIBBLER_COMPARE(on.agentSliceMs, ServerLimits::kPromptSliceMs);
+    NIBBLER_COMPARE(form.caution(SettingsField::AgentSliceMs), std::string());
+    // Nothing else changes with it, the prompt slices neither.
+    ServerSettings rest = on;
+    rest.agentSliceMs = 0;
+    NIBBLER_VERIFY(rest == ServerSettings());
+    NIBBLER_VERIFY(SettingsForm::fromSettings(on).agentSlices);
+    NIBBLER_VERIFY(!SettingsForm::fromSettings(on).promptSlices);
+    form.agentSlices = false;
+    NIBBLER_COMPARE(form.toSettings(on).agentSliceMs, 0);
+    form.agentSlices = true;
+    form.resetField(SettingsField::AgentSliceMs);
+    NIBBLER_VERIFY(!form.agentSlices);
+    NIBBLER_VERIFY(form.isDefault(SettingsField::AgentSliceMs));
+    NIBBLER_COMPARE(form.toSettings(on).agentSliceMs, 0);
+
+    // Set by hand: kept while on, and said; on again, the number back.
+    ServerSettings hand;
+    hand.agentSliceMs = 900;
+    SettingsForm byHand = SettingsForm::fromSettings(hand);
+    NIBBLER_VERIFY(byHand.agentSlices);
+    NIBBLER_COMPARE(byHand.agentSliceMs, 900);
+    NIBBLER_VERIFY(byHand.toSettings(hand) == hand);
+    NIBBLER_VERIFY(byHand.toSettings() == hand);
+    NIBBLER_COMPARE(byHand.caution(SettingsField::AgentSliceMs),
+                    std::string("settings.json sets 900 ms rather than 600; kept while this is on."));
+    byHand.agentSlices = false;
+    NIBBLER_COMPARE(byHand.toSettings(hand).agentSliceMs, 0);
+    NIBBLER_COMPARE(byHand.caution(SettingsField::AgentSliceMs), std::string());
+    byHand.agentSlices = true;
+    NIBBLER_COMPARE(byHand.toSettings(hand).agentSliceMs, 900);
+
+    // Every writer's slices as long or longer leave it nothing to do: said,
+    // and saved all the same.
+    const std::string idle = "No effect while \"Agents: read long prompts in slices\" is on.";
+    SettingsForm both = SettingsForm::defaults();
+    both.agentSlices = both.promptSlices = true;
+    NIBBLER_COMPARE(both.caution(SettingsField::AgentSliceMs), idle);
+    NIBBLER_COMPARE(both.problem(SettingsField::AgentSliceMs), std::string());
+    NIBBLER_VERIFY(both.valid());
+    NIBBLER_COMPARE(both.toSettings().agentSliceMs, 600);
+    NIBBLER_COMPARE(both.caution(SettingsField::PromptSliceMs), std::string());
+    // Longer than theirs, it acts.
+    ServerSettings longer;
+    longer.promptSliceMs = 300;
+    longer.agentSliceMs = 600;
+    NIBBLER_COMPARE(SettingsForm::fromSettings(longer).caution(SettingsField::AgentSliceMs), std::string());
+    longer.agentSliceMs = 300;
+    NIBBLER_COMPARE(SettingsForm::fromSettings(longer).caution(SettingsField::AgentSliceMs), idle);
+    // Off, nothing is said of it.
+    both.agentSlices = false;
+    NIBBLER_COMPARE(both.caution(SettingsField::AgentSliceMs), std::string());
+
+    // The presets leave it as it is, and it leaves them as they are.
+    SettingsForm preset = SettingsForm::defaults();
+    preset.agentSlices = true;
+    NIBBLER_COMPARE(static_cast<int>(preset.performancePreset()), static_cast<int>(PerformancePreset::Default));
+    for (const PerformancePreset p : SettingsForm::performancePresets()) {
+        NIBBLER_DATA_ROW(SettingsForm::presetName(p));
+        preset.applyPerformancePreset(p);
+        NIBBLER_VERIFY(preset.agentSlices);
+    }
+}
+
 NIBBLER_TEST_CASE(shortPromptsOnTheEightBitPathAreASwitchFor0)
 {
     SettingsForm form = SettingsForm::defaults();
@@ -923,13 +1040,8 @@ NIBBLER_TEST_CASE(theEightBitCacheIsASwitch)
     NIBBLER_VERIFY(!form.toSettings(on).kv8);
 }
 
-// The 16-bit streams, the faster hyper-connections, the chunked scan, the
-// 16-bit attention, the wide copy rounds, the snapshots along long reads
-// and the index copy: switches as the 8-bit cache is (the two-term 4-bit
-// experts, on by default, below). The faster hyper-connections are a
-// switch of their own in the form, kept whatever the 16-bit streams say:
-// the page turns their row off without the streams, and the start leaves
-// the option out.
+// The wide copy rounds, the snapshots along long reads, the index copy and
+// the tables in the share: switches as the 8-bit cache is.
 NIBBLER_TEST_CASE(theReadingSwitchesAreSwitches)
 {
     struct Row {
@@ -938,10 +1050,6 @@ NIBBLER_TEST_CASE(theReadingSwitchesAreSwitches)
         bool ServerSettings::* settingsFlag;
     };
     const Row rows[] = {
-        { SettingsField::PromptR16, &SettingsForm::promptR16, &ServerSettings::promptR16 },
-        { SettingsField::PromptHc2, &SettingsForm::promptHc2, &ServerSettings::promptHc2 },
-        { SettingsField::PromptGdnc, &SettingsForm::promptGdnc, &ServerSettings::promptGdnc },
-        { SettingsField::PromptA16, &SettingsForm::promptA16, &ServerSettings::promptA16 },
         { SettingsField::CopyWide, &SettingsForm::copyWide, &ServerSettings::copyWide },
         { SettingsField::SnapStride, &SettingsForm::snapStride, &ServerSettings::snapStride },
         { SettingsField::QsaKey16, &SettingsForm::qsaKey16, &ServerSettings::qsaKey16 },
@@ -1032,35 +1140,6 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdHasAPageCacheInMib)
     NIBBLER_VERIFY(form.toSettings(sized) == ServerSettings());
 }
 
-// The two-term 4-bit experts: a switch that is on by default; Reset to
-// defaults turns it back on.
-NIBBLER_TEST_CASE(theTwoTermExpertsAreASwitchThatIsOnByDefault)
-{
-    SettingsForm form = SettingsForm::defaults();
-    NIBBLER_VERIFY(form.promptK4x2);
-    NIBBLER_VERIFY(form.isDefault(SettingsField::PromptK4x2));
-    NIBBLER_COMPARE(form.problem(SettingsField::PromptK4x2), std::string());
-    NIBBLER_VERIFY(form.toSettings().promptK4x2);
-
-    form.promptK4x2 = false;
-    NIBBLER_VERIFY(!form.isDefault(SettingsField::PromptK4x2));
-    NIBBLER_VERIFY(form.valid());
-    const ServerSettings off = form.toSettings();
-    NIBBLER_VERIFY(!off.promptK4x2);
-    // Nothing else moved.
-    ServerSettings rest = off;
-    rest.promptK4x2 = true;
-    NIBBLER_VERIFY(rest == ServerSettings());
-    NIBBLER_VERIFY(!SettingsForm::fromSettings(off).promptK4x2);
-
-    form.promptK4x2 = true;
-    NIBBLER_VERIFY(form.toSettings(off).promptK4x2);
-    form.promptK4x2 = false;
-    form.resetField(SettingsField::PromptK4x2);
-    NIBBLER_VERIFY(form.promptK4x2);
-    NIBBLER_VERIFY(form.toSettings(off).promptK4x2);
-}
-
 // The side file: on by default, a switch, off away from it; the W4 file's
 // path is a field of its own, kept as it is either way.
 NIBBLER_TEST_CASE(theSideFileIsASwitchThatIsOnByDefault)
@@ -1101,22 +1180,20 @@ NIBBLER_TEST_CASE(theSideFileIsASwitchThatIsOnByDefault)
     }
 }
 
-// The kernel forms of 2026-12-21: five switches, each on by default, for
+// The kernel forms of 2026-12-21: three switches, each on by default, for
 // every server generation and with the tables anywhere; off is the form
-// before (hc2Level 2, sel8 "v1"); nothing to type wrong; no preset touches
-// them, and the presets do not look at them.
+// before; nothing to type wrong; no preset touches them, and the presets
+// do not look at them.
 NIBBLER_TEST_CASE(theKernelFormsAreSwitchesThatAreOnByDefault)
 {
-    const std::vector<SettingsField> fields = { SettingsField::K8Tma, SettingsField::Qfuse, SettingsField::Hc2Level,
-                                                SettingsField::Sel8, SettingsField::PickParts };
+    const std::vector<SettingsField> fields = { SettingsField::K8Tma, SettingsField::Qfuse,
+                                                SettingsField::PickParts };
     for (const bool newer : { false, true }) {
         for (const bool tables : { false, true }) {
             const SettingsForm d = SettingsForm::defaults(newer, tables);
-            NIBBLER_VERIFY(d.k8Tma && d.qfuse && d.hc2Level3 && d.sel8V3 && d.pickParts);
+            NIBBLER_VERIFY(d.k8Tma && d.qfuse && d.pickParts);
             const ServerSettings s = d.toSettings(ServerSettings::defaultsFor(newer, tables));
             NIBBLER_VERIFY(s.k8Tma && s.qfuse && s.pickParts);
-            NIBBLER_COMPARE(s.hc2Level, 3);
-            NIBBLER_COMPARE(s.sel8, std::string("v3"));
         }
     }
 
@@ -1128,8 +1205,6 @@ NIBBLER_TEST_CASE(theKernelFormsAreSwitchesThatAreOnByDefault)
     const Case cases[] = {
         { SettingsField::K8Tma, &SettingsForm::k8Tma, [](const ServerSettings& s) { return !s.k8Tma; } },
         { SettingsField::Qfuse, &SettingsForm::qfuse, [](const ServerSettings& s) { return !s.qfuse; } },
-        { SettingsField::Hc2Level, &SettingsForm::hc2Level3, [](const ServerSettings& s) { return s.hc2Level == 2; } },
-        { SettingsField::Sel8, &SettingsForm::sel8V3, [](const ServerSettings& s) { return s.sel8 == "v1"; } },
         { SettingsField::PickParts, &SettingsForm::pickParts, [](const ServerSettings& s) { return !s.pickParts; } },
     };
     for (const Case& c : cases) {
@@ -1178,28 +1253,27 @@ NIBBLER_TEST_CASE(theKernelFormsAreSwitchesThatAreOnByDefault)
                        != SettingsForm::allFields().end());
 }
 
-// Ultra mode, its 16-bit state and block verification: off by default for
-// every server generation and with the tables anywhere, their keys left
-// out. Ultra mode is a switch; the state and block verification keep the
-// file's word (true or false) until they are set, and a reset leaves
-// their keys out. The state turned off under Ultra mode stays off with
-// Ultra mode off, as settings.json then says it. No preset touches them,
-// and the presets do not look at them.
-NIBBLER_TEST_CASE(ultraModeItsStateAndBlockVerifyAreOffByDefault)
+// Ultra mode and its 16-bit state: off by default for every server
+// generation and with the tables anywhere, their keys left out. Ultra mode
+// is a switch; the state keeps the file's word (true or false) until it is
+// set, and a reset leaves its key out. The state turned off under Ultra
+// mode stays off with Ultra mode off, as settings.json then says it. No
+// preset touches them, and the presets do not look at them.
+NIBBLER_TEST_CASE(ultraModeAndItsStateAreOffByDefault)
 {
-    const SettingsField fields[] = { SettingsField::Ultra, SettingsField::Gdn16, SettingsField::BlockVerify };
+    const SettingsField fields[] = { SettingsField::Ultra, SettingsField::Gdn16 };
     for (const bool newer : { false, true }) {
         for (const bool tables : { false, true }) {
             NIBBLER_DATA_ROW(std::string(newer ? "newer" : "older") + (tables ? ", tables in the share" : ""));
             const SettingsForm d = SettingsForm::defaults(newer, tables);
-            NIBBLER_VERIFY(!d.ultra && !d.gdn16 && !d.blockVerify);
+            NIBBLER_VERIFY(!d.ultra && !d.gdn16);
             for (const SettingsField field : fields) {
                 NIBBLER_VERIFY(d.isDefault(field));
                 NIBBLER_COMPARE(d.problem(field), std::string());
                 NIBBLER_COMPARE(d.caution(field), std::string());
             }
             const ServerSettings s = d.toSettings(ServerSettings::defaultsFor(newer, tables));
-            NIBBLER_VERIFY(!s.ultra && !s.gdn16 && !s.blockVerify);
+            NIBBLER_VERIFY(!s.ultra && !s.gdn16);
         }
     }
 
@@ -1211,7 +1285,7 @@ NIBBLER_TEST_CASE(ultraModeItsStateAndBlockVerifyAreOffByDefault)
     NIBBLER_VERIFY(form.isDefault(SettingsField::Gdn16));
     NIBBLER_VERIFY(form.valid());
     const ServerSettings ultra = form.toSettings(base);
-    NIBBLER_VERIFY(ultra.ultra && !ultra.gdn16 && !ultra.blockVerify);
+    NIBBLER_VERIFY(ultra.ultra && !ultra.gdn16);
     {
         ServerSettings rest = ultra;
         rest.ultra = false;
@@ -1236,34 +1310,16 @@ NIBBLER_TEST_CASE(ultraModeItsStateAndBlockVerifyAreOffByDefault)
         NIBBLER_DATA_ROW(std::string("the file says ") + (word ? "true" : "false"));
         ServerSettings file = base;
         file.gdn16 = word;
-        file.blockVerify = word;
         const SettingsForm read = SettingsForm::fromSettings(file);
         NIBBLER_VERIFY(read.gdn16 == std::optional<bool>(word));
-        NIBBLER_VERIFY(read.blockVerify == std::optional<bool>(word));
         NIBBLER_VERIFY(!read.isDefault(SettingsField::Gdn16));
-        NIBBLER_VERIFY(!read.isDefault(SettingsField::BlockVerify));
         NIBBLER_VERIFY(read.toSettings(file) == file);
     }
 
-    // Block verification on: that alone; a reset takes its key out.
-    form = SettingsForm::defaults(true);
-    form.blockVerify = true;
-    NIBBLER_VERIFY(!form.isDefault(SettingsField::BlockVerify));
-    const ServerSettings verify = form.toSettings(base);
-    NIBBLER_VERIFY(verify.blockVerify == std::optional<bool>(true));
-    {
-        ServerSettings rest = verify;
-        rest.blockVerify.reset();
-        NIBBLER_VERIFY(rest == base);
-    }
-    form.resetField(SettingsField::BlockVerify);
-    NIBBLER_VERIFY(!form.toSettings(verify).blockVerify);
-
-    // The presets leave all three as they are, and match as without them.
+    // The presets leave both as they are, and match as without them.
     SettingsForm all = SettingsForm::defaults(true);
     all.ultra = true;
     all.gdn16 = false;
-    all.blockVerify = true;
     NIBBLER_COMPARE(static_cast<int>(all.performancePreset()), static_cast<int>(PerformancePreset::Default));
     for (const PerformancePreset preset : SettingsForm::performancePresets()) {
         NIBBLER_DATA_ROW(std::string("preset ") + SettingsForm::presetName(preset));
@@ -1271,7 +1327,6 @@ NIBBLER_TEST_CASE(ultraModeItsStateAndBlockVerifyAreOffByDefault)
         f.applyPerformancePreset(preset);
         NIBBLER_VERIFY(f.ultra);
         NIBBLER_VERIFY(f.gdn16 == std::optional<bool>(false));
-        NIBBLER_VERIFY(f.blockVerify == std::optional<bool>(true));
         SettingsForm reference = SettingsForm::defaults(true);
         reference.applyPerformancePreset(preset);
         NIBBLER_COMPARE(static_cast<int>(f.performancePreset()), static_cast<int>(reference.performancePreset()));
@@ -1281,14 +1336,161 @@ NIBBLER_TEST_CASE(ultraModeItsStateAndBlockVerifyAreOffByDefault)
     all.apply64GbSettings();
     NIBBLER_VERIFY(all.ultra);
     NIBBLER_VERIFY(all.gdn16 == std::optional<bool>(false));
-    NIBBLER_VERIFY(all.blockVerify == std::optional<bool>(true));
-    // Reset to defaults, field by field: all three off, their keys out.
+    // Reset to defaults, field by field: both off, their keys out.
     for (const SettingsField field : SettingsForm::allFields())
         all.resetField(field);
-    NIBBLER_VERIFY(!all.ultra && !all.gdn16 && !all.blockVerify);
+    NIBBLER_VERIFY(!all.ultra && !all.gdn16);
     for (const SettingsField field : fields)
         NIBBLER_VERIFY(std::find(SettingsForm::allFields().begin(), SettingsForm::allFields().end(), field)
                        != SettingsForm::allFields().end());
+}
+
+// Ultra mode's acceptances: "K,A", K from 0 to 16 and A above 0 up to 1,
+// or 0; empty is the server's own (3,0.1), the key left out. Checked only
+// under Ultra mode, whose rows they are, and kept while it is off; saved as
+// the server is given them, without spaces. A text with a problem keeps
+// what was saved. No preset touches them.
+NIBBLER_TEST_CASE(ultraModesAcceptancesAreKAOrNought)
+{
+    const std::string message =
+        "Enter K,A such as 3,0.1 (K from 0 to 16, A above 0 up to 1), 0 for off, or leave it empty.";
+    struct Accept {
+        const char* text;
+        // What is saved; nullptr: refused.
+        const char* saved;
+    };
+    const Accept cases[] = {
+        { "", "" },           { "  ", "" },          { "0", "0" },          { " 0 ", "0" },
+        { "3,0.1", "3,0.1" }, { " 4 , 0.25 ", "4,0.25" }, { "16,1", "16,1" }, { "0,0.5", "0,0.5" },
+        { "17,0.1", nullptr }, { "3,0", nullptr },    { "3,1.5", nullptr },  { "3", nullptr },
+        { "-1,0.1", nullptr }, { "3,-0.1", nullptr }, { "3,0.1,2", nullptr }, { "3;0.1", nullptr },
+        { "a,b", nullptr },   { "3,1e-1", nullptr },  { "3,0,1", nullptr },  { ",0.1", nullptr },
+        { "3,", nullptr },    { "0,0", nullptr },     { "+3,0.1", nullptr }, { "3,inf", nullptr },
+    };
+    for (const SettingsField field : { SettingsField::UltraAccept, SettingsField::UltraAcceptSampled }) {
+        const bool greedy = field == SettingsField::UltraAccept;
+        for (const Accept& c : cases) {
+            NIBBLER_DATA_ROW(std::string(greedy ? "greedy" : "sampled") + " = '" + c.text + "'");
+            SettingsForm form = SettingsForm::defaults(true);
+            form.ultra = true;
+            textOf(form, field) = c.text;
+            NIBBLER_COMPARE(form.problem(field), c.saved ? std::string() : message);
+            NIBBLER_COMPARE(form.valid(), c.saved != nullptr);
+            NIBBLER_VERIFY(ServerLimits::ultraAcceptOf(c.text).has_value() == (c.saved && *c.saved));
+            ServerSettings base = ServerSettings::defaultsFor(true);
+            (greedy ? base.ultraAccept : base.ultraAcceptSampled) = "2,0.5";
+            const ServerSettings s = form.toSettings(base);
+            NIBBLER_COMPARE(greedy ? s.ultraAccept : s.ultraAcceptSampled, std::string(c.saved ? c.saved : "2,0.5"));
+            // The other one untouched.
+            NIBBLER_COMPARE(greedy ? s.ultraAcceptSampled : s.ultraAccept, std::string());
+            // Ultra mode off: their rows hidden, nothing held against Save.
+            form.ultra = false;
+            NIBBLER_COMPARE(form.problem(field), std::string());
+            NIBBLER_VERIFY(form.valid());
+        }
+    }
+
+    const ServerSettings base = ServerSettings::defaultsFor(true);
+    SettingsForm form = SettingsForm::defaults(true);
+    for (const SettingsField field : { SettingsField::UltraAccept, SettingsField::UltraAcceptSampled }) {
+        NIBBLER_VERIFY(form.isDefault(field));
+        NIBBLER_COMPARE(form.caution(field), std::string());
+    }
+    form.ultra = true;
+    form.ultraAccept = " 4 , 0.25 ";
+    form.ultraAcceptSampled = "0";
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::UltraAccept));
+    NIBBLER_VERIFY(!form.isDefault(SettingsField::UltraAcceptSampled));
+    const ServerSettings set = form.toSettings(base);
+    NIBBLER_COMPARE(set.ultraAccept, std::string("4,0.25"));
+    NIBBLER_COMPARE(set.ultraAcceptSampled, std::string("0"));
+    {
+        ServerSettings rest = set;
+        rest.ultra = false;
+        rest.ultraAccept.clear();
+        rest.ultraAcceptSampled.clear();
+        NIBBLER_VERIFY(rest == base);
+    }
+    // Read back as saved.
+    const SettingsForm read = SettingsForm::fromSettings(set);
+    NIBBLER_COMPARE(read.ultraAccept, std::string("4,0.25"));
+    NIBBLER_COMPARE(read.ultraAcceptSampled, std::string("0"));
+    NIBBLER_VERIFY(read.toSettings(set) == set);
+    // Kept with Ultra mode off, as its 16-bit state is.
+    form.ultra = false;
+    const ServerSettings off = form.toSettings(set);
+    NIBBLER_VERIFY(!off.ultra);
+    NIBBLER_COMPARE(off.ultraAccept, std::string("4,0.25"));
+    NIBBLER_COMPARE(off.ultraAcceptSampled, std::string("0"));
+    // A text with a problem, then Ultra mode off: what was saved stays.
+    form.ultraAccept = "lots";
+    NIBBLER_COMPARE(form.toSettings(set).ultraAccept, std::string("4,0.25"));
+    // The presets leave them as they are.
+    SettingsForm preset = read;
+    for (const PerformancePreset p : SettingsForm::performancePresets()) {
+        NIBBLER_DATA_ROW(std::string("preset ") + SettingsForm::presetName(p));
+        preset.applyPerformancePreset(p);
+        NIBBLER_COMPARE(preset.ultraAccept, std::string("4,0.25"));
+        NIBBLER_COMPARE(preset.ultraAcceptSampled, std::string("0"));
+    }
+    // Reset: empty, the server's own, the keys out.
+    form.resetField(SettingsField::UltraAccept);
+    form.resetField(SettingsField::UltraAcceptSampled);
+    NIBBLER_VERIFY(form.isDefault(SettingsField::UltraAccept));
+    NIBBLER_VERIFY(form.isDefault(SettingsField::UltraAcceptSampled));
+    const ServerSettings reset = form.toSettings(set);
+    NIBBLER_VERIFY(reset.ultraAccept.empty() && reset.ultraAcceptSampled.empty());
+}
+
+// Pictures from the local network and unknown tool calls as text: switches,
+// off by default for every server generation, on that alone, off again
+// with a reset. No preset touches them. Where links may lead is kept with
+// the pictures or their fetching off: the server is not told then
+// (ServerCommand), but the choice stays.
+NIBBLER_TEST_CASE(localPicturesAndUnknownCallsAsTextAreSwitchesOffByDefault)
+{
+    struct Case {
+        SettingsField field;
+        bool SettingsForm::*flag;
+        bool ServerSettings::*setting;
+    };
+    const Case cases[] = {
+        { SettingsField::ImageFetchPrivate, &SettingsForm::imageFetchPrivate, &ServerSettings::imageFetchPrivate },
+        { SettingsField::UnknownCallsAsText, &SettingsForm::unknownCallsAsText, &ServerSettings::unknownCallsAsText },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(c.field)));
+        for (const bool newer : { false, true }) {
+            const SettingsForm d = SettingsForm::defaults(newer);
+            NIBBLER_VERIFY(!(d.*c.flag));
+            NIBBLER_VERIFY(d.isDefault(c.field));
+            NIBBLER_COMPARE(d.problem(c.field), std::string());
+            NIBBLER_COMPARE(d.caution(c.field), std::string());
+        }
+        const ServerSettings base = ServerSettings::defaultsFor(true);
+        SettingsForm form = SettingsForm::defaults(true);
+        form.*c.flag = true;
+        NIBBLER_VERIFY(!form.isDefault(c.field));
+        NIBBLER_VERIFY(form.valid());
+        const ServerSettings on = form.toSettings(base);
+        NIBBLER_VERIFY(on.*c.setting);
+        ServerSettings rest = on;
+        rest.*c.setting = false;
+        NIBBLER_VERIFY(rest == base);
+        NIBBLER_VERIFY(SettingsForm::fromSettings(on) == form);
+        NIBBLER_COMPARE(static_cast<int>(form.performancePreset()), static_cast<int>(PerformancePreset::Default));
+        form.applyPerformancePreset(PerformancePreset::Everything);
+        NIBBLER_VERIFY(form.*c.flag);
+        form.resetField(c.field);
+        NIBBLER_VERIFY(!(form.*c.flag));
+        NIBBLER_VERIFY(!(form.toSettings(on).*c.setting));
+    }
+    SettingsForm form = SettingsForm::defaults();
+    form.imageFetchPrivate = true;
+    form.imageFetch = false;
+    NIBBLER_VERIFY(form.toSettings().imageFetchPrivate);
+    form.images = false;
+    NIBBLER_VERIFY(form.toSettings().imageFetchPrivate);
 }
 
 // The resume points: empty is the server's own choice; a whole number from
@@ -1439,38 +1641,34 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         // At the end of Model and memory.
         { SettingsField::PromptChunk, "--prompt-chunk" },
         { SettingsField::Kv8, "--kv8" },
-        { SettingsField::PromptR16, "--prompt-r16" },
-        { SettingsField::PromptHc2, "--prompt-hc2" },
-        { SettingsField::PromptGdnc, "--prompt-gdnc" },
-        { SettingsField::PromptK4x2, "--prompt-k4x2" },
-        { SettingsField::PromptA16, "--prompt-a16" },
         { SettingsField::PromptK8Min, "--prompt-k8-min" },
         { SettingsField::CopyWide, "--copy-wide" },
         { SettingsField::SnapStride, "--snap-stride" },
         { SettingsField::HostCacheGib, "--host-cache-gib" },
+        { SettingsField::CopyCorpusMib, "--copy-corpus" },
         { SettingsField::QsaKey16, "--qsa-key16" },
         { SettingsField::PromptSliceMs, "--prompt-slice-ms" },
-        // Ultra mode, its 16-bit state (what its switch is there to say:
-        // off under Ultra mode) and block verification.
+        { SettingsField::AgentSliceMs, "--agent-slice-ms" },
+        // Ultra mode and its 16-bit state (what its switch is there to say:
+        // off under Ultra mode), and its acceptances.
         { SettingsField::Ultra, "--ultra" },
         { SettingsField::Gdn16, "--no-gdn16" },
-        { SettingsField::BlockVerify, "--block-verify" },
+        { SettingsField::UltraAccept, "--ultra-accept" },
+        { SettingsField::UltraAcceptSampled, "--ultra-accept-sampled" },
         // The kernel forms' ways back, the end of the Performance card:
         // what a server has to be told is off, as with the side file.
         { SettingsField::K8Tma, "--no-k8-tma" },
         { SettingsField::Qfuse, "--no-qfuse" },
-        { SettingsField::Hc2Level, "--hc2-level" },
-        { SettingsField::Sel8, "--sel8" },
         { SettingsField::PickParts, "--no-pick-parts" },
         { SettingsField::Images, "--no-vision" },
         { SettingsField::ImageFetch, "--no-image-fetch" },
+        { SettingsField::ImageFetchPrivate, "--image-fetch-private" },
         { SettingsField::ImageMaxPixels, "--image-max-pixels" },
         { SettingsField::ImageCacheMib, "--image-cache-mib" },
         { SettingsField::ThinkingLoop, "--thinking-loop" },
         { SettingsField::AnswerRoom, "--answer-room" },
         { SettingsField::Alias, "--alias" },
-        { SettingsField::BuildInfo, "--build-info" },
-        { SettingsField::LateSystemAsUser, "--late-system-as-user" },
+        { SettingsField::UnknownCallsAsText, "--unknown-calls-as-text" },
     };
     NIBBLER_COMPARE(SettingsForm::allFields().size(), std::size(rows));
     std::set<SettingsField> seen;
@@ -1527,7 +1725,7 @@ NIBBLER_TEST_CASE(thePresetsSetThePerformanceSwitches)
     NIBBLER_COMPARE(static_cast<int>(form.performancePreset()), static_cast<int>(PerformancePreset::Editing));
 }
 
-// For a server with the newer defaults: the eight switches on by default
+// For a server with the newer defaults: the four switches on by default
 // (the wide rounds and the index copy off with the tables in the share),
 // each back to that default on reset, the presets made from them, the
 // form's settings for that server; the tables in and out take the wide
@@ -1538,8 +1736,7 @@ NIBBLER_TEST_CASE(theNewerDefaultsAreTheFormsDefaults)
     NIBBLER_VERIFY(!older.newDefaults && !older.kv8 && !older.copyWide && !older.qsaKey16);
     const SettingsForm newer = SettingsForm::defaults(true);
     NIBBLER_VERIFY(newer.newDefaults);
-    NIBBLER_VERIFY(newer.kv8 && newer.promptR16 && newer.promptHc2 && newer.promptGdnc && newer.promptA16
-                   && newer.copyWide && newer.snapStride && newer.qsaKey16);
+    NIBBLER_VERIFY(newer.kv8 && newer.copyWide && newer.snapStride && newer.qsaKey16);
     const SettingsForm tables = SettingsForm::defaults(true, true);
     NIBBLER_VERIFY(tables.tablesGpu && tables.kv8 && !tables.copyWide && !tables.qsaKey16);
     for (const SettingsField field : SettingsForm::allFields()) {

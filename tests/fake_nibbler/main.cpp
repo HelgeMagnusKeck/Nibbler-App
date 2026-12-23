@@ -81,6 +81,10 @@
 //                                   --no-copy-corpus named in passing;
 //                                   --copy-corpus outside 0..4096 ends it
 //                                   with 2, as the real one does
+//   FAKE_NIBBLER_HELP=agents        is the server's master of 2026-12-23:
+//                                   all of corpus', and --agent-slice-ms N,
+//                                   --unknown-calls-as-text and
+//                                   --image-fetch-private
 //   FAKE_NIBBLER_HELP=nano          is the Mistral 5 Nano server (also where
 //                                   a file fake-nano lies beside the
 //                                   program, so that one test can run a
@@ -237,7 +241,7 @@ int environmentNumber(const char* name, int fallback)
 // (without any picture option); 0.4.1 has all but --no-prompt-k4x2, --prompt-hc2 and --plan, 0.4.2 all but
 // --prompt-hc2 and --plan, 0.4.6 all but --prompt-slice-ms and --no-w4, 0.4.8 all but --no-w4.
 enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042, kAfter046, kAfter048, kNewDefaults,
-             kKernelForms, kUltra, kCorpus };
+             kKernelForms, kUltra, kCorpus, kAgents };
 
 Since newest()
 {
@@ -264,11 +268,15 @@ Since newest()
         return kUltra;
     if (help && std::string(help) == "corpus")
         return kCorpus;
+    if (help && std::string(help) == "agents")
+        return kAgents;
     return kAfter048;
 }
 
 // The real server's options, as its --help lists them: those that take a
-// value, those that do not, and the server that brought them.
+// value, those that do not, and the server that brought them. An
+// --ultra-accept[-sampled] the real one refuses (K outside 0..16, or A
+// outside (0, 1] after a K above 0) ends it with 2, as the real one does.
 struct Known {
     const wchar_t* name;
     bool takesValue;
@@ -310,6 +318,8 @@ constexpr Known kKnown[] = {
     { L"--ultra-accept", true, kUltra },    { L"--ultra-accept-sampled", true, kUltra },
     { L"--no-sc5", false, kCorpus },         { L"--sc5", false, kCorpus },
     { L"--copy-corpus", true, kCorpus },     { L"--no-copy-corpus", false, kCorpus },
+    { L"--agent-slice-ms", true, kAgents },  { L"--unknown-calls-as-text", false, kAgents },
+    { L"--image-fetch-private", false, kAgents },
 };
 
 // The Mistral 5 Nano server's options, as its --help lists them.
@@ -336,11 +346,20 @@ constexpr Known kNano[] = {
 constexpr Known kNanoK8Tma[] = {
     { L"--no-k8-tma", false, kAlways }, { L"--k8-tma", false, kAlways },
 };
+// And those of its build of 2026-12-23 (0.4.13), besides the above.
+constexpr Known kNanoCurrent[] = {
+    { L"--ctx-strict", false, kAlways },      { L"--expert-s2", false, kAlways },
+    { L"--no-expert-s2", false, kAlways },    { L"--mtp-auto", false, kAlways },
+    { L"--copy-wide", true, kAlways },        { L"--unknown-calls-as-text", false, kAlways },
+    { L"--no-vision", false, kAlways },       { L"--image-size", true, kAlways },
+    { L"--image-cache-mib", true, kAlways },  { L"--no-image-fetch", false, kAlways },
+    { L"--image-fetch-private", false, kAlways },
+};
 
-// Which Mistral 5 Nano server it is, if one: FAKE_NIBBLER_HELP=nano or
-// nano-k8tma, or a file fake-nano beside the program (saying k8tma for
-// the newer one).
-enum class Nano { None, First, K8Tma };
+// Which Mistral 5 Nano server it is, if one: FAKE_NIBBLER_HELP=nano,
+// nano-k8tma or nano-current, or a file fake-nano beside the program
+// (saying k8tma or current for the newer ones).
+enum class Nano { None, First, K8Tma, Current };
 
 Nano nanoKind()
 {
@@ -350,6 +369,8 @@ Nano nanoKind()
             return Nano::First;
         if (help && std::string(help) == "nano-k8tma")
             return Nano::K8Tma;
+        if (help && std::string(help) == "nano-current")
+            return Nano::Current;
 #ifdef _WIN32
         std::wstring path(32768, L'\0');
         const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
@@ -370,7 +391,10 @@ Nano nanoKind()
         char text[16] = {};
         const size_t got = std::fread(text, 1, sizeof(text) - 1, file);
         std::fclose(file);
-        return std::string_view(text, got).starts_with("k8tma") ? Nano::K8Tma : Nano::First;
+        const std::string_view said(text, got);
+        return said.starts_with("current") ? Nano::Current
+             : said.starts_with("k8tma")   ? Nano::K8Tma
+                                           : Nano::First;
     }();
     return kind;
 }
@@ -394,7 +418,10 @@ const Known* known(const std::wstring& name)
             if (name == option.name)
                 return &option;
         for (const Known& option : kNanoK8Tma)
-            if (name == option.name && nanoKind() == Nano::K8Tma)
+            if (name == option.name && nanoKind() >= Nano::K8Tma)
+                return &option;
+        for (const Known& option : kNanoCurrent)
+            if (name == option.name && nanoKind() == Nano::Current)
                 return &option;
         return nullptr;
     }
@@ -429,7 +456,7 @@ void nanoUsage()
                 "  --trunk4-skip BLOCKS   Nano engine, with --trunk4: blocks left out\n"
                 "  --trunk4-file PATH     Nano engine, with --trunk4: calibrated NVFP4 values\n"
                 "  --prompt-a8 [N]        Nano engine, with --trunk8: prompt chunks on 8-bit rows\n");
-    if (nanoKind() == Nano::K8Tma)
+    if (nanoKind() >= Nano::K8Tma)
         std::printf("  --no-k8-tma            Nano engine, with --prompt-a8 2: its 8-bit products on the tiles before the TMA-fed\n"
                     "                         ones (the same numbers, reads 2-3 %% slower; NIBBLER_K8_TMA=0; --k8-tma on, the default)\n");
     std::printf("  --prompt-moe4          Nano engine: prompt chunks run the routed experts on 4-bit rows\n"
@@ -444,8 +471,25 @@ void nanoUsage()
                 "  --answer-room N        tokens of a request's cap kept for the answer\n"
                 "  --thinking-loop N      this many equal tokens in a row end the thinking (256; 0 off)\n"
                 "  --allowed-host NAME    without a key: a Host name to answer besides IPs and localhost\n"
-                "  --trusted-origin URL   without a key: a web page origin allowed to POST\n"
-                "Images and video are not served (text only). The Qwen engine's options (--prompt-*,\n"
+                "  --trusted-origin URL   without a key: a web page origin allowed to POST\n");
+    if (nanoKind() == Nano::Current) {
+        std::printf("  --ctx-strict           Nano engine: a --ctx that does not fit stops the start\n"
+                    "  --no-expert-s2         Nano engine, with --moe-sparse: the experts' block scales as E4M3 bytes\n"
+                    "  --mtp-auto             Nano engine, with --mtp N: each round drafts 0..N tokens\n"
+                    "  --copy-wide R          Nano engine, with --copy 16 or more: wide copy windows of up to R rows\n"
+                    "  --unknown-calls-as-text\n"
+                    "                         a call to a tool the request does not offer goes out as text\n"
+                    "  --no-vision            no images: no image encoder\n"
+                    "  --image-size N         the longer side pictures are scaled down to (1540, the most)\n"
+                    "  --image-cache-mib N    the embedding cache of encoder rows (256)\n"
+                    "  --no-image-fetch       no downloads: http(s) image URLs are refused\n"
+                    "  --image-fetch-private  URLs may lead to any address\n"
+                    "Video is not served. The Qwen engine's options (--prompt-*, --host-cache-gib,\n"
+                    "--qsa-key16, --tables-gpu, --kv-gib, --w4-file, --drafter-dir, --image-max-pixels) are\n"
+                    "accepted and change nothing.\n");
+        return;
+    }
+    std::printf("Images and video are not served (text only). The Qwen engine's options (--prompt-*,\n"
                 "--copy-wide, --host-cache-gib, --qsa-key16, --tables-gpu, --kv-gib, --w4-file, --drafter-dir, --image-*,\n"
                 "--no-vision, --no-image-fetch, --late-system-as-user) are accepted and change nothing.\n");
 }
@@ -584,6 +628,19 @@ void usage()
                     "                         tokens; 64 MiB hold ~4M tokens). Requests then run faster when their text matches\n"
                     "                         another client's, a timing side channel between users: requests with a\n"
                     "                         cache_salt neither add to it nor read from it\n");
+    if (newest() >= kAgents)
+        std::printf("  --agent-slice-ms N     the same, but only while no writing request is watched: a stream without tools\n"
+                    "                         (a chat) or service_tier \"priority\" is; agents (tools offered), answers sent\n"
+                    "                         whole and service_tier \"flex\" are not. 0 off, the default; 600 for machines\n"
+                    "                         that serve coding agents: they get their first token sooner, a chat beside a\n"
+                    "                         long read never stutters (an agent's stream pauses up to N ms); the same tokens\n"
+                    "  --unknown-calls-as-text  a call to a tool the request does not offer goes out as the text the model wrote\n"
+                    "                         (<tool_call>...</tool_call>); without it, as a tool call like the others, so an agent\n"
+                    "                         can answer that the tool does not exist\n"
+                    "  --image-fetch-private  URLs may lead to any address. Without it the server fetches from public addresses\n"
+                    "                         only: a URL, or a redirect, to this machine, the local network (10/8, 172.16/12,\n"
+                    "                         192.168/16, fc00::/7), 100.64/10, link-local and cloud metadata (169.254/16,\n"
+                    "                         fe80::/10) or other special addresses is refused, also by way of a name\n");
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 
@@ -971,6 +1028,18 @@ int run(int argc, wchar_t** argv)
                 && value.find_first_not_of(L"0123456789") == std::wstring::npos;
             if (!digits || std::wcstol(value.c_str(), nullptr, 10) > 4096) {
                 std::fprintf(stderr, "nibbler: --copy-corpus takes MiB 0..4096 (0 off), not %s\n", narrow(value).c_str());
+                return 2;
+            }
+        }
+        else if (name == L"--ultra-accept" || name == L"--ultra-accept-sampled") {
+            // As the real one: K from 0 to 16; after a K above 0, an A
+            // where a comma gives one, above 0 up to 1.
+            const long k = std::wcstol(value.c_str(), nullptr, 10);
+            const size_t comma = value.find(L',');
+            const double a = comma == std::wstring::npos ? -1 : std::wcstod(value.c_str() + comma + 1, nullptr);
+            if (k < 0 || k > 16 || (k > 0 && comma != std::wstring::npos && !(a > 0 && a <= 1))) {
+                std::fprintf(stderr, "nibbler: %s takes K,A with K 0..16 and A in (0, 1], not %s\n",
+                             narrow(name).c_str(), narrow(value).c_str());
                 return 2;
             }
         }

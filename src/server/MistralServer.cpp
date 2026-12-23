@@ -167,7 +167,12 @@ std::string MistralSettings::toJson() const
     put(out, "moeSparse", moeSparse, d.moeSparse);
     put(out, "mtp", mtp, d.mtp);
     put(out, "mtpHot", mtpHot, d.mtpHot);
+    put(out, "mtpAuto", mtpAuto, d.mtpAuto);
     put(out, "copy", copy, d.copy);
+    put(out, "copyWide", copyWide, d.copyWide);
+    put(out, "expertS2", expertS2, d.expertS2);
+    put(out, "ctxStrict", ctxStrict, d.ctxStrict);
+    put(out, "trunk4Skip", trunk4Skip, d.trunk4Skip);
     put(out, "cache", cache, d.cache);
     put(out, "snapshots", snapshots, d.snapshots);
     put(out, "snapStride", snapStride, d.snapStride);
@@ -179,6 +184,12 @@ std::string MistralSettings::toJson() const
     put(out, "allowedHosts", allowedHosts, d.allowedHosts);
     put(out, "trustedOrigins", trustedOrigins, d.trustedOrigins);
     put(out, "buildInfo", buildInfo, d.buildInfo);
+    put(out, "unknownCallsAsText", unknownCallsAsText, d.unknownCallsAsText);
+    put(out, "vision", vision, d.vision);
+    put(out, "imageFetch", imageFetch, d.imageFetch);
+    put(out, "imageFetchPrivate", imageFetchPrivate, d.imageFetchPrivate);
+    put(out, "imageSize", imageSize, d.imageSize);
+    put(out, "imageCacheMib", imageCacheMib, d.imageCacheMib);
     return out.dump();
 }
 
@@ -216,7 +227,12 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("moeSparse", s.moeSparse);
     r.read("mtp", s.mtp);
     r.read("mtpHot", s.mtpHot);
+    r.read("mtpAuto", s.mtpAuto);
     r.read("copy", s.copy);
+    r.read("copyWide", s.copyWide);
+    r.read("expertS2", s.expertS2);
+    r.read("ctxStrict", s.ctxStrict);
+    r.read("trunk4Skip", s.trunk4Skip);
     r.read("cache", s.cache);
     r.read("snapshots", s.snapshots);
     r.read("snapStride", s.snapStride);
@@ -228,6 +244,12 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("allowedHosts", s.allowedHosts);
     r.read("trustedOrigins", s.trustedOrigins);
     r.read("buildInfo", s.buildInfo);
+    r.read("unknownCallsAsText", s.unknownCallsAsText);
+    r.read("vision", s.vision);
+    r.read("imageFetch", s.imageFetch);
+    r.read("imageFetchPrivate", s.imageFetchPrivate);
+    r.read("imageSize", s.imageSize);
+    r.read("imageCacheMib", s.imageCacheMib);
     if (warning && !wrong.empty())
         *warning = "not as the setting takes it, the default used: " + wrong;
     return s;
@@ -260,6 +282,37 @@ bool validGroups(const std::string& text)
     return true;
 }
 
+// "0-2,12,38-39": block numbers and ranges, as the server's parse_blocks
+// takes them; empty for none.
+bool validBlocks(const std::string& text)
+{
+    const std::string list = trimmed(text);
+    if (list.empty() || list == "none")
+        return true;
+    for (const std::string& part : split(list, ',')) {
+        const size_t dash = part.find('-');
+        const auto number = [](const std::string& digits, int* out) {
+            if (digits.empty() || digits.size() > 2
+                || !std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; }))
+                return false;
+            *out = 0;
+            for (const char c : digits)
+                *out = *out * 10 + (c - '0');
+            return true;
+        };
+        int first = 0;
+        int last = 0;
+        if (!number(part.substr(0, dash), &first))
+            return false;
+        last = first;
+        if (dash != std::string::npos && !number(part.substr(dash + 1), &last))
+            return false;
+        if (last < first || last >= MistralLimits::kBlocks)
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 std::vector<MistralProblem> mistralProblems(const MistralSettings& s, int qwenPort)
@@ -282,6 +335,8 @@ std::vector<MistralProblem> mistralProblems(const MistralSettings& s, int qwenPo
     if (s.trunk4) {
         if (const std::string why = MistralCheck::trunk4FileProblem(s.trunk4File); !why.empty())
             add("trunk4File", why);
+        if (!validBlocks(s.trunk4Skip))
+            add("trunk4Skip", "Block numbers 0 to 39 and ranges (0-2), joined by commas.");
     }
     if (s.promptA8 < 0 || s.promptA8 > 2)
         add("promptA8", "The 8-bit prompt rows are off (0), a scale per row (1) or a scale per 32 values (2).");
@@ -303,6 +358,10 @@ std::vector<MistralProblem> mistralProblems(const MistralSettings& s, int qwenPo
         add("thinkingLoop", "The thinking loop takes " + range(0, kThinkingLoopMax) + " tokens (0: never).");
     if (s.answerRoom && (*s.answerRoom < kAnswerRoomMin || *s.answerRoom > kAnswerRoomMax))
         add("answerRoom", "The answer room takes " + range(kAnswerRoomMin, kAnswerRoomMax) + " tokens.");
+    if (s.imageSize && (*s.imageSize < kImageSizeMin || *s.imageSize > kImageSizeMax))
+        add("imageSize", "The longer side takes " + range(kImageSizeMin, kImageSizeMax) + " pixels.");
+    if (s.imageCacheMib && (*s.imageCacheMib < kImageCacheMibMin || *s.imageCacheMib > kImageCacheMibMax))
+        add("imageCacheMib", "The picture cache takes " + range(kImageCacheMibMin, kImageCacheMibMax) + " MiB.");
     return out;
 }
 
@@ -344,13 +403,21 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
             add("--trunk4", { groups });
         if (!s.trunk4File.empty())
             add("--trunk4-file", { Paths::toNative(s.trunk4File) });
+        if (const std::string skip = trimmed(s.trunk4Skip); !skip.empty())
+            add("--trunk4-skip", { skip });
     }
     if (s.mtp > 0)
         add("--mtp", { std::to_string(s.mtp) });
     if (s.mtp > 0 && s.mtpHot > 0)
         add("--mtp-hot", { std::to_string(s.mtpHot) });
+    if (s.mtp > 0 && s.mtpAuto)
+        add("--mtp-auto");
     if (s.copy > 0)
         add("--copy", { std::to_string(s.copy) });
+    if (s.copyWide && s.copy >= MistralLimits::kCopyWideMinCopy)
+        add("--copy-wide", { std::to_string(MistralLimits::kCopyWideRows) });
+    if (s.ctxStrict)
+        add("--ctx-strict");
     if (s.cache && s.snapStride > 0)
         add("--snap-stride", { std::to_string(s.snapStride) });
     if (s.cache && s.snapshots)
@@ -373,6 +440,8 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--kv8");
     if (s.moeSparse)
         add("--moe-sparse");
+    if (s.moeSparse && !s.expertS2)
+        add("--no-expert-s2");
     if (!s.cache)
         add("--no-cache");
     if (!s.alias.empty())
@@ -387,6 +456,21 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--trusted-origin", { origin });
     if (!s.buildInfo.empty())
         add("--build-info", { s.buildInfo });
+    if (s.unknownCallsAsText)
+        add("--unknown-calls-as-text");
+    if (!s.vision) {
+        add("--no-vision");
+    } else {
+        // Without pictures the server has no use for these.
+        if (!s.imageFetch)
+            add("--no-image-fetch");
+        else if (s.imageFetchPrivate)
+            add("--image-fetch-private");
+        if (s.imageSize)
+            add("--image-size", { std::to_string(*s.imageSize) });
+        if (s.imageCacheMib)
+            add("--image-cache-mib", { std::to_string(*s.imageCacheMib) });
+    }
     return out;
 }
 

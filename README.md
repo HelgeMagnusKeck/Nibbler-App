@@ -23,12 +23,12 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,30
      stats-mistral.svg, of Nibbler for Mistral 5 Nano (its stats.py). Copy them again when they change. -->
 <p align="center"><b>Qwen4-35B-A3B</b> · <a href="https://github.com/HelgeMagnusKeck/Nibbler">Nibbler</a></p>
 <p align="center">
-  <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,305 tok/s rewriting a C++ file, 589 tok/s editing a file, 264 tok/s writing new code, 620 tok/s with 8 requests at once, 9,170 tok/s prefill at its peak, 423 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
+  <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,379 tok/s rewriting a C++ file, 589 tok/s editing a file, 268 tok/s writing new code, 1,037 tok/s with 32 requests at once (620 with 8), 9,170 tok/s prefill at its peak, 436 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
 </p>
 
 <p align="center"><b>Mistral 5 Nano</b> (preview) · <a href="https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano">Nibbler for Mistral 5 Nano</a></p>
 <p align="center">
-  <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, work in progress, the best of server 0.4.8 with its fastest options and server 0.4.11 with the Nibbler App's options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 318 tok/s, editing a file 180, new code with one request 107, 8 requests at once 332 in total, prefill 5,587 tok/s at 8K tokens (4,501 at 128K), mean of 15 writing tests 138 (prose 119). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 143,360 tokens for each of 8 slots." width="100%">
+  <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, work in progress, the best of server 0.4.8 with its fastest options and servers 0.4.11 and 0.4.13 with the Nibbler App's options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 391 tok/s, editing a file 208, new code with one request 107, 32 requests at once 531 in total (332 with 8), prefill 5,832 tok/s at 8K tokens (4,992 at 128K), mean of 15 writing tests 143 (prose 119). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 200,704 tokens for each of 8 slots." width="100%">
   <br><sub>All figures with Ultra mode off (quality gate on).</sub>
 </p>
 
@@ -85,7 +85,7 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,30
   pictures and videos, thinking and the server's speed options: each with a short explanation.
   Mistakes are pointed out as you type, and *Reset to defaults* puts every setting back to its
   default. Each model has its own settings page with the options its server knows. For
-  Qwen4-35B-A3B, *Advanced: new kernels* at the end of the *Performance* card has five switches,
+  Qwen4-35B-A3B, *Advanced: new kernels* at the end of the *Performance* card has three switches,
   all on: turn one off to fall back to the older kernel if a newer one misbehaves on your PC (the
   same answers, slightly slower; for servers that have them). For Mistral 5 Nano, *TMA prompt tiles*
   in its *Performance* card is the same kind of switch for its 8-bit prompt rows. Qwen4-35B-A3B's
@@ -93,9 +93,7 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,30
   6 % faster alone and 11-13 % faster with four or eight requests at once by keeping some drafted
   tokens the exact check would turn down, so answers change a little. Ultra mode also keeps the
   linear-attention state in 16 bits; a switch under it, shown while it is on, turns that part off
-  again (32 bits). *Block verification*, also off,
-  keeps more drafted tokens for sampled requests (temperature above 0) without changing what they
-  write on average. Both need a server that has them.
+  again (32 bits). It needs a server that has it.
 - **Has a built-in benchmark.** Run real coding tasks (new code, rewriting and editing files,
   writing tests, in C++, C# and JavaScript), prose (a story, an essay, a letter, a rewrite, a
   translation), files with line numbers as agents' read tools show them, long prompts of up to
@@ -220,7 +218,7 @@ If the model still does not load, Home shows the server's own reason. The detail
 
 The same coding tests, the same 4-bit model and the same laptop (the Surface Laptop Ultra), in tokens per second.
 Nibbler RTX Spark's figures are the best of the user's runs of server 0.4.2 (with its speed options), 0.4.3 (with
-`--prompt-hc2` on as well, *Faster hyper-connections while reading* in the app's settings) and 0.4.11 (two runs;
+`--prompt-hc2` on as well) and 0.4.11 (two runs;
 faster prompt kernels, the server defaults, which hold those options since 0.4.9). The prose row is a second
 test by script: a short story, an essay, an explanation and a letter, and a passage translated into German.
 
@@ -304,8 +302,8 @@ that costs in answer quality.
 - **Speed-ups that should change nothing are tested to change nothing.** Kernel rewrites, wide copy rounds, the
   16-bit index copy and the conversation cache are checked bit for bit against the plain path.
 - **What does cost precision stays inside the quality budget and can be switched off.** A few options for faster prompt reading trade a little
-  precision inside the quality budget; since server 0.4.9 they are on by default, each can be switched off in the
-  settings, and their measured cost is written next to them. One even moves long prompts *closer* to the model: the
+  precision inside the quality budget; since server 0.4.9 they are on by default, and the *8-bit prompt path* switch
+  in the settings turns them off. One even moves long prompts *closer* to the model: the
   two-term 4-bit expert inputs for prompts of 4,096 tokens and more (KL divergence 0.0115 against 0.0185 without it,
   and reading about 4-5 % faster).
 

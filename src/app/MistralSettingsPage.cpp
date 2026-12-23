@@ -5,19 +5,25 @@
 #include "MistralSettingsPage.h"
 
 #include "CardBuilder.h"
+#include "DisplayText.h"
 #include "PageKit.h"
 #include "ServerController.h"
 #include "core/utils/Paths.h"
+#include "core/utils/StringUtils.h"
+#include "server/ServerLayout.h"
 #include "theme/PlatformStyle.h"
+#include "ui/Font.h"
 #include "ui/Layout.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
 #include "widgets/PushButton.h"
 #include "widgets/ScrollArea.h"
 #include "widgets/Separator.h"
+#include "widgets/Slider.h"
 #include "widgets/TextField.h"
 #include "widgets/ToggleSwitch.h"
 
+#include <algorithm>
 #include <charconv>
 #include <memory>
 
@@ -28,7 +34,9 @@ namespace {
 constexpr int kCardGap = 12;
 constexpr int kTextMaxLength = 1024;
 
-enum class Kind { Toggle, Lan, Number, OptionalNumber, Text, Password };
+// Context and Slots: a number on a slider, as the Qwen server's page has them.
+// List: text joined by commas, as the Qwen server's page takes host names.
+enum class Kind { Toggle, Lan, Number, OptionalNumber, Text, Password, List, Context, Slots };
 
 // Whether a row acts, as far as the other settings go.
 using Active = bool (*)(const MistralSettings&);
@@ -39,7 +47,29 @@ bool withTrunk8(const MistralSettings& s) { return s.trunk8; }
 bool withPromptA8Groups(const MistralSettings& s) { return s.trunk8 && s.promptA8 == 2; }
 bool withTrunk4(const MistralSettings& s) { return s.trunk4; }
 bool withMtp(const MistralSettings& s) { return s.mtp > 0; }
+bool withWideCopy(const MistralSettings& s) { return s.copy >= MistralLimits::kCopyWideMinCopy; }
+bool withMoeSparse(const MistralSettings& s) { return s.moeSparse; }
 bool withCache(const MistralSettings& s) { return s.cache; }
+bool withVision(const MistralSettings& s) { return s.vision; }
+bool withImageFetch(const MistralSettings& s) { return s.vision && s.imageFetch; }
+
+// "a, b,,c" as {"a", "b", "c"}, and back.
+std::vector<std::string> listOf(const std::string& text)
+{
+    std::vector<std::string> out;
+    for (const std::string& part : split(text, ','))
+        if (const std::string item = trimmed(part); !item.empty())
+            out.push_back(item);
+    return out;
+}
+
+std::string joined(const std::vector<std::string>& items)
+{
+    std::string out;
+    for (const std::string& item : items)
+        out += (out.empty() ? "" : ", ") + item;
+    return out;
+}
 
 std::optional<int> parseInt(const std::string& text)
 {
@@ -66,9 +96,14 @@ struct MistralSettingsPage::Row {
     int MistralSettings::*number = nullptr;
     std::optional<int> MistralSettings::*optionalNumber = nullptr;
     std::string MistralSettings::*text = nullptr;
+    std::vector<std::string> MistralSettings::*list = nullptr;
+    // An empty box's grey text: the server's own value.
+    const char* placeholder = nullptr;
 
     TextField* box = nullptr;
     ToggleSwitch* toggle = nullptr;
+    Slider* slider = nullptr;
+    Label* readout = nullptr;
     Label* line = nullptr;
     Widget* control = nullptr;
 };
@@ -157,11 +192,31 @@ void MistralSettingsPage::buildRows(Widget* page)
         r.number = member;
         return r;
     };
+    const auto slider = [](const char* field, const char* card, const char* name, const char* note,
+                           const char* flag, int S::*member, Kind kind) {
+        Row r { field, card, name, note, flag, kind, always };
+        r.number = member;
+        return r;
+    };
     const auto text = [](const char* field, const char* card, const char* name, const char* note,
                          const char* flag, std::string S::*member, Active active = always,
                          Kind kind = Kind::Text) {
         Row r { field, card, name, note, flag, kind, active };
         r.text = member;
+        return r;
+    };
+    const auto optional = [](const char* field, const char* card, const char* name, const char* note,
+                             const char* flag, std::optional<int> S::*member, const char* placeholder,
+                             Active active = always) {
+        Row r { field, card, name, note, flag, Kind::OptionalNumber, active };
+        r.optionalNumber = member;
+        r.placeholder = placeholder;
+        return r;
+    };
+    const auto list = [](const char* field, const char* card, const char* name, const char* note,
+                         const char* flag, std::vector<std::string> S::*member) {
+        Row r { field, card, name, note, flag, Kind::List, always };
+        r.list = member;
         return r;
     };
 
@@ -171,10 +226,20 @@ void MistralSettingsPage::buildRows(Widget* page)
               "Lets other computers on your network use the server, not only this PC.", "", Kind::Lan, always },
         text("apiKey", "Network", "API key", "Every request but /health has to carry it. Empty: none.",
              "--api-key", &S::apiKey, always, Kind::Password),
-        number("ctx", "Configuration", "Context",
+        list("allowedHosts", "Network", "Allowed hosts",
+             "Without a key: more host names to answer, joined by commas; * any.", "--allowed-host",
+             &S::allowedHosts),
+        list("trustedOrigins", "Network", "Trusted web pages",
+             "Without a key: web page origins that may send requests, joined by commas; * any.",
+             "--trusted-origin", &S::trustedOrigins),
+        slider("ctx", "Configuration", "Context length",
                "Tokens asked for; the server takes as much of it as fits the GPU's free memory.", "--ctx",
-               &S::ctx),
-        number("slots", "Configuration", "Requests at once", "Each one a slot of the context.", "", &S::slots),
+               &S::ctx, Kind::Context),
+        slider("slots", "Configuration", "Requests at once", "Each one a slot of the context.", "", &S::slots,
+               Kind::Slots),
+        toggle("ctxStrict", "Configuration", "Exact context",
+               "Stops the start where the context does not fit, rather than taking less. Default: off.",
+               "--ctx-strict", &S::ctxStrict),
         toggle("trunk8", "Performance", "8-bit trunk", "The block linears as 8-bit rows.", "--trunk8",
                &S::trunk8),
         toggle("head8", "Performance", "8-bit output head", "The output head as 8-bit rows.", "--head8",
@@ -195,6 +260,9 @@ void MistralSettingsPage::buildRows(Widget* page)
         text("trunk4Groups", "Performance", "4-bit groups",
              "Of gdp, dsa, dense, shared, latent and mtp, joined by commas.", "--trunk4", &S::trunk4Groups,
              withTrunk4),
+        text("trunk4Skip", "Performance", "Blocks left out of 4-bit",
+             "Block numbers 0 to 39 and ranges, as 0-2,12. Empty: none.", "--trunk4-skip", &S::trunk4Skip,
+             withTrunk4),
         text("trunk4File", "Performance", "4-bit side file",
              "Its calibrated values (*.safetensors). Empty: rounded as the model loads.", "--trunk4-file",
              &S::trunk4File, withTrunk4),
@@ -206,12 +274,22 @@ void MistralSettingsPage::buildRows(Widget* page)
                &S::kv8),
         toggle("moeSparse", "Performance", "Sparse experts", "The experts' w2 over the hidden units in use.",
                "--moe-sparse", &S::moeSparse),
+        toggle("expertS2", "Performance", "2-bit expert scales",
+               "Off: E4M3 scales, the same output with 4.6 GiB more memory. Only with sparse experts.",
+               "--no-expert-s2", &S::expertS2, withMoeSparse),
         number("mtp", "Performance", "MTP drafts", "Drafts a round from the model's own MTP head; 0 off.",
                "--mtp", &S::mtp),
         number("mtpHot", "Performance", "Frequent ids", "The MTP head over this many ids; 0 the whole head.",
                "--mtp-hot", &S::mtpHot, withMtp),
+        toggle("mtpAuto", "Performance", "MTP drafts as they pay",
+               "Each round drafts only as many as their odds pay for; meant for 3 MTP drafts. Default: off.",
+               "--mtp-auto", &S::mtpAuto, withMtp),
         number("copy", "Performance", "Copy drafts", "Drafts a round copied from the context; 0 off.", "--copy",
                &S::copy),
+        toggle("copyWide", "Performance", "Wide copy rounds",
+               "A long verbatim copy checks up to 128 tokens a round: faster rewrites, the same output. "
+               "Only with 16 or more copy drafts. Default: off.",
+               "--copy-wide", &S::copyWide, withWideCopy),
         toggle("cache", "Conversation cache", "Conversation cache",
                "A conversation's next request reads only what is new.", "--no-cache", &S::cache),
         Row { "snapshots", "Conversation cache", "Snapshots", "Per request; empty: the server's choice.",
@@ -219,13 +297,47 @@ void MistralSettingsPage::buildRows(Widget* page)
         number("snapStride", "Conversation cache", "Snapshot stride",
                "A snapshot every this many tokens of a long read; 0 off.", "--snap-stride", &S::snapStride,
                withCache),
+        number("promptChunk", "Conversation cache", "Prompt rows per pass", "0 the engine's own.",
+               "--prompt-chunk", &S::promptChunk),
         number("promptBudget", "Conversation cache", "Prompt rows per round",
                "While others write; 0 a whole chunk.", "--prompt-budget", &S::promptBudget),
+        toggle("vision", "Pictures", "Pictures",
+               "Lets requests carry pictures. Off leaves the image encoder out of memory.", "--no-vision",
+               &S::vision),
+        toggle("imageFetch", "Pictures", "Pictures from links", "Fetches pictures from web links in requests.",
+               "--no-image-fetch", &S::imageFetch, withVision),
+        toggle("imageFetchPrivate", "Pictures", "Links to private addresses",
+               "Also from this PC and the local network. Off: public addresses only.", "--image-fetch-private",
+               &S::imageFetchPrivate, withImageFetch),
+        optional("imageSize", "Pictures", "Largest picture", "Its longer side in pixels. Empty: 1540.",
+                 "--image-size", &S::imageSize, "1540", withVision),
+        optional("imageCacheMib", "Pictures", "Picture cache", "In MiB. Empty: 256.", "--image-cache-mib",
+                 &S::imageCacheMib, "256", withVision),
+        optional("thinkingLoop", "Thinking", "Thinking loop",
+                 "This many equal tokens in a row end the thinking; 0 never. Empty: 256.", "--thinking-loop",
+                 &S::thinkingLoop, "256"),
+        optional("answerRoom", "Thinking", "Answer room",
+                 "Tokens of a thinking request's limit kept for its answer; 0 none. Empty: -1, the server's rule.",
+                 "--answer-room", &S::answerRoom, "-1"),
+        text("alias", "Compatibility", "Model name", "The model's name in the API. Empty: mistral-5-nano.",
+             "--alias", &S::alias),
+        toggle("unknownCallsAsText", "Compatibility", "Unknown tool calls as text",
+               "A call to a tool the request does not offer goes out as text, as up to 0.4.12. Default: off.",
+               "--unknown-calls-as-text", &S::unknownCallsAsText),
+        text("buildInfo", "Compatibility", "Build info", "What /props says the server is. Empty: its own.",
+             "--build-info", &S::buildInfo),
     };
     row("snapshots")->optionalNumber = &S::snapshots;
 
     const int boxWidth = settingsCardStyle().textBoxWidth;
     const int height = controlStyle().controlHeight;
+    // The sliders' readouts as wide as their widest step, so a slider stays
+    // put along its steps.
+    const FontMetrics metrics(Typography::body());
+    int widestContext = 0;
+    for (const int tokens : MistralLimits::kCtxSteps)
+        widestContext = std::max(widestContext, metrics.horizontalAdvance(DisplayText::contextLength(tokens)));
+    const int widestSlots = metrics.horizontalAdvance(std::to_string(MistralLimits::kSlotsMax));
     Widget* cards = PageKit::column(page, kCardGap);
     page->layout()->addWidget(cards);
     std::string current;
@@ -244,7 +356,31 @@ void MistralSettingsPage::buildRows(Widget* page)
             card = std::make_unique<CardBuilder>(cards);
             card->header(r.card);
         }
-        if (r.kind == Kind::Toggle || r.kind == Kind::Lan) {
+        if (r.kind == Kind::Context || r.kind == Kind::Slots) {
+            // The value, then the slider as wide as the text boxes.
+            Widget* line = PageKit::row(nullptr, controlStyle().toggleSwitchTextGap);
+            r.readout = PageKit::label(line, "", TextStyle::Body);
+            r.readout->setAlignment(AlignRight | AlignVCenter);
+            r.readout->setMinimumSize(r.kind == Kind::Context ? widestContext : widestSlots, 0);
+            line->layout()->addWidget(r.readout, 0, AlignVCenter);
+            r.slider = new Slider(line);
+            r.slider->setStepCount(r.kind == Kind::Context
+                                       ? static_cast<int>(MistralLimits::kCtxSteps.size())
+                                       : MistralLimits::kSlotsMax - MistralLimits::kSlotsMin + 1);
+            r.slider->setFixedSize(boxWidth, height);
+            line->layout()->addWidget(r.slider, 0, AlignVCenter);
+            r.control = line;
+            const std::string field = r.field;
+            // The form takes a step only from the user: a number off the
+            // steps stays as it is until the slider is moved -- or let go on
+            // the step it was shown at, which is a choice of that step too.
+            const auto take = [this, field](int index) {
+                if (!m_filling)
+                    moveSlider(field, index);
+            };
+            r.slider->valueChanged.connect(this, take);
+            r.slider->released.connect(this, take);
+        } else if (r.kind == Kind::Toggle || r.kind == Kind::Lan) {
             r.toggle = new ToggleSwitch;
             r.control = r.toggle;
             const std::string field = r.field;
@@ -255,11 +391,13 @@ void MistralSettingsPage::buildRows(Widget* page)
         } else {
             r.box = new TextField;
             r.box->setMaxLength(kTextMaxLength);
-            const bool wide = r.kind == Kind::Text || r.kind == Kind::Password;
+            const bool wide = r.kind == Kind::Text || r.kind == Kind::Password || r.kind == Kind::List;
             r.box->setFixedSize(wide ? boxWidth : 160, height);
             r.box->setPassword(r.kind == Kind::Password);
             if (r.kind == Kind::Password)
                 r.box->setPlaceholder("None");
+            else if (r.placeholder)
+                r.box->setPlaceholder(r.placeholder);
             r.control = r.box;
             const std::string field = r.field;
             r.box->textEdited.connect(this, [this, field](const std::string& value) { typeInto(field, value); });
@@ -308,6 +446,10 @@ void MistralSettingsPage::fill()
         case Kind::Number:
             r.box->setText(std::to_string(m_form.*r.number));
             break;
+        case Kind::Context:
+        case Kind::Slots:
+            showSlider(r);
+            break;
         case Kind::OptionalNumber: {
             const std::optional<int>& value = m_form.*r.optionalNumber;
             r.box->setText(value ? std::to_string(*value) : std::string());
@@ -317,6 +459,9 @@ void MistralSettingsPage::fill()
         case Kind::Password:
             r.box->setText(m_form.*r.text);
             break;
+        case Kind::List:
+            r.box->setText(joined(m_form.*r.list));
+            break;
         }
     }
     m_filling = false;
@@ -325,6 +470,17 @@ void MistralSettingsPage::fill()
 void MistralSettingsPage::typeInto(const std::string& field, const std::string& text)
 {
     Row* r = row(field);
+    if (r && r->slider) {
+        // As a hand-edited settings file has it: off the steps, if so.
+        if (const std::optional<int> value = parseInt(text)) {
+            m_form.*r->number = *value;
+            m_justSaved = false;
+            m_error.clear();
+            showSlider(*r);
+            refresh();
+        }
+        return;
+    }
     if (!r || !r->box)
         return;
     if (r->box->text() != text) {
@@ -336,6 +492,8 @@ void MistralSettingsPage::typeInto(const std::string& field, const std::string& 
     m_error.clear();
     if (r->kind == Kind::Text || r->kind == Kind::Password) {
         m_form.*r->text = text;
+    } else if (r->kind == Kind::List) {
+        m_form.*r->list = listOf(text);
     } else if (r->kind == Kind::OptionalNumber && text.empty()) {
         m_form.*r->optionalNumber = std::nullopt;
         m_typed.erase(field);
@@ -349,6 +507,62 @@ void MistralSettingsPage::typeInto(const std::string& field, const std::string& 
         m_typed[field] = text;
     }
     refresh();
+}
+
+void MistralSettingsPage::moveSlider(const std::string& field, int index)
+{
+    Row* r = row(field);
+    if (!r || !r->slider)
+        return;
+    if (r->slider->value() != index) {
+        m_filling = true;
+        r->slider->setValue(index);
+        m_filling = false;
+    }
+    index = r->slider->value();
+    const int value = r->kind == Kind::Context ? MistralLimits::kCtxSteps[static_cast<size_t>(index)]
+                                               : MistralLimits::kSlotsMin + index;
+    if (m_form.*r->number == value)
+        return;
+    m_form.*r->number = value;
+    m_justSaved = false;
+    m_error.clear();
+    showSlider(*r);
+    refresh();
+}
+
+void MistralSettingsPage::showSlider(Row& r)
+{
+    // A number on a step: the step's name. Off the steps: the thumb on the
+    // nearest, the number itself in the readout.
+    const int value = m_form.*r.number;
+    int index = 0;
+    std::string text;
+    if (r.kind == Kind::Context) {
+        index = ServerLimits::nearestStep(MistralLimits::kCtxSteps, value);
+        text = MistralLimits::kCtxSteps[static_cast<size_t>(index)] == value ? DisplayText::contextLength(value)
+                                                                             : DisplayText::count(value);
+    } else {
+        index = std::clamp(value, MistralLimits::kSlotsMin, MistralLimits::kSlotsMax) - MistralLimits::kSlotsMin;
+        text = std::to_string(value);
+    }
+    const bool filling = m_filling;
+    m_filling = true;
+    r.slider->setValue(index);
+    m_filling = filling;
+    r.readout->setText(text);
+}
+
+int MistralSettingsPage::sliderValue(const std::string& field) const
+{
+    const Row* r = row(field);
+    return r && r->slider ? r->slider->value() : -1;
+}
+
+std::string MistralSettingsPage::sliderReadout(const std::string& field) const
+{
+    const Row* r = row(field);
+    return r && r->readout ? r->readout->text() : std::string();
 }
 
 void MistralSettingsPage::switchTo(const std::string& field, bool on)

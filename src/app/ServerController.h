@@ -431,8 +431,8 @@ public:
     // answered; the server's start asks it itself where it must.
     const ServerOptions& serverOptions() const { return m_serverOptions; }
     Signal<> serverOptionsChanged;
-    // Whether the installed server is one whose kv8, prompt options, wide
-    // copy rounds, snapshot stride and 16-bit index copy are on by default
+    // Whether the installed server is one whose kv8, wide copy rounds,
+    // snapshot stride and 16-bit index copy are on by default
     // (after 0.4.8): its --help says so (ServerOptions::newDefaults), or,
     // until it has answered, its version. The settings are read for it
     // (ServerSettings::newDefaults), and read again when the answer says

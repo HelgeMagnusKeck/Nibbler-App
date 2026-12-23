@@ -12,11 +12,11 @@ namespace nibbler {
 
 // The Performance card's presets: each sets every switch of the card (the
 // RAM for evicted conversations aside, an amount the user picks; the
-// prompt slices, which trade one request's speed for the others' and are
-// a matter of how many run at once, not of what they do; Ultra mode,
-// which changes the written text, a choice no preset makes for the user;
-// and block verification, which acts on sampled requests alone). Custom
-// is what any other mix of them is.
+// prompt slices, both kinds, which trade one request's speed for the
+// others' and are a matter of how many run at once, not of what they do;
+// the copy corpus, which lets one user's speed hint at another's text; and
+// Ultra mode, which changes the written text: choices no preset makes for
+// the user). Custom is what any other mix of them is.
 enum class PerformancePreset {
     // The server's own defaults.
     Default,
@@ -53,34 +53,30 @@ enum class SettingsField {
     PromptK8,
     PromptChunk,
     Kv8,
-    PromptR16,
-    PromptHc2,
-    PromptGdnc,
-    PromptK4x2,
-    PromptA16,
     PromptK8Min,
     CopyWide,
     SnapStride,
     HostCacheGib,
+    CopyCorpusMib,
     QsaKey16,
     PromptSliceMs,
+    AgentSliceMs,
     Ultra,
     Gdn16,
-    BlockVerify,
+    UltraAccept,
+    UltraAcceptSampled,
     K8Tma,
     Qfuse,
-    Hc2Level,
-    Sel8,
     PickParts,
     Images,
     ImageFetch,
+    ImageFetchPrivate,
     ImageMaxPixels,
     ImageCacheMib,
     ThinkingLoop,
     AnswerRoom,
     Alias,
-    BuildInfo,
-    LateSystemAsUser,
+    UnknownCallsAsText,
 };
 
 // The server's settings as the settings page holds them while they are
@@ -132,17 +128,6 @@ struct SettingsForm {
     int promptChunk = 0;
     // The conversation cache as 8-bit codes.
     bool kv8 = false;
-    // Long prompts read with the inner streams in 16-bit.
-    bool promptR16 = false;
-    // Their hyper-connection reads on the faster kernels (with the 16-bit
-    // streams).
-    bool promptHc2 = false;
-    // Prompts read with the linear attention in chunked form.
-    bool promptGdnc = false;
-    // Long prompts read with the routed experts' inputs as two 4-bit terms.
-    bool promptK4x2 = true;
-    // Long prompts' attention in one 16-bit pass (with the 8-bit cache).
-    bool promptA16 = false;
     // Every prompt read on the 8-bit path, not only the long ones
     // (promptK8Min 0).
     bool shortPromptsK8 = false;
@@ -155,6 +140,9 @@ struct SettingsForm {
     // GiB of Windows RAM for the conversations the GPU's cache evicts;
     // empty or 0 is off (hostCacheGib).
     std::string hostCacheGib;
+    // MiB of RAM for the copy corpus, drafts from earlier requests; empty
+    // or 0 is off (copyCorpusMib).
+    std::string copyCorpusMib;
     // Writing's attention picked from a 16-bit copy of the index
     // (qsaKey16).
     bool qsaKey16 = false;
@@ -164,6 +152,10 @@ struct SettingsForm {
     // `listen` is kept while `lan` does (0 where it had none).
     bool promptSlices = false;
     int promptSliceMs = 0;
+    // The same while only unwatched requests write (agentSliceMs), kept
+    // the same way.
+    bool agentSlices = false;
+    int agentSliceMs = 0;
     // Ultra mode (ultra): faster writing for text that changes a little.
     // Not the presets': a choice about the text, not about the kind of
     // work.
@@ -176,25 +168,24 @@ struct SettingsForm {
     // "on"). Kept while Ultra mode is off, as the n-gram page cache is
     // with its table in memory.
     std::optional<bool> gdn16;
-    // Block verification of sampled requests' drafts (blockVerify), as
-    // settings.json has it: on writes true, off leaves the key out, a
-    // file's false stays until the switch is touched. Exact, so it is
-    // not about the text; not the presets' either, it acts only on
-    // sampled requests.
-    std::optional<bool> blockVerify;
+    // Ultra mode's acceptances as typed, "K,A" or "0"; empty for the
+    // server's own (ultraAccept, ultraAcceptSampled). Their rows show only
+    // under Ultra mode; kept while it is off, as gdn16 is.
+    std::string ultraAccept;
+    std::string ultraAcceptSampled;
     // The kernel forms of 2026-12-21, each on by default; off goes back
     // to the kernel before it (the same tokens, a little slower): k8Tma,
-    // qfuse, hc2Level 3 (off: 2), sel8 "v3" (off: "v1") and pickParts.
-    // Not the presets': a way back for a machine where one misbehaves,
-    // not a speed to choose.
+    // qfuse and pickParts. Not the presets': a way back for a machine
+    // where one misbehaves, not a speed to choose.
     bool k8Tma = true;
     bool qfuse = true;
-    bool hc2Level3 = true;
-    bool sel8V3 = true;
     bool pickParts = true;
     // ---- pictures ----
     bool images = true;
     bool imageFetch = true;
+    // Picture links to any address, the local network's too
+    // (imageFetchPrivate).
+    bool imageFetchPrivate = false;
     std::string imageMaxPixels;
     std::string imageCacheMib;
     // ---- thinking ----
@@ -202,13 +193,14 @@ struct SettingsForm {
     std::string answerRoom;
     // ---- compatibility ----
     std::string alias;
-    std::string buildInfo;
-    bool lateSystemAsUser = false;
+    // Calls to tools the request does not offer sent as text
+    // (unknownCallsAsText).
+    bool unknownCallsAsText = false;
     // ---- which server the settings are for ----
-    // One with the newer defaults (ServerSettings::newDefaults): kv8, the
-    // prompt options, wide copy rounds, snapshot stride and the 16-bit
-    // index copy on unless turned off. No row of its own; it decides what
-    // each switch's default is.
+    // One with the newer defaults (ServerSettings::newDefaults): kv8, wide
+    // copy rounds, snapshot stride and the 16-bit index copy on unless
+    // turned off. No row of its own; it decides what each switch's default
+    // is.
     bool newDefaults = false;
 
     static SettingsForm fromSettings(const ServerSettings& settings);
@@ -235,7 +227,9 @@ struct SettingsForm {
     std::string problem(SettingsField field, const SideFileCheck& sideFile = {}) const;
     // What is worth saying of `field` though it can be saved so: the local
     // network without a key; a smaller prompt chunk, or prompt slices of
-    // another length, that settings.json has and the switch keeps.
+    // another length, that settings.json has and the switch keeps; agents'
+    // slices no longer than the slices every writer gets, which leave them
+    // nothing to do.
     std::string caution(SettingsField field) const;
     // Every field without a problem.
     bool valid(const SideFileCheck& sideFile = {}) const;

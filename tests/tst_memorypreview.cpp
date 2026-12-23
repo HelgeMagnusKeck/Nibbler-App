@@ -551,16 +551,16 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsAPlanOfItsOwn)
 
 // Ultra mode and the 16-bit linear-attention state change the memory of
 // the slots and the resume points: a form that differs from the saved
-// settings in one of them alone is a plan of its own. Block verification
-// takes no memory: a form that differs in it alone has the saved
-// settings' plan, run once.
+// settings in one of them alone is a plan of its own. A kernel form takes
+// no memory: a form that differs in it alone has the saved settings'
+// plan, run once.
 NIBBLER_TEST_CASE(ultraModeAndTheStateArePlansOfTheirOwn)
 {
     FakeRunner fake;
     fake.answer = planFor;
     const ServerOptions options = ServerOptions::parseHelp(
-        "  --plan\n  --ultra\n  --gdn16\n  --block-verify\n  (default off; --no-gdn16, --no-block-verify)\n");
-    NIBBLER_VERIFY(options.supports("--no-gdn16") && options.supports("--no-block-verify"));
+        "  --plan\n  --ultra\n  --gdn16\n  --no-k8-tma\n  (default off; --no-gdn16)\n");
+    NIBBLER_VERIFY(options.supports("--no-gdn16") && options.supports("--no-k8-tma"));
     struct Case {
         const char* name;
         std::function<void(ServerSettings&)> set;
@@ -570,8 +570,7 @@ NIBBLER_TEST_CASE(ultraModeAndTheStateArePlansOfTheirOwn)
         { "ultra", [](ServerSettings& s) { s.ultra = true; }, 2 },
         { "gdn16 true", [](ServerSettings& s) { s.gdn16 = true; }, 2 },
         { "gdn16 false", [](ServerSettings& s) { s.gdn16 = false; }, 2 },
-        { "blockVerify true", [](ServerSettings& s) { s.blockVerify = true; }, 1 },
-        { "blockVerify false", [](ServerSettings& s) { s.blockVerify = false; }, 1 },
+        { "k8Tma false", [](ServerSettings& s) { s.k8Tma = false; }, 1 },
     };
     for (const Case& c : cases) {
         NIBBLER_DATA_ROW(c.name);
