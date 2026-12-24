@@ -309,7 +309,8 @@ void TrayIcon::refreshIcon()
         dpi = GetDpiForSystem();
     const int size = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
     const bool light = taskbarIsLight();
-    if (m_icon && m_iconSize == size && m_iconOnLight == light && m_iconAttention == m_attention)
+    const Mark wanted = mark();
+    if (m_icon && m_iconSize == size && m_iconOnLight == light && m_iconMark == wanted)
         return;
 
     HICON previous = static_cast<HICON>(m_icon);
@@ -318,13 +319,23 @@ void TrayIcon::refreshIcon()
     // the colour of the taskbar's own.
     // Orange: the taskbar's own colour for a window asking to be seen.
     constexpr unsigned kAttention = 0xF7630C;
-    if (HICON made = static_cast<HICON>(
-            m_attention ? NibblerWin::applicationIconWithBadge(glyphColorFor(light), kAttention, size)
-                        : NibblerWin::applicationIconIn(glyphColorFor(light), size))) {
+    // Red: Windows' own (the close button's under the pointer up to
+    // Windows 10), 3:1 and more on a dark taskbar and a light one alike,
+    // which Windows 11's critical #C42B1C is not on the dark.
+    constexpr unsigned kError = 0xE81123;
+    const unsigned glyph = glyphColorFor(light);
+    void* drawn = nullptr;
+    if (wanted == Mark::Error)
+        drawn = NibblerWin::applicationIconWithSquareBadge(glyph, kError, size);
+    else if (wanted == Mark::Update)
+        drawn = NibblerWin::applicationIconWithBadge(glyph, kAttention, size);
+    else
+        drawn = NibblerWin::applicationIconIn(glyph, size);
+    if (HICON made = static_cast<HICON>(drawn)) {
         m_icon = made;
         m_iconSize = size;
         m_iconOnLight = light;
-        m_iconAttention = m_attention;
+        m_iconMark = wanted;
     } else if (!m_icon) {
         // An executable without one, as a test is: Windows' generic icon.
         m_icon = LoadIconW(nullptr, kGenericIcon);
@@ -367,6 +378,14 @@ void TrayIcon::setAttention(bool attention)
     if (m_attention == attention)
         return;
     m_attention = attention;
+    refreshIcon();
+}
+
+void TrayIcon::setError(bool error)
+{
+    if (m_error == error)
+        return;
+    m_error = error;
     refreshIcon();
 }
 

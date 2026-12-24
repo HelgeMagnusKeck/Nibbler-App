@@ -6,7 +6,9 @@
 #include "core/logging/LogManager.h"
 #include "core/settings/ServerAppSettings.h"
 #include "core/utils/Paths.h"
+#include "core/utils/Sha256.h"
 #include "core/utils/StringUtils.h"
+#include "server/VerifiedCache.h"
 
 #include <algorithm>
 #include <cctype>
@@ -134,6 +136,7 @@ ServerController::~ServerController()
     m_pcPlanTask.stop();
     m_mistralProbeTask.stop();
     m_mistralReleaseTask.stop();
+    m_trunk4CheckTask.stop();
 }
 
 // ---------------------------------------------------------------------
@@ -604,8 +607,10 @@ void ServerController::checkMemory()
 {
     if (m_memoryChecking)
         return;
-    // The Mistral 5 Nano server has no memory plan: its --plan says so, and
-    // its engine fits the context to the free GPU memory as it starts.
+    // The Qwen server's alone: the setup's verdict and the settings for
+    // 64 GB are its. The Mistral 5 Nano server's settings page asks its
+    // own plans, where its --plan answers with the parts (older ones have
+    // none: their engine fits the context to the free GPU memory).
     if (m_installation.isMistral() || !m_installation.ready() || busy() || !canPlanBesideServer()
         || !m_serverOptions.supports("--plan")) {
         if (m_memoryPlan) {
@@ -1092,6 +1097,7 @@ void ServerController::shutdown()
     m_pcPlanTask.cancel();
     m_mistralProbeTask.cancel();
     m_mistralReleaseTask.cancel();
+    m_trunk4CheckTask.cancel();
     m_restartPending = false;
     m_switching = false;
     if (m_packageInstaller)
@@ -1467,6 +1473,9 @@ bool ServerController::installMistralModel(const std::string& folder, const std:
         options.modelFolder.folder = target;
         options.replaceInModelFolder = replace;
     }
+    // The side file shares the cache: its word on it is kept.
+    for (const ModelFile& file : m_mistralTrunk4Manifest.files)
+        options.leftOut.push_back(file.key());
     const std::string where = options.modelFolder.isSet() ? target : mistralOwnModelFolder();
     logInfo(lcServer) << "the Mistral model's files: to" << loggablePath(where);
     m_mistralModelJob = true;
@@ -1492,6 +1501,112 @@ bool ServerController::installMistralModel(const std::string& folder, const std:
     });
     m_modelInstaller->start();
     return true;
+}
+
+// ---------------------------------------------------------------------
+// The Mistral 5 Nano server's 4-bit side file
+// ---------------------------------------------------------------------
+
+std::string ServerController::mistralTrunk4File() const
+{
+    if (m_mistralTrunk4Manifest.files.empty())
+        return {};
+    return ModelFolder().pathOf(ServerLayout(mistralRoot()), m_mistralTrunk4Manifest.files.front());
+}
+
+ModelInstaller::Status ServerController::inspectMistralTrunk4() const
+{
+    return ModelInstaller::inspect(ServerLayout(mistralRoot()), m_mistralTrunk4Manifest);
+}
+
+bool ServerController::installMistralTrunk4()
+{
+    if (busy() || m_mistralTrunk4Manifest.files.empty())
+        return false;
+    ModelInstallOptions options;
+    options.layout = ServerLayout(mistralRoot());
+    options.manifest = m_mistralTrunk4Manifest;
+    options.baseUrl = m_mistralModelBaseUrl;
+    // The checkpoint shares the cache: its word on the model's files is
+    // kept, wherever they are.
+    for (const ModelFile& file : m_mistralManifest.files)
+        options.leftOut.push_back(file.key());
+    logInfo(lcServer) << "the Mistral server's 4-bit side file: to" << loggablePath(mistralTrunk4File());
+    m_mistralTrunk4Job = true;
+    m_modelInstaller = std::make_unique<ModelInstaller>(std::move(options));
+    m_modelInstaller->progress.connect(this, [this](const ModelInstallProgress& progress) {
+        mistralTrunk4Progress.emit(progress);
+    });
+    m_modelInstaller->finished.connect(this, [this](const ModelInstallResult& result) {
+        m_mistralTrunk4Job = false;
+        if (result.ok)
+            logInfo(lcServer) << "the Mistral server's 4-bit side file is in place:" << result.kept << "kept,"
+                              << result.downloaded << "downloaded";
+        else if (!result.cancelled)
+            logWarning(lcServer) << "the Mistral server's 4-bit side file could not be put in place:" << result.error;
+        mistralTrunk4Finished.emit(result);
+    });
+    m_modelInstaller->start();
+    return true;
+}
+
+ServerController::Trunk4Match ServerController::mistralTrunk4Match(const std::string& path) const
+{
+    if (trimmed(path).empty() || m_mistralTrunk4Manifest.files.empty())
+        return Trunk4Match::No;
+    const ModelFile& file = m_mistralTrunk4Manifest.files.front();
+    // The App's own, at the cache's word.
+    if (ModelFolder::same(path, mistralTrunk4File()) && inspectMistralTrunk4().complete())
+        return Trunk4Match::Yes;
+    int64_t size = 0;
+    int64_t ticks = 0;
+    if (!VerifiedCache::stamp(ModelFolder::normalized(path), &size, &ticks) || size != file.size)
+        return Trunk4Match::No;
+    for (const HashedFile& hashed : m_trunk4Hashed)
+        if (ModelFolder::same(hashed.path, path) && hashed.size == size && hashed.ticks == ticks)
+            return hashed.right ? Trunk4Match::Yes : Trunk4Match::No;
+    return Trunk4Match::Unknown;
+}
+
+void ServerController::checkMistralTrunk4File(const std::string& path)
+{
+    const std::string target = ModelFolder::normalized(path);
+    if (target.empty() || m_mistralTrunk4Manifest.files.empty() || mistralTrunk4Checking(target))
+        return;
+    m_trunk4Checking = target;
+    m_trunk4CheckTask.start([this, target, file = m_mistralTrunk4Manifest.files.front()](
+                                const std::atomic<bool>& cancelled) {
+        HashedFile hashed;
+        hashed.path = target;
+        // A file that cannot be read counts as not the side file: asked
+        // again only once it changes.
+        const bool known = VerifiedCache::stamp(target, &hashed.size, &hashed.ticks);
+        if (known && hashed.size == file.size) {
+            Sha256::FileOptions options;
+            options.cancelled = [&cancelled] { return cancelled.load(); };
+            const std::optional<std::string> digest = Sha256::ofFile(target, options);
+            hashed.right = digest && file.accepts(*digest);
+        }
+        if (cancelled.load())
+            return;
+        postSelf([this, hashed, known] {
+            if (ModelFolder::same(m_trunk4Checking, hashed.path))
+                m_trunk4Checking.clear();
+            if (known) {
+                std::erase_if(m_trunk4Hashed,
+                              [&hashed](const HashedFile& h) { return ModelFolder::same(h.path, hashed.path); });
+                m_trunk4Hashed.push_back(hashed);
+                logInfo(lcServer) << "4-bit side file check:" << loggablePath(hashed.path)
+                                  << (hashed.right ? "is the side file" : "is not the side file");
+            }
+            mistralTrunk4Checked.emit(hashed.path);
+        });
+    });
+}
+
+bool ServerController::mistralTrunk4Checking(const std::string& path) const
+{
+    return !m_trunk4Checking.empty() && ModelFolder::same(m_trunk4Checking, path);
 }
 
 } // namespace nibbler

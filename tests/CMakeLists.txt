@@ -142,10 +142,13 @@ set_property(TARGET fake_nibbler PROPERTY
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # tst_servercommand and tst_settingspage ask it what it takes (--help), as
 # the application asks the installed server; tst_servermemory,
-# tst_servercontroller and tst_homepage ask it for its dry run (--plan).
+# tst_servercontroller and tst_homepage ask it for its dry run (--plan);
+# tst_benchmark for the context it took (/props); tst_trayicon has it fail
+# to start, for the icon's error mark; tst_flyoutview and tst_modelview
+# install a complete model with it, so nothing lies over the flyout's graph.
 foreach(test IN ITEMS tst_serverprocess tst_servercommand tst_settingspage tst_servermemory
                      tst_servercontroller tst_homepage tst_mistralserver tst_flyoutview
-                     tst_mistralpages)
+                     tst_mistralpages tst_benchmark tst_trayicon tst_modelview)
     add_dependencies(${test} fake_nibbler)
     target_compile_definitions(${test} PRIVATE FAKE_NIBBLER_EXE="$<TARGET_FILE:fake_nibbler>")
 endforeach()

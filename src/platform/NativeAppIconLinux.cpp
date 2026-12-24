@@ -13,6 +13,8 @@
 // corners of 180, the mark drawn on the 768 square 128 in from the edge.
 #include "NativeAppIconLinux.h"
 
+#include "IconBadge.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -185,28 +187,16 @@ IconPixels applicationIcon(int pixelSize)
 IconPixels applicationIconWithBadge(unsigned rgb, unsigned badgeRgb, int pixelSize)
 {
     IconPixels out = applicationIconIn(rgb, pixelSize);
-    if (out.rgba.empty())
-        return out;
-    // A dot of about a third of the icon at its bottom right, and a clear
-    // ring round it a twelfth of the icon wide, edges smoothed over a pixel:
-    // as the Windows tray icon shows an update waiting.
-    const float r = pixelSize * 0.19f;
-    const float ring = std::max(1.0f, pixelSize / 12.0f);
-    const float cx = pixelSize - r - 0.5f, cy = pixelSize - r - 0.5f;
-    for (int y = 0; y < pixelSize; ++y) {
-        for (int x = 0; x < pixelSize; ++x) {
-            const float d = std::sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
-            unsigned char* p = out.rgba.data() + (static_cast<size_t>(y) * pixelSize + x) * 4;
-            const float dot = std::clamp(r + 0.5f - d, 0.0f, 1.0f);
-            const float clearOut = std::clamp(d - (r + ring) + 0.5f, 0.0f, 1.0f);
-            if (dot > 0.0f) {
-                setColor(p, badgeRgb);
-                p[3] = static_cast<unsigned char>(std::max<float>(dot * 255.0f, p[3] * clearOut));
-            } else {
-                p[3] = static_cast<unsigned char>(p[3] * clearOut);
-            }
-        }
-    }
+    if (!out.rgba.empty())
+        nibbler::IconBadge::draw(out.rgba.data(), pixelSize, nibbler::IconBadge::Shape::Dot, badgeRgb, 0);
+    return out;
+}
+
+IconPixels applicationIconWithSquareBadge(unsigned rgb, unsigned badgeRgb, int pixelSize)
+{
+    IconPixels out = applicationIconIn(rgb, pixelSize);
+    if (!out.rgba.empty())
+        nibbler::IconBadge::draw(out.rgba.data(), pixelSize, nibbler::IconBadge::Shape::Square, badgeRgb, 0);
     return out;
 }
 

@@ -251,6 +251,39 @@ public:
     void setMistralManifest(ModelManifest manifest) { m_mistralManifest = std::move(manifest); }
     void setMistralModelBaseUrl(std::string url) { m_mistralModelBaseUrl = std::move(url); }
 
+    // The 4-bit trunk's calibrated side file (MistralModel::
+    // trunk4Manifest()), downloaded from Hugging Face by ModelInstaller as
+    // the checkpoint is -- its size and SHA-256 checked, resumed, the same
+    // .verified.json -- into the Mistral server's own folder:
+    // <mistralRoot>/models/trunk4/trunk-nvfp4.safetensors, never a folder of
+    // the user's. Each of the two jobs keeps the cache's word on the other's
+    // files.
+    std::string mistralTrunk4File() const;
+    // What is there of it, at the cache's word.
+    ModelInstaller::Status inspectMistralTrunk4() const;
+    // Downloads it, or checks a file there the cache does not vouch for; a
+    // download whose SHA-256 is not the file's is deleted. False, doing
+    // nothing, while a job runs.
+    bool installMistralTrunk4();
+    bool mistralTrunk4InstallRunning() const { return m_mistralTrunk4Job && modelInstallRunning(); }
+    Signal<ModelInstallProgress> mistralTrunk4Progress;
+    Signal<ModelInstallResult> mistralTrunk4Finished;
+    // Whether the file at `path` is the side file, as far as is known
+    // without reading it now: Yes for mistralTrunk4File() where the cache
+    // vouches for it, and for a file checkMistralTrunk4File() found right
+    // that nothing has written since; No for no file, one of another size,
+    // or one found wrong; Unknown for a file of its size not looked at yet.
+    enum class Trunk4Match { No, Yes, Unknown };
+    Trunk4Match mistralTrunk4Match(const std::string& path) const;
+    // Hashes the file at `path` on a thread, where it is of the side file's
+    // size, and keeps the answer for mistralTrunk4Match(); then
+    // mistralTrunk4Checked(path). A check under way of another file stops.
+    void checkMistralTrunk4File(const std::string& path);
+    bool mistralTrunk4Checking(const std::string& path) const;
+    Signal<std::string> mistralTrunk4Checked;
+    // For the tests: the side file (its base URL is the checkpoint's).
+    void setMistralTrunk4Manifest(ModelManifest manifest) { m_mistralTrunk4Manifest = std::move(manifest); }
+
     // ---- what is there ----
     const Installation& installation() const { return m_installation; }
     // Reads the installation again; quick, no hashing.
@@ -503,6 +536,20 @@ private:
     bool m_mistralModelJob = false;
     ModelManifest m_mistralManifest = MistralModel::manifest();
     std::string m_mistralModelBaseUrl = "https://huggingface.co";
+    // The model installer runs for the 4-bit side file; the files of other
+    // names checked for being it, each as it was when hashed, and the one
+    // being hashed ("" none).
+    bool m_mistralTrunk4Job = false;
+    ModelManifest m_mistralTrunk4Manifest = MistralModel::trunk4Manifest();
+    struct HashedFile {
+        std::string path;
+        int64_t size = 0;
+        int64_t ticks = 0;
+        bool right = false;
+    };
+    std::vector<HashedFile> m_trunk4Hashed;
+    BackgroundTask m_trunk4CheckTask;
+    std::string m_trunk4Checking;
     // What the Mistral server that runs was started with, as far as the
     // application knows: the settings it last configured the process with.
     MistralSettings m_mistralRunning;

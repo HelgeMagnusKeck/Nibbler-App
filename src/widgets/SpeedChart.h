@@ -41,6 +41,11 @@ namespace nibbler {
 // keeps that widget on the plot, and draws neither lines nor rules while
 // it shows; the texts stay. A plot made clickable (setPlotClickable())
 // shows the pointing hand over it and says when it is clicked.
+//
+// A cover (setPlotCover()) -- the flyout's error -- lies over the plot
+// while it shows, whichever drawing is on it: the lines, the rules and the
+// plot widget give way to it, the plot takes no click, and the texts stay.
+// The chart's size is the same with it as without.
 class SpeedChart : public ThemedWidget
 {
 public:
@@ -93,6 +98,17 @@ public:
     bool plotClickable() const { return m_plotClickable; }
     Signal<> plotClicked;
 
+    // A widget over the plot while setPlotCoverShown(true), in
+    // plotCoverRect(); the chart takes it as its child.
+    void setPlotCover(Widget* widget);
+    Widget* plotCover() const { return m_plotCover; }
+    void setPlotCoverShown(bool shown);
+    bool plotCoverShown() const { return m_plotCover && m_plotCoverShown; }
+    // Where the cover goes: the plot within the side insets, from its top
+    // to the chart's gap (QuickSettingsStyle::chartGap) above the bottom
+    // edge -- the gap it keeps under the figures.
+    Rect plotCoverRect() const;
+
     Size sizeHint() const override;
     Size minimumSizeHint() const override;
 
@@ -114,6 +130,8 @@ private:
     float baseline() const;
     RectF ruleBand() const;
     void placePlotWidget();
+    // The plot widget on show: chosen, and no cover over it.
+    void showPlotWidget();
 
     Series m_left;
     Series m_right;
@@ -128,6 +146,8 @@ private:
     int m_chartHeight = 0;
     Widget* m_plotWidget = nullptr;
     bool m_plotWidgetShown = false;
+    Widget* m_plotCover = nullptr;
+    bool m_plotCoverShown = false;
     bool m_plotClickable = false;
     bool m_plotPressed = false;
 };

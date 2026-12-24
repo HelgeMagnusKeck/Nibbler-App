@@ -1,21 +1,26 @@
 // The Mistral 5 Nano server's start options as a settings page: a table of
 // rows, each bound to a field of MistralSettings, checked as typed and
-// saved through ServerController::saveMistralSettings().
+// saved through ServerController::saveMistralSettings(); beside the 4-bit
+// side file's field, the button that downloads it.
 
 #include "MistralSettingsPage.h"
 
 #include "CardBuilder.h"
 #include "DisplayText.h"
+#include "MemoryBar.h"
 #include "PageKit.h"
 #include "ServerController.h"
 #include "core/utils/Paths.h"
 #include "core/utils/StringUtils.h"
+#include "server/ModelInstaller.h"
 #include "server/ServerLayout.h"
+#include "server/ServerMemory.h"
 #include "theme/PlatformStyle.h"
 #include "ui/Font.h"
 #include "ui/Layout.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
+#include "widgets/ProgressBar.h"
 #include "widgets/PushButton.h"
 #include "widgets/ScrollArea.h"
 #include "widgets/Separator.h"
@@ -35,8 +40,9 @@ constexpr int kCardGap = 12;
 constexpr int kTextMaxLength = 1024;
 
 // Context and Slots: a number on a slider, as the Qwen server's page has them.
-// List: text joined by commas, as the Qwen server's page takes host names.
-enum class Kind { Toggle, Lan, Number, OptionalNumber, Text, Password, List, Context, Slots };
+// The network has no rows here: it is on Home's Server card, as the Qwen
+// server's is.
+enum class Kind { Toggle, Number, OptionalNumber, Text, Context, Slots };
 
 // Whether a row acts, as far as the other settings go.
 using Active = bool (*)(const MistralSettings&);
@@ -44,32 +50,14 @@ using Active = bool (*)(const MistralSettings&);
 bool always(const MistralSettings&) { return true; }
 bool withHead8(const MistralSettings& s) { return s.head8; }
 bool withTrunk8(const MistralSettings& s) { return s.trunk8; }
-bool withPromptA8Groups(const MistralSettings& s) { return s.trunk8 && s.promptA8 == 2; }
 bool withTrunk4(const MistralSettings& s) { return s.trunk4; }
 bool withMtp(const MistralSettings& s) { return s.mtp > 0; }
+bool withCopy(const MistralSettings& s) { return s.copy > 0; }
 bool withWideCopy(const MistralSettings& s) { return s.copy >= MistralLimits::kCopyWideMinCopy; }
 bool withMoeSparse(const MistralSettings& s) { return s.moeSparse; }
 bool withCache(const MistralSettings& s) { return s.cache; }
 bool withVision(const MistralSettings& s) { return s.vision; }
 bool withImageFetch(const MistralSettings& s) { return s.vision && s.imageFetch; }
-
-// "a, b,,c" as {"a", "b", "c"}, and back.
-std::vector<std::string> listOf(const std::string& text)
-{
-    std::vector<std::string> out;
-    for (const std::string& part : split(text, ','))
-        if (const std::string item = trimmed(part); !item.empty())
-            out.push_back(item);
-    return out;
-}
-
-std::string joined(const std::vector<std::string>& items)
-{
-    std::string out;
-    for (const std::string& item : items)
-        out += (out.empty() ? "" : ", ") + item;
-    return out;
-}
 
 std::optional<int> parseInt(const std::string& text)
 {
@@ -96,7 +84,6 @@ struct MistralSettingsPage::Row {
     int MistralSettings::*number = nullptr;
     std::optional<int> MistralSettings::*optionalNumber = nullptr;
     std::string MistralSettings::*text = nullptr;
-    std::vector<std::string> MistralSettings::*list = nullptr;
     // An empty box's grey text: the server's own value.
     const char* placeholder = nullptr;
 
@@ -106,6 +93,10 @@ struct MistralSettingsPage::Row {
     Label* readout = nullptr;
     Label* line = nullptr;
     Widget* control = nullptr;
+    // The part of the memory plan it governs, where one, and the line on
+    // what that takes, under its own.
+    std::optional<MemoryView::MemoryCost> costPart = std::nullopt;
+    Label* cost = nullptr;
 };
 
 MistralSettingsPage::MistralSettingsPage(ServerController* controller, Widget* parent)
@@ -159,8 +150,6 @@ MistralSettingsPage::MistralSettingsPage(ServerController* controller, Widget* p
     m_info->actionClicked.connect(this, [this] {
         if (m_controller->restartNeeded())
             m_controller->restart();
-        else
-            setupRequested.emit();
         refresh();
     });
     m_controller->statusChanged.connect(this, [this](const ServerStatus&) { refresh(); });
@@ -172,6 +161,35 @@ MistralSettingsPage::MistralSettingsPage(ServerController* controller, Widget* p
         else
             refresh();
     });
+    // The side file's download, whoever started it; its end fills the
+    // field only where this page started it.
+    m_controller->mistralTrunk4Progress.connect(this, [this](const ModelInstallProgress& progress) {
+        m_trunk4Line = DisplayText::trunk4Phase(progress);
+        const std::string detail = DisplayText::modelDetail(progress);
+        if (!detail.empty())
+            m_trunk4Line += " \xc2\xb7 " + detail;
+        const double fraction = DisplayText::modelFraction(progress);
+        m_trunk4Progress->setIndeterminate(fraction < 0);
+        if (fraction >= 0)
+            m_trunk4Progress->setValue(fraction);
+        refreshTrunk4();
+    });
+    m_controller->mistralTrunk4Finished.connect(this, [this](const ModelInstallResult& result) {
+        const bool mine = m_trunk4Mine;
+        m_trunk4Mine = false;
+        m_trunk4Line.clear();
+        if (!result.ok && !result.cancelled)
+            m_trunk4Error = result.error.empty() ? std::string("The download failed.") : result.error;
+        if (result.ok && mine)
+            typeInto("trunk4File", Paths::toNative(m_controller->mistralTrunk4File()));
+        refresh();
+    });
+    m_controller->mistralTrunk4Checked.connect(this, [this](const std::string&) { refresh(); });
+    // Another job's end lets the button act again.
+    m_controller->mistralModelFinished.connect(this, [this](const ModelInstallResult&) { refresh(); });
+    m_controller->modelInstallFinished.connect(this, [this](const ModelInstallResult&) { refresh(); });
+    m_controller->mistralInstallFinished.connect(this, [this](const PackageResult&) { refresh(); });
+    m_controller->serverInstallFinished.connect(this, [this](const PackageResult&) { refresh(); });
     reload();
 }
 
@@ -213,25 +231,8 @@ void MistralSettingsPage::buildRows(Widget* page)
         r.placeholder = placeholder;
         return r;
     };
-    const auto list = [](const char* field, const char* card, const char* name, const char* note,
-                         const char* flag, std::vector<std::string> S::*member) {
-        Row r { field, card, name, note, flag, Kind::List, always };
-        r.list = member;
-        return r;
-    };
 
     m_rows = {
-        number("port", "Network", "Port", "The server answers here. Not the Qwen server's port.", "", &S::port),
-        Row { "listen", "Network", "Local network",
-              "Lets other computers on your network use the server, not only this PC.", "", Kind::Lan, always },
-        text("apiKey", "Network", "API key", "Every request but /health has to carry it. Empty: none.",
-             "--api-key", &S::apiKey, always, Kind::Password),
-        list("allowedHosts", "Network", "Allowed hosts",
-             "Without a key: more host names to answer, joined by commas; * any.", "--allowed-host",
-             &S::allowedHosts),
-        list("trustedOrigins", "Network", "Trusted web pages",
-             "Without a key: web page origins that may send requests, joined by commas; * any.",
-             "--trusted-origin", &S::trustedOrigins),
         slider("ctx", "Configuration", "Context length",
                "Tokens asked for; the server takes as much of it as fits the GPU's free memory.", "--ctx",
                &S::ctx, Kind::Context),
@@ -240,6 +241,35 @@ void MistralSettingsPage::buildRows(Widget* page)
         toggle("ctxStrict", "Configuration", "Exact context",
                "Stops the start where the context does not fit, rather than taking less. Default: off.",
                "--ctx-strict", &S::ctxStrict),
+        toggle("cache", "Configuration", "Conversation cache",
+               "A conversation's next request reads only what is new.", "--no-cache", &S::cache),
+        Row { "snapshots", "Configuration", "Snapshots", "Per request; empty: the server's choice.",
+              "--snapshots", Kind::OptionalNumber, withCache },
+        optional("thinkingLoop", "Thinking", "Thinking loop",
+                 "This many equal tokens in a row end the thinking; 0 never. Empty: 256.", "--thinking-loop",
+                 &S::thinkingLoop, "256"),
+        optional("answerRoom", "Thinking", "Answer room",
+                 "Tokens of a thinking request's limit kept for its answer; 0 none. Empty: -1, the server's rule.",
+                 "--answer-room", &S::answerRoom, "-1"),
+        toggle("vision", "Pictures", "Pictures",
+               "Lets requests carry pictures. Off leaves the image encoder out of memory.", "--no-vision",
+               &S::vision),
+        toggle("imageFetch", "Pictures", "Pictures from links", "Fetches pictures from web links in requests.",
+               "--no-image-fetch", &S::imageFetch, withVision),
+        toggle("imageFetchPrivate", "Pictures", "Links to private addresses",
+               "Also from this PC and the local network. Off: public addresses only.", "--image-fetch-private",
+               &S::imageFetchPrivate, withImageFetch),
+        optional("imageSize", "Pictures", "Largest picture", "Its longer side in pixels. Empty: 1540.",
+                 "--image-size", &S::imageSize, "1540", withVision),
+        optional("imageCacheMib", "Pictures", "Picture cache", "In MiB. Empty: 256.", "--image-cache-mib",
+                 &S::imageCacheMib, "256", withVision),
+        text("alias", "Compatibility", "Model name", "The model's name in the API. Empty: mistral-5-nano.",
+             "--alias", &S::alias),
+        toggle("unknownCallsAsText", "Compatibility", "Unknown tool calls as text",
+               "A call to a tool the request does not offer goes out as text, as up to 0.4.12. Default: off.",
+               "--unknown-calls-as-text", &S::unknownCallsAsText),
+        text("buildInfo", "Compatibility", "Build info", "What /props says the server is. Empty: its own.",
+             "--build-info", &S::buildInfo),
         toggle("trunk8", "Performance", "8-bit trunk", "The block linears as 8-bit rows.", "--trunk8",
                &S::trunk8),
         toggle("head8", "Performance", "8-bit output head", "The output head as 8-bit rows.", "--head8",
@@ -250,10 +280,6 @@ void MistralSettingsPage::buildRows(Widget* page)
         number("promptA8", "Performance", "8-bit prompt rows",
                "0 off, 1 a scale per row, 2 a scale per 32 values. Only with the 8-bit trunk.", "--prompt-a8",
                &S::promptA8, withTrunk8),
-        toggle("k8Tma", "Performance", "TMA prompt tiles",
-               "Off: falls back to the older 8-bit prompt tiles if these misbehave; the same output, reads "
-               "2-3 % slower. Only with the 8-bit trunk and prompt rows at 2.",
-               "--no-k8-tma", &S::k8Tma, withPromptA8Groups),
         toggle("trunk4", "Performance", "4-bit trunk",
                "The block linears as NVFP4: faster, a little less exact. Best with a calibrated side file.",
                "--trunk4", &S::trunk4),
@@ -264,19 +290,28 @@ void MistralSettingsPage::buildRows(Widget* page)
              "Block numbers 0 to 39 and ranges, as 0-2,12. Empty: none.", "--trunk4-skip", &S::trunk4Skip,
              withTrunk4),
         text("trunk4File", "Performance", "4-bit side file",
-             "Its calibrated values (*.safetensors). Empty: rounded as the model loads.", "--trunk4-file",
-             &S::trunk4File, withTrunk4),
+             "Its calibrated values (*.safetensors), a little more exact. Download fetches it. Empty: rounded "
+             "as the model loads.",
+             "--trunk4-file", &S::trunk4File, withTrunk4),
         toggle("promptT4x2", "Performance", "Two-term FP4 prompt rows", "Only with the 4-bit trunk.",
                "--prompt-t4x2", &S::promptT4x2, withTrunk4),
         toggle("promptMoe4", "Performance", "Prompt experts on FP4",
                "The prompt's routed experts on two-term FP4 rows.", "--prompt-moe4", &S::promptMoe4),
         toggle("kv8", "Performance", "FP8 caches", "The attention caches in FP8: twice the context.", "--kv8",
                &S::kv8),
+        toggle("kvPool", "Performance", "Shared attention cache",
+               "One cache for all requests: a long request may take what short ones leave, and more requests "
+               "fit. Same answers. Default: off.",
+               "--kv-pool", &S::kvPool),
         toggle("moeSparse", "Performance", "Sparse experts", "The experts' w2 over the hidden units in use.",
                "--moe-sparse", &S::moeSparse),
         toggle("expertS2", "Performance", "2-bit expert scales",
                "Off: E4M3 scales, the same output with 4.6 GiB more memory. Only with sparse experts.",
                "--no-expert-s2", &S::expertS2, withMoeSparse),
+        number("expertsHostGib", "Performance", "Experts in RAM",
+               "GiB of the least used experts read from RAM, which leaves more GPU memory for context; writing a "
+               "little slower. 0 off. Only with sparse experts.",
+               "--experts-host-gib", &S::expertsHostGib, withMoeSparse),
         number("mtp", "Performance", "MTP drafts", "Drafts a round from the model's own MTP head; 0 off.",
                "--mtp", &S::mtp),
         number("mtpHot", "Performance", "Frequent ids", "The MTP head over this many ids; 0 the whole head.",
@@ -290,44 +325,28 @@ void MistralSettingsPage::buildRows(Widget* page)
                "A long verbatim copy checks up to 128 tokens a round: faster rewrites, the same output. "
                "Only with 16 or more copy drafts. Default: off.",
                "--copy-wide", &S::copyWide, withWideCopy),
-        toggle("cache", "Conversation cache", "Conversation cache",
-               "A conversation's next request reads only what is new.", "--no-cache", &S::cache),
-        Row { "snapshots", "Conversation cache", "Snapshots", "Per request; empty: the server's choice.",
-              "--snapshots", Kind::OptionalNumber, withCache },
-        number("snapStride", "Conversation cache", "Snapshot stride",
+        number("copyCorpusMib", "Performance", "Drafts from earlier requests",
+               "MiB of RAM that keep what earlier requests wrote as drafts: a retried request comes faster, with "
+               "the same answers. A request's speed can then show that another user's text was alike. 0 off. "
+               "Only with copy drafts.",
+               "--copy-corpus", &S::copyCorpusMib, withCopy),
+        number("snapStride", "Performance", "Snapshot stride",
                "A snapshot every this many tokens of a long read; 0 off.", "--snap-stride", &S::snapStride,
                withCache),
-        number("promptChunk", "Conversation cache", "Prompt rows per pass", "0 the engine's own.",
+        number("promptChunk", "Performance", "Prompt rows per pass", "0 the engine's own.",
                "--prompt-chunk", &S::promptChunk),
-        number("promptBudget", "Conversation cache", "Prompt rows per round",
+        number("promptBudget", "Performance", "Prompt rows per round",
                "While others write; 0 a whole chunk.", "--prompt-budget", &S::promptBudget),
-        toggle("vision", "Pictures", "Pictures",
-               "Lets requests carry pictures. Off leaves the image encoder out of memory.", "--no-vision",
-               &S::vision),
-        toggle("imageFetch", "Pictures", "Pictures from links", "Fetches pictures from web links in requests.",
-               "--no-image-fetch", &S::imageFetch, withVision),
-        toggle("imageFetchPrivate", "Pictures", "Links to private addresses",
-               "Also from this PC and the local network. Off: public addresses only.", "--image-fetch-private",
-               &S::imageFetchPrivate, withImageFetch),
-        optional("imageSize", "Pictures", "Largest picture", "Its longer side in pixels. Empty: 1540.",
-                 "--image-size", &S::imageSize, "1540", withVision),
-        optional("imageCacheMib", "Pictures", "Picture cache", "In MiB. Empty: 256.", "--image-cache-mib",
-                 &S::imageCacheMib, "256", withVision),
-        optional("thinkingLoop", "Thinking", "Thinking loop",
-                 "This many equal tokens in a row end the thinking; 0 never. Empty: 256.", "--thinking-loop",
-                 &S::thinkingLoop, "256"),
-        optional("answerRoom", "Thinking", "Answer room",
-                 "Tokens of a thinking request's limit kept for its answer; 0 none. Empty: -1, the server's rule.",
-                 "--answer-room", &S::answerRoom, "-1"),
-        text("alias", "Compatibility", "Model name", "The model's name in the API. Empty: mistral-5-nano.",
-             "--alias", &S::alias),
-        toggle("unknownCallsAsText", "Compatibility", "Unknown tool calls as text",
-               "A call to a tool the request does not offer goes out as text, as up to 0.4.12. Default: off.",
-               "--unknown-calls-as-text", &S::unknownCallsAsText),
-        text("buildInfo", "Compatibility", "Build info", "What /props says the server is. Empty: its own.",
-             "--build-info", &S::buildInfo),
     };
     row("snapshots")->optionalNumber = &S::snapshots;
+    // The rows whose part the memory plan names; the vision weights are
+    // the pinned buffers.
+    row("ctx")->costPart = MemoryView::MemoryCost::Context;
+    row("slots")->costPart = MemoryView::MemoryCost::Slots;
+    row("snapshots")->costPart = MemoryView::MemoryCost::Snapshots;
+    row("vision")->costPart = MemoryView::MemoryCost::PicturesPinned;
+    row("mtp")->costPart = MemoryView::MemoryCost::Drafter;
+    row("expertsHostGib")->costPart = MemoryView::MemoryCost::PinnedExperts;
 
     const int boxWidth = settingsCardStyle().textBoxWidth;
     const int height = controlStyle().controlHeight;
@@ -352,8 +371,13 @@ void MistralSettingsPage::buildRows(Widget* page)
     for (Row& r : m_rows) {
         if (current != r.card) {
             finishCard();
+            // What the settings take, above them.
+            if (std::string(r.card) == "Configuration")
+                addMemoryCard(cards);
             current = r.card;
             card = std::make_unique<CardBuilder>(cards);
+            // It opens and closes on its header, as the Qwen page's cards.
+            card->setCollapsible(true);
             card->header(r.card);
         }
         if (r.kind == Kind::Context || r.kind == Kind::Slots) {
@@ -380,7 +404,7 @@ void MistralSettingsPage::buildRows(Widget* page)
             };
             r.slider->valueChanged.connect(this, take);
             r.slider->released.connect(this, take);
-        } else if (r.kind == Kind::Toggle || r.kind == Kind::Lan) {
+        } else if (r.kind == Kind::Toggle) {
             r.toggle = new ToggleSwitch;
             r.control = r.toggle;
             const std::string field = r.field;
@@ -391,20 +415,251 @@ void MistralSettingsPage::buildRows(Widget* page)
         } else {
             r.box = new TextField;
             r.box->setMaxLength(kTextMaxLength);
-            const bool wide = r.kind == Kind::Text || r.kind == Kind::Password || r.kind == Kind::List;
-            r.box->setFixedSize(wide ? boxWidth : 160, height);
-            r.box->setPassword(r.kind == Kind::Password);
-            if (r.kind == Kind::Password)
-                r.box->setPlaceholder("None");
-            else if (r.placeholder)
+            r.box->setFixedSize(r.kind == Kind::Text ? boxWidth : 160, height);
+            if (r.placeholder)
                 r.box->setPlaceholder(r.placeholder);
             r.control = r.box;
             const std::string field = r.field;
             r.box->textEdited.connect(this, [this, field](const std::string& value) { typeInto(field, value); });
         }
-        r.line = card->detailRow(r.name, r.control, true);
+        Widget* cell = r.control;
+        const bool sideFile = std::string(r.field) == "trunk4File";
+        if (sideFile) {
+            // The side file's field with its button to the right; the bar
+            // and the line on its download under the row's own line.
+            cell = PageKit::row(nullptr, controlStyle().spacingSmall);
+            r.box->setParent(cell);
+            cell->layout()->addWidget(r.box, 0, AlignVCenter);
+            m_trunk4Button = new PushButton("Download", PushButton::Kind::Standard, cell);
+            // As wide as its widest word, so that the field stays put as
+            // the word changes.
+            int widest = 0;
+            for (const char* word : { "Download", "Resume", "Check", "Cancel", "Checking", "Downloaded",
+                                      "Use downloaded" }) {
+                m_trunk4Button->setText(word);
+                widest = std::max(widest, m_trunk4Button->sizeHint().width);
+            }
+            m_trunk4Button->setText("Download");
+            m_trunk4Button->setMinimumSize(widest, 0);
+            cell->layout()->addWidget(m_trunk4Button, 0, AlignVCenter);
+            m_trunk4Button->clicked.connect(this, [this] { clickTrunk4Button(); });
+        }
+        r.line = card->detailRow(r.name, cell, true);
+        if (sideFile) {
+            Widget* texts = r.line->parentWidget();
+            m_trunk4Progress = new ProgressBar(texts);
+            m_trunk4Progress->hide();
+            texts->layout()->addWidget(m_trunk4Progress);
+            m_trunk4Status = PageKit::label(texts, "", TextStyle::Caption, TextRole::Secondary, true);
+            m_trunk4Status->hide();
+            texts->layout()->addWidget(m_trunk4Status);
+        }
+        if (r.costPart) {
+            Widget* texts = r.line->parentWidget();
+            r.cost = PageKit::label(texts, "", TextStyle::Caption, TextRole::Secondary);
+            r.cost->hide();
+            texts->layout()->addWidget(r.cost);
+        }
+        if (std::string(r.field) == "ctx") {
+            // What a request gets where less fits than is asked for.
+            Widget* texts = r.line->parentWidget();
+            m_contextFit = PageKit::label(texts, "", TextStyle::Caption, TextRole::Secondary, true);
+            m_contextFit->hide();
+            texts->layout()->addWidget(m_contextFit);
+        }
     }
     finishCard();
+}
+
+void MistralSettingsPage::addMemoryCard(Widget* cards)
+{
+    CardBuilder builder(cards);
+    // It opens and closes as the other cards do; its state in the header.
+    builder.setCollapsible(true);
+    m_memoryStatus = builder.header("Memory", {}, true).status;
+    const Margins margins { CardBuilder::kSide, 12, CardBuilder::kSide, 12 };
+    CardPart* verdict = builder.add(false, margins, CardBuilder::kRowHeight);
+    verdict->layout()->setSpacing(2);
+    m_memoryVerdict = PageKit::label(verdict, "", TextStyle::BodyStrong);
+    verdict->layout()->addWidget(m_memoryVerdict);
+    m_memoryDetail = PageKit::label(verdict, "", TextStyle::Caption, TextRole::Secondary, true);
+    verdict->layout()->addWidget(m_memoryDetail);
+    m_memoryNote = PageKit::label(verdict, "", TextStyle::Caption, TextRole::Secondary, true);
+    verdict->layout()->addWidget(m_memoryNote);
+    CardPart* bars = builder.add(false, margins, CardBuilder::kRowHeight);
+    bars->layout()->setSpacing(16);
+    for (MemoryBar*& bar : m_bars) {
+        bar = new MemoryBar(bars);
+        bars->layout()->addWidget(bar);
+    }
+    m_memoryCard = builder.finish();
+    cards->layout()->addWidget(m_memoryCard);
+    m_memoryCard->hide();
+    m_preview.changed.connect(this, [this] { refreshMemory(); });
+}
+
+bool MistralSettingsPage::plansMemory() const
+{
+    const ServerController::Installation& installation = m_controller->installation();
+    return installation.isMistral() && installation.ready() && !m_controller->installing()
+        && m_controller->serverOptions().supports("--plan");
+}
+
+void MistralSettingsPage::requestMemory()
+{
+    // Asked only while the page is on show: the plans are for someone
+    // looking at them.
+    if (!plansMemory() || !isVisible()) {
+        refreshMemory();
+        return;
+    }
+    const ServerController::Installation::Mistral& m = m_controller->installation().mistral;
+    const ServerOptions options = m_controller->serverOptions();
+    const std::string models = m.model.folder.empty() ? m.modelFolder : m.model.folder;
+    // The port of the server that runs, if one does: a server that counts
+    // the one on the plan's --port as stopped plans as with it unloaded.
+    const int port = m_controller->servingPort();
+    const auto ask = [&](MistralSettings settings) {
+        settings.port = port;
+        MemoryPreview::Ask out;
+        // The network is no part of what a plan costs.
+        MistralSettings memory = settings;
+        memory.port = 0;
+        memory.listen.clear();
+        memory.apiKey.clear();
+        memory.allowedHosts.clear();
+        memory.trustedOrigins.clear();
+        for (const std::string& argument : MistralCommand::arguments(memory, models, options))
+            out.key += argument + "\n";
+        out.run = [exe = m.exe, arguments = MistralCommand::arguments(settings, models, options)](
+                      std::string* error, const std::function<bool()>& cancelled) {
+            return ServerMemory::runPlanWith(exe, arguments, error, cancelled);
+        };
+        return out;
+    };
+    MemoryPreview::Asks asks;
+    asks.form = ask(m_form);
+    asks.saved = ask(m_saved);
+    asks.scope = std::string(m_controller->serverActive() ? "loaded\n" : "\n") + options.toText();
+    m_preview.request(std::move(asks));
+    refreshMemory();
+}
+
+void MistralSettingsPage::refreshMemory()
+{
+    if (!m_memoryCard)
+        return;
+    // Only a plan with the parts: the servers before it answer that they
+    // have none.
+    const std::optional<MemoryPlan>& plan = m_preview.formPlan();
+    const bool shown = plansMemory() && plan && plan->hasParts;
+    m_memoryCard->setVisible(shown);
+    for (Row& r : m_rows) {
+        if (!r.cost)
+            continue;
+        const std::string text = shown ? MemoryView::costText(*plan, *r.costPart) : std::string();
+        r.cost->setText(text);
+        r.cost->setVisible(!text.empty());
+    }
+    if (m_contextFit) {
+        // The server takes what of the context fits the GPU's memory: said
+        // where that is less than asked, by the plan of the form as it is
+        // (an older one was made for another context).
+        // With the shared cache the requests share the pool the plan names,
+        // one of them up to the context: said whenever more than one runs.
+        std::string text;
+        const bool current = shown && plan->ok && m_preview.formCurrent() && plan->contextTokens > 0;
+        if (current && plan->kvPool && m_form.slots > 1 && plan->kvTokens > 0) {
+            text = "With these settings: " + DisplayText::count(plan->kvTokens) + " tokens shared by the requests, up "
+                   "to " + DisplayText::count(plan->contextTokens) + " for one.";
+        } else if (current && plan->contextTokens < m_form.ctx) {
+            text = "With these settings: " + DisplayText::count(plan->contextTokens) + " tokens per request.";
+            if (m_form.slots > 1)
+                text += " Fewer requests at once leave more.";
+        }
+        m_contextFit->setText(text);
+        m_contextFit->setVisible(!text.empty());
+    }
+    if (!shown) {
+        updateGeometry();
+        return;
+    }
+    // The Qwen server's estimates of a plan made with its model loaded (its
+    // cache's and resume points' rules) are not this server's: its figures
+    // as they come, judged against the whole memory.
+    const bool loaded = m_controller->serverActive();
+    const auto asItIs = [](MemoryPlan p) {
+        p.kvFromUnloaded = true;
+        p.snapshotsAuto = false;
+        return p;
+    };
+    const MemoryPicture now = MemoryView::picture(asItIs(*plan), loaded);
+    m_memoryVerdict->setText(now.verdict);
+    m_memoryVerdict->setTextRole(!now.fits ? TextRole::Critical : now.loaded ? TextRole::Primary : TextRole::Success);
+    m_memoryDetail->setText(now.detail);
+    m_memoryDetail->setVisible(!now.detail.empty());
+    for (size_t i = 0; i < 2; ++i) {
+        const bool bar = i < now.bars.size();
+        m_bars[i]->setVisible(bar);
+        if (bar)
+            m_bars[i]->setModel(now.bars[i]);
+        m_bars[i]->setMarker(-1.0);
+    }
+    std::string status;
+    std::string note;
+    const std::optional<MemoryPlan>& saved = m_preview.savedPlan();
+    if (!(m_form == m_saved) && saved && saved->hasParts) {
+        const MemoryPicture before = MemoryView::picture(asItIs(*saved), loaded);
+        const std::string delta = MemoryView::deltaText(MemoryView::difference(before, now));
+        status = delta.empty() ? std::string("After Save: no change") : "After Save: " + delta;
+        for (size_t i = 0; i < 2 && i < now.bars.size() && i < before.bars.size(); ++i)
+            m_bars[i]->setMarker(before.bars[i].othersBytes + before.bars[i].needBytes());
+        note = "The bars show the memory after Save; the mark on each is where it is now.";
+    } else if (!(m_form == m_saved)) {
+        status = "After Save";
+        note = "The bars show the memory after Save.";
+    } else {
+        status = !now.fits ? "Does not fit" : now.loaded ? "With the model loaded" : "Fits";
+        note = "The bars show the memory with the settings saved.";
+    }
+    if (m_preview.busy() || !m_preview.formCurrent())
+        status = "Checking";
+    m_memoryStatus->setText(status);
+    m_memoryNote->setText(note);
+    updateGeometry();
+}
+
+bool MistralSettingsPage::memoryShown() const
+{
+    return m_memoryCard && !m_memoryCard->isHidden();
+}
+
+std::string MistralSettingsPage::memoryStatus() const
+{
+    return memoryShown() ? m_memoryStatus->text() : std::string();
+}
+
+std::string MistralSettingsPage::memoryVerdict() const
+{
+    return memoryShown() ? m_memoryVerdict->text() : std::string();
+}
+
+MemoryBar* MistralSettingsPage::memoryBar(int index) const
+{
+    if (index < 0 || index > 1 || !memoryShown() || m_bars[index]->isHidden())
+        return nullptr;
+    return m_bars[index];
+}
+
+std::string MistralSettingsPage::memoryCost(const std::string& field) const
+{
+    const Row* r = row(field);
+    return r && r->cost && !r->cost->isHidden() ? r->cost->text() : std::string();
+}
+
+std::string MistralSettingsPage::contextFit() const
+{
+    return m_contextFit && !m_contextFit->isHidden() ? m_contextFit->text() : std::string();
 }
 
 MistralSettingsPage::Row* MistralSettingsPage::row(const std::string& field)
@@ -440,9 +695,6 @@ void MistralSettingsPage::fill()
         case Kind::Toggle:
             r.toggle->setOn(m_form.*r.flagMember);
             break;
-        case Kind::Lan:
-            r.toggle->setOn(m_form.listen != "127.0.0.1" && m_form.listen != "localhost");
-            break;
         case Kind::Number:
             r.box->setText(std::to_string(m_form.*r.number));
             break;
@@ -456,11 +708,7 @@ void MistralSettingsPage::fill()
             break;
         }
         case Kind::Text:
-        case Kind::Password:
             r.box->setText(m_form.*r.text);
-            break;
-        case Kind::List:
-            r.box->setText(joined(m_form.*r.list));
             break;
         }
     }
@@ -490,10 +738,8 @@ void MistralSettingsPage::typeInto(const std::string& field, const std::string& 
     }
     m_justSaved = false;
     m_error.clear();
-    if (r->kind == Kind::Text || r->kind == Kind::Password) {
+    if (r->kind == Kind::Text) {
         m_form.*r->text = text;
-    } else if (r->kind == Kind::List) {
-        m_form.*r->list = listOf(text);
     } else if (r->kind == Kind::OptionalNumber && text.empty()) {
         m_form.*r->optionalNumber = std::nullopt;
         m_typed.erase(field);
@@ -577,25 +823,35 @@ void MistralSettingsPage::switchTo(const std::string& field, bool on)
     }
     m_justSaved = false;
     m_error.clear();
-    if (r->kind == Kind::Lan)
-        m_form.listen = on ? "0.0.0.0" : "127.0.0.1";
-    else
-        m_form.*r->flagMember = on;
+    m_form.*r->flagMember = on;
     refresh();
 }
 
 bool MistralSettingsPage::canSave() const
 {
-    return m_typed.empty() && mistralProblems(m_form, m_controller->qwenPort()).empty()
-        && !(m_form == m_saved);
+    // Only this page's rows: the network is Home's, which says what is
+    // wrong with it there.
+    for (const MistralProblem& p : mistralProblems(m_form, m_controller->qwenPort()))
+        if (row(p.field))
+            return false;
+    return m_typed.empty() && !(m_form == m_saved);
 }
 
 bool MistralSettingsPage::save()
 {
     if (!canSave())
         return false;
+    // The network as it is kept now: a save here never undoes one made on
+    // Home.
+    MistralSettings settings = m_form;
+    const MistralSettings kept = m_controller->mistralSettings();
+    settings.port = kept.port;
+    settings.listen = kept.listen;
+    settings.apiKey = kept.apiKey;
+    settings.allowedHosts = kept.allowedHosts;
+    settings.trustedOrigins = kept.trustedOrigins;
     std::string error;
-    if (!m_controller->saveMistralSettings(m_form, &error)) {
+    if (!m_controller->saveMistralSettings(settings, &error)) {
         m_error = error.empty() ? std::string("The settings could not be saved.") : error;
         m_justSaved = false;
         refresh();
@@ -636,6 +892,11 @@ void MistralSettingsPage::resetToDefaults()
     refresh();
 }
 
+bool MistralSettingsPage::hasRow(const std::string& field) const
+{
+    return row(field) != nullptr;
+}
+
 bool MistralSettingsPage::rowEnabled(const std::string& field) const
 {
     const Row* r = row(field);
@@ -659,11 +920,24 @@ std::string MistralSettingsPage::stateText() const
     return m_info->isHidden() ? std::string() : m_info->title() + " " + m_info->message();
 }
 
+std::string MistralSettingsPage::stateAction() const
+{
+    return m_info->isHidden() ? std::string() : m_info->action();
+}
+
+void MistralSettingsPage::clickStateAction()
+{
+    if (!m_info->isHidden() && !m_info->action().empty())
+        m_info->actionClicked.emit();
+}
+
 void MistralSettingsPage::showEvent()
 {
     Widget::showEvent();
     if (m_form == m_saved && m_typed.empty())
         reload();
+    else
+        refresh();
 }
 
 void MistralSettingsPage::refresh()
@@ -695,10 +969,6 @@ void MistralSettingsPage::refresh()
         } else if (!listed) {
             r.line->setTextRole(TextRole::Caution);
             r.line->setText(std::string("This server does not take ") + r.flag + ".");
-        } else if (std::string(r.field) == "port") {
-            r.line->setTextRole(TextRole::Secondary);
-            r.line->setText("The server answers on http://127.0.0.1:" + std::to_string(m_form.port)
-                            + ". Not the Qwen server's port.");
         } else {
             r.line->setTextRole(TextRole::Secondary);
             r.line->setText(r.note);
@@ -708,6 +978,10 @@ void MistralSettingsPage::refresh()
     const bool changed = !(m_form == m_saved) || !m_typed.empty();
     m_save->setEnabled(canSave());
     m_discard->setEnabled(changed);
+    // A save is news only while no server runs: one that runs or starts
+    // has taken it up, or the restart bar says it has not.
+    if (m_controller->serverActive())
+        m_justSaved = false;
     if (!m_error.empty()) {
         m_info->setSeverity(InfoBar::Severity::Error);
         m_info->setTitle("Not saved");
@@ -721,25 +995,139 @@ void MistralSettingsPage::refresh()
         m_info->setAction("");
         m_info->show();
     } else if (installation.isMistral() && m_controller->restartNeeded()) {
+        // The bar's only button: the server runs with older settings.
         m_info->setSeverity(InfoBar::Severity::Warning);
         m_info->setTitle("Saved");
         m_info->setMessage("The server goes on with its old settings until it is restarted.");
         m_info->setAction("Restart now");
         m_info->show();
-    } else if (m_justSaved) {
+    } else if (m_justSaved && !m_controller->serverActive()) {
         m_info->setSeverity(InfoBar::Severity::Success);
         m_info->setTitle("Saved");
         m_info->setMessage("Read by the server as it starts.");
-        m_info->setAction("Change folders");
+        m_info->setAction("");
         m_info->show();
     } else {
-        m_info->setSeverity(InfoBar::Severity::Informational);
-        m_info->setTitle("Mistral 5 Nano");
-        m_info->setMessage("Its folder and its model's folder are the setup's.");
-        m_info->setAction("Change folders");
-        m_info->show();
+        // Nothing to do: no bar, also with the model loaded on what was
+        // saved. The folders change through Home's setup.
+        m_info->hide();
     }
+    refreshTrunk4();
+    requestMemory();
     updateGeometry();
+}
+
+// ---------------------------------------------------------------------
+// The 4-bit side file's download
+// ---------------------------------------------------------------------
+
+void MistralSettingsPage::refreshTrunk4()
+{
+    if (!m_trunk4Button)
+        return;
+    const Row* r = row("trunk4File");
+    const bool running = m_controller->mistralTrunk4InstallRunning();
+    // The row's own state: the 4-bit trunk on, the server taking the option.
+    const bool rowOn = r && r->control->isEnabled();
+    const std::string typed = trimmed(m_form.trunk4File);
+    std::string text = "Download";
+    bool can = rowOn && !m_controller->installing();
+    m_trunk4Action = Trunk4Action::Fetch;
+    if (running) {
+        // A download under way can be stopped wherever the switch stands.
+        text = "Cancel";
+        can = true;
+        m_trunk4Action = Trunk4Action::Cancel;
+    } else {
+        const ServerController::Trunk4Match match = m_controller->mistralTrunk4Match(typed);
+        if (match == ServerController::Trunk4Match::Unknown)
+            m_controller->checkMistralTrunk4File(typed);
+        if (match == ServerController::Trunk4Match::Yes) {
+            text = "Downloaded";
+            can = false;
+            m_trunk4Action = Trunk4Action::None;
+        } else if (match == ServerController::Trunk4Match::Unknown) {
+            text = "Checking";
+            can = false;
+            m_trunk4Action = Trunk4Action::None;
+        } else {
+            const ModelInstaller::Status status = m_controller->inspectMistralTrunk4();
+            if (status.complete()) {
+                text = "Use downloaded";
+                m_trunk4Action = Trunk4Action::Use;
+            } else if (status.files > 0 && status.present == status.files) {
+                // There, not yet vouched for: the job hashes it.
+                text = "Check";
+            } else if (status.bytesPartial > 0) {
+                text = "Resume";
+            }
+        }
+    }
+    m_trunk4Button->setText(text);
+    m_trunk4Button->setEnabled(can);
+
+    m_trunk4Progress->setVisible(running);
+    std::string line;
+    TextRole role = TextRole::Secondary;
+    if (running) {
+        line = m_trunk4Line.empty() ? std::string("Looking at the side file") : m_trunk4Line;
+    } else if (!m_trunk4Error.empty()) {
+        line = m_trunk4Error;
+        role = TextRole::Critical;
+    } else if (!typed.empty() && typed != trimmed(m_saved.trunk4File)
+               && ModelFolder::same(typed, m_controller->mistralTrunk4File())) {
+        line = "Downloaded. Save keeps its path.";
+    }
+    m_trunk4Status->setTextRole(role);
+    m_trunk4Status->setText(line);
+    m_trunk4Status->setVisible(!line.empty());
+}
+
+void MistralSettingsPage::clickTrunk4Button()
+{
+    if (!m_trunk4Button || !m_trunk4Button->isEnabled())
+        return;
+    switch (m_trunk4Action) {
+    case Trunk4Action::None:
+        return;
+    case Trunk4Action::Cancel:
+        m_controller->cancelModelInstall();
+        break;
+    case Trunk4Action::Use:
+        m_trunk4Error.clear();
+        typeInto("trunk4File", Paths::toNative(m_controller->mistralTrunk4File()));
+        break;
+    case Trunk4Action::Fetch:
+        m_trunk4Error.clear();
+        m_trunk4Line.clear();
+        m_trunk4Progress->setIndeterminate(true);
+        if (m_controller->installMistralTrunk4())
+            m_trunk4Mine = true;
+        else
+            m_trunk4Error = "Another download is under way: try again once it is done.";
+        break;
+    }
+    refresh();
+}
+
+std::string MistralSettingsPage::trunk4ButtonText() const
+{
+    return m_trunk4Button ? m_trunk4Button->text() : std::string();
+}
+
+bool MistralSettingsPage::trunk4ButtonEnabled() const
+{
+    return m_trunk4Button && m_trunk4Button->isEnabled();
+}
+
+std::string MistralSettingsPage::trunk4Status() const
+{
+    return m_trunk4Status && !m_trunk4Status->isHidden() ? m_trunk4Status->text() : std::string();
+}
+
+bool MistralSettingsPage::trunk4ProgressShown() const
+{
+    return m_trunk4Progress && !m_trunk4Progress->isHidden();
 }
 
 } // namespace nibbler

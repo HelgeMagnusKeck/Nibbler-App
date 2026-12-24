@@ -186,6 +186,19 @@ NIBBLER_TEST_CASE(theModelJobInWords)
     NIBBLER_COMPARE(DisplayText::modelFraction(progress), 1.0);
 }
 
+// The Mistral server's 4-bit side file's job, in its own words.
+NIBBLER_TEST_CASE(theSideFilesJobInWords)
+{
+    ModelInstallProgress progress;
+    NIBBLER_COMPARE(DisplayText::trunk4Phase(progress), std::string("Looking at the side file"));
+    progress.phase = ModelInstallProgress::Phase::Checking;
+    NIBBLER_COMPARE(DisplayText::trunk4Phase(progress), std::string("Checking the side file"));
+    progress.phase = ModelInstallProgress::Phase::Downloading;
+    NIBBLER_COMPARE(DisplayText::trunk4Phase(progress), std::string("Downloading the side file"));
+    progress.phase = ModelInstallProgress::Phase::Done;
+    NIBBLER_COMPARE(DisplayText::trunk4Phase(progress), std::string("The side file is in place"));
+}
+
 // What a folder of the user's own model files holds, of what is still
 // to get.
 NIBBLER_TEST_CASE(aFolderOfModelFilesInWords)

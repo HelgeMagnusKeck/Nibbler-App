@@ -1,5 +1,6 @@
 // The source files the benchmark's coding tests give the model to rewrite, edit and
-// test: a C++ header, a C# file and a JavaScript module of about a hundred lines each.
+// test: a C++ header, a C# file and a JavaScript module of about a hundred lines each;
+// the prose tests' paragraph, and the coding tasks of the tests at once with different requests.
 
 #include "Benchmark.h"
 
@@ -366,6 +367,45 @@ knew its moods better than she knew most people's. This was not a storm fog. It 
 could sit for days. She asked who had the keys to the lighthouse launch. The harbour master looked at her for a
 long moment, then reached into his pocket. By the time the bakery opened its doors the launch was halfway across
 the bay, its small engine loud in the quiet, and the town had begun to gather on the pier to watch it go.)sample";
+}
+
+// The tests at once with different requests: 32 coding tasks, one a line, each a class
+// and a few tests as the C# new code request asks, in ten languages. Request i of a test
+// sends line i; the Nibbler server's tools/appbench.py reads the same lines.
+const char* atOnceTasks()
+{
+    return R"sample(Write a Go package: a thread-safe LRU cache with a fixed capacity, Get, Put, Delete and an eviction callback. Include doc comments, then a few table-driven tests.
+Write a Rust struct: a token-bucket rate limiter that can be shared between threads (Arc, Mutex), its clock behind a trait. Include doc comments, then a few #[test] unit tests.
+Write a TypeScript class: a trie for autocompletion with insert, remove, hasPrefix and the k most frequent completions of a prefix. Include TSDoc comments, then a few Vitest tests.
+Write a Python 3.12 class: an interval tree of closed intervals that finds all intervals overlapping a point or a range. Include docstrings and type hints, then a few pytest tests.
+Write a Java 21 class: a bounded blocking queue on a ReentrantLock and two Conditions, with put, take and offer with a timeout. Include Javadoc comments, then a few JUnit 5 tests.
+Write a Kotlin class: a circuit breaker with closed, open and half-open states, a failure threshold and a cool-down on an injected clock. Include KDoc comments, then a few kotlin.test tests.
+Write a header-only C++20 class template: a fixed-size object pool that hands out std::unique_ptr whose deleter returns the object to the pool. Include doc comments, then a few GoogleTest tests.
+Write a C# 12 class: a scheduler that runs each job at its due time on a TimeProvider, ordered by a PriorityQueue, with cancellation. Include XML doc comments, then a few xUnit tests.
+Write an ES2023 JavaScript module for Node 22: an event emitter with on, once, off and wildcard listeners that reports a listener's error instead of throwing it. Include JSDoc comments, then a few node:test tests.
+Write a Swift struct: a generic ring buffer with append, popFirst, a subscript and Sequence conformance that grows when full. Include doc comments, then a few XCTest tests.
+Write a Go package: a consistent-hash ring with virtual nodes, adding and removing nodes and finding the node for a key. Include doc comments, then a few table-driven tests.
+Write a Rust module: Dijkstra's shortest paths over a weighted directed graph in adjacency lists, with a binary heap and the path back. Include doc comments, then a few #[test] unit tests.
+Write a TypeScript class: a wrapper around fetch that retries with exponential backoff and jitter, honours an AbortSignal and times out. Include TSDoc comments, then a few Vitest tests with a mocked fetch.
+Write a Python 3.12 class: a sliding-window rate limiter per client id, with a pluggable clock and a method that says how long to wait. Include docstrings and type hints, then a few pytest tests.
+Write a Java 21 class: a thread-safe LFU cache with O(1) get and put that evicts the least frequently used key, the oldest among ties. Include Javadoc comments, then a few JUnit 5 tests.
+Write a header-only C++20 class: a union-find (disjoint set) with path compression, union by rank and a count of the components. Include doc comments, then a few GoogleTest tests.
+Write a C# 12 class: an in-memory key-value store with nested transactions (Begin, Commit, Rollback) that is safe for many threads. Include XML doc comments, then a few xUnit tests.
+Write an ES2023 JavaScript module for Node 22: a promise pool that runs async tasks at most n at a time and returns their results in order. Include JSDoc comments, then a few node:test tests.
+Write a Kotlin class: a sparse matrix in compressed sparse row form with get, set, multiplication by a vector and a transpose. Include KDoc comments, then a few kotlin.test tests.
+Write a Go package: a Bloom filter sized from the expected count and false-positive rate, with Add, Test and the union of two filters. Include doc comments, then a few table-driven tests.
+Write a Rust struct: a skip list map from i64 keys to generic values with insert, get, remove and an iterator in key order. Include doc comments, then a few #[test] unit tests.
+Write a TypeScript class: an undo/redo history for a text editor that merges consecutive typing into one step and caps its length. Include TSDoc comments, then a few Vitest tests.
+Write a Python 3.12 class: a CSV reader that handles quoted fields and embedded newlines and checks each row against a typed schema. Include docstrings and type hints, then a few pytest tests.
+Write a Java 21 class: a parser for five-field cron expressions that computes the next run after a given time. Include Javadoc comments, then a few JUnit 5 tests.
+Write a header-only C++20 class: a thread pool with a multi-producer work queue whose submit() returns a std::future of the result. Include doc comments, then a few GoogleTest tests.
+Write a C# 12 record: a semantic version (SemVer 2.0) that parses, compares and matches ranges such as ^1.2.0 and ~2.3. Include XML doc comments, then a few xUnit tests.
+Write an ES2023 JavaScript module for Node 22: a small router that matches paths with :params and * wildcards and picks the most specific route. Include JSDoc comments, then a few node:test tests.
+Write a Swift actor: a download queue that runs at most n downloads at once, with priorities and cancellation of a queued job. Include doc comments, then a few XCTest tests.
+Write a Go package: a worker pool over a context that collects results on a channel and stops the remaining work at the first error. Include doc comments, then a few tests.
+Write a Rust struct: a tracker of the last n f64 samples in a ring buffer that gives their moving average and percentiles. Include doc comments, then a few #[test] unit tests.
+Write a TypeScript class: a typed finite-state machine with states, events, guards and entry and exit actions that rejects unknown transitions. Include TSDoc comments, then a few Vitest tests.
+Write a Python 3.12 class: a thread-safe memoizing decorator with a size limit, a TTL per entry and hit and miss statistics. Include docstrings and type hints, then a few pytest tests.)sample";
 }
 
 } // namespace nibbler::BenchmarkSamples

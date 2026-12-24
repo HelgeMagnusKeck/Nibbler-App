@@ -1,10 +1,12 @@
 #include "SettingsForm.h"
 
+#include "core/utils/Paths.h"
 #include "server/ServerCommand.h"
 #include "server/ServerMemory.h"
 
 #include <cctype>
 #include <charconv>
+#include <iterator>
 #include <optional>
 #include <type_traits>
 
@@ -176,6 +178,11 @@ std::string tooLong()
     return "At most " + std::to_string(L::kTextMaxLength) + " characters.";
 }
 
+// The fields of Ultra mode's parts, in kUltraParts' order.
+constexpr SettingsField kUltraFields[] = { SettingsField::UltraAccept, SettingsField::UltraAcceptSampled,
+                                           SettingsField::Gdn16 };
+static_assert(std::size(kUltraFields) == kUltraPartCount);
+
 } // namespace
 
 SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
@@ -191,6 +198,7 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.slots = std::to_string(s.slots);
     form.kvAuto = s.kvGib <= 0.0;
     form.kvGib = form.kvAuto ? std::string() : ServerCommand::numberText(s.kvGib);
+    form.kvOnDemand = s.kvOnDemand;
     form.snapshots = optionalText(s.snapshots);
     form.tablesGpu = s.tablesGpu;
     form.ngramSsd = s.ngramSsd;
@@ -215,18 +223,16 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.snapStride = s.snapStride;
     form.hostCacheGib = s.hostCacheGib > 0 ? ServerCommand::numberText(s.hostCacheGib) : std::string();
     form.copyCorpusMib = s.copyCorpusMib > 0 ? std::to_string(s.copyCorpusMib) : std::string();
+    form.kvDisk = !s.kvDiskDir.empty();
+    form.kvDiskDir = s.kvDiskDir;
+    form.kvDiskGib = s.kvDiskGib > 0 ? ServerCommand::numberText(s.kvDiskGib) : std::string();
     form.qsaKey16 = s.qsaKey16;
     form.promptSlices = s.promptSliceMs > 0;
     form.promptSliceMs = s.promptSliceMs;
     form.agentSlices = s.agentSliceMs > 0;
     form.agentSliceMs = s.agentSliceMs;
     form.ultra = s.ultra;
-    form.gdn16 = s.gdn16;
-    form.ultraAccept = s.ultraAccept;
-    form.ultraAcceptSampled = s.ultraAcceptSampled;
-    form.k8Tma = s.k8Tma;
-    form.qfuse = s.qfuse;
-    form.pickParts = s.pickParts;
+    form.ultraParts = s.ultraParts;
     form.newDefaults = s.newDefaults;
     return form;
 }
@@ -264,6 +270,7 @@ bool SettingsForm::isDefault(SettingsField field) const
     case SettingsField::Ctx: return trimmed(ctx) == d.ctx;
     case SettingsField::Slots: return trimmed(slots) == d.slots;
     case SettingsField::KvGib: return kvAuto;
+    case SettingsField::KvOnDemand: return kvOnDemand == d.kvOnDemand;
     case SettingsField::Snapshots: return trimmed(snapshots).empty();
     case SettingsField::TablesGpu: return !tablesGpu;
     case SettingsField::NgramSsd: return ngramSsd == d.ngramSsd;
@@ -296,18 +303,18 @@ bool SettingsForm::isDefault(SettingsField field) const
         const std::optional<long long> mib = wholeNumber(copyCorpusMib);
         return trimmed(copyCorpusMib).empty() || (mib && *mib == 0);
     }
+    case SettingsField::KvDisk: return kvDisk == d.kvDisk;
+    case SettingsField::KvDiskGib: return trimmed(kvDiskGib).empty();
     case SettingsField::QsaKey16: return qsaKey16 == d.qsaKey16;
     case SettingsField::PromptSliceMs: return promptSlices == d.promptSlices;
     case SettingsField::AgentSliceMs: return agentSlices == d.agentSlices;
     case SettingsField::Ultra: return ultra == d.ultra;
-    // The key left out, as promptK8's: a file's word that says the
-    // server's own is still the file's.
-    case SettingsField::Gdn16: return !gdn16;
-    case SettingsField::UltraAccept: return trimmed(ultraAccept).empty();
-    case SettingsField::UltraAcceptSampled: return trimmed(ultraAcceptSampled).empty();
-    case SettingsField::K8Tma: return k8Tma == d.k8Tma;
-    case SettingsField::Qfuse: return qfuse == d.qfuse;
-    case SettingsField::PickParts: return pickParts == d.pickParts;
+    case SettingsField::UltraAccept:
+    case SettingsField::UltraAcceptSampled:
+    case SettingsField::Gdn16: {
+        const size_t part = static_cast<size_t>(*ultraPartOf(field));
+        return ultraParts[part] == d.ultraParts[part];
+    }
     }
     return true;
 }
@@ -327,6 +334,7 @@ void SettingsForm::resetField(SettingsField field)
         kvAuto = true;
         kvGib.clear();
         break;
+    case SettingsField::KvOnDemand: kvOnDemand = d.kvOnDemand; break;
     case SettingsField::Snapshots: snapshots.clear(); break;
     case SettingsField::TablesGpu: setTablesGpu(false); break;
     case SettingsField::NgramSsd: ngramSsd = d.ngramSsd; break;
@@ -353,16 +361,19 @@ void SettingsForm::resetField(SettingsField field)
     case SettingsField::SnapStride: snapStride = d.snapStride; break;
     case SettingsField::HostCacheGib: hostCacheGib.clear(); break;
     case SettingsField::CopyCorpusMib: copyCorpusMib.clear(); break;
+    case SettingsField::KvDisk: kvDisk = d.kvDisk; break;
+    case SettingsField::KvDiskGib: kvDiskGib.clear(); break;
     case SettingsField::QsaKey16: qsaKey16 = d.qsaKey16; break;
     case SettingsField::PromptSliceMs: promptSlices = d.promptSlices; break;
     case SettingsField::AgentSliceMs: agentSlices = d.agentSlices; break;
     case SettingsField::Ultra: ultra = d.ultra; break;
-    case SettingsField::Gdn16: gdn16.reset(); break;
-    case SettingsField::UltraAccept: ultraAccept.clear(); break;
-    case SettingsField::UltraAcceptSampled: ultraAcceptSampled.clear(); break;
-    case SettingsField::K8Tma: k8Tma = d.k8Tma; break;
-    case SettingsField::Qfuse: qfuse = d.qfuse; break;
-    case SettingsField::PickParts: pickParts = d.pickParts; break;
+    case SettingsField::UltraAccept:
+    case SettingsField::UltraAcceptSampled:
+    case SettingsField::Gdn16: {
+        const size_t part = static_cast<size_t>(*ultraPartOf(field));
+        ultraParts[part] = d.ultraParts[part];
+        break;
+    }
     }
 }
 
@@ -428,16 +439,6 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& side
             return "Enter a whole number of MiB from 0 to " + std::to_string(L::kCopyCorpusMibMax)
                  + ", or leave it empty.";
         return {};
-    case SettingsField::UltraAccept:
-    case SettingsField::UltraAcceptSampled: {
-        // Their rows show only under Ultra mode: off, what they hold is not
-        // held against Save.
-        const std::string& text = field == SettingsField::UltraAccept ? ultraAccept : ultraAcceptSampled;
-        if (ultra && !trimmed(text).empty() && !L::ultraAcceptOf(text))
-            return "Enter K,A such as 3,0.1 (K from 0 to " + std::to_string(L::kUltraAcceptTopKMax)
-                 + ", A above 0 up to 1), 0 for off, or leave it empty.";
-        return {};
-    }
     case SettingsField::W4File: {
         const std::string path = unquoted(w4File);
         if (path.empty())
@@ -458,6 +459,15 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& side
             && !inRange(imageCacheMib, L::kImageCacheMibMin, L::kImageCacheMibMax))
             return "Enter a whole number of MiB from 16 to 65536, or leave it empty.";
         return {};
+    case SettingsField::KvDiskGib: {
+        // Its row shows only with the switch on, as the n-gram page cache's.
+        if (!kvDisk || trimmed(kvDiskGib).empty())
+            return {};
+        const std::optional<double> gib = decimalNumber(kvDiskGib);
+        if (!gib || *gib <= 0 || *gib > L::kKvDiskGibMax)
+            return "Enter a number of GiB above 0 and up to 1024, or leave it empty.";
+        return {};
+    }
     case SettingsField::NgramCacheMib:
         // Its row shows only with the table on the SSD: off, what it holds
         // is not held against Save.
@@ -490,6 +500,8 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& side
     case SettingsField::UnknownCallsAsText:
     case SettingsField::PromptChunk:
     case SettingsField::Kv8:
+    case SettingsField::KvOnDemand:
+    case SettingsField::KvDisk:
     case SettingsField::PromptK8Min:
     case SettingsField::CopyWide:
     case SettingsField::SnapStride:
@@ -500,10 +512,9 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& side
     case SettingsField::PromptSliceMs:
     case SettingsField::AgentSliceMs:
     case SettingsField::Ultra:
+    case SettingsField::UltraAccept:
+    case SettingsField::UltraAcceptSampled:
     case SettingsField::Gdn16:
-    case SettingsField::K8Tma:
-    case SettingsField::Qfuse:
-    case SettingsField::PickParts:
         return {};
     }
     return {};
@@ -539,6 +550,12 @@ bool SettingsForm::valid(const SideFileCheck& sideFile) const
         if (!problem(field, sideFile).empty())
             return false;
     return true;
+}
+
+std::string SettingsForm::kvDiskFolder() const
+{
+    const std::string kept = unquoted(kvDiskDir);
+    return kept.empty() ? Paths::toNative(ServerLayout::defaultKvDiskDir()) : kept;
 }
 
 std::string SettingsForm::w4Path() const
@@ -578,6 +595,7 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
         s.slots = static_cast<int>(*wholeNumber(slots));
     if (ok(SettingsField::KvGib))
         s.kvGib = kvAuto ? 0.0 : *decimalNumber(kvGib);
+    s.kvOnDemand = kvOnDemand;
     s.w4 = w4;
     if (ok(SettingsField::W4File))
         s.w4File = unquoted(w4File);
@@ -609,6 +627,13 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
         s.hostCacheGib = trimmed(hostCacheGib).empty() ? 0.0 : *decimalNumber(hostCacheGib);
     if (ok(SettingsField::CopyCorpusMib))
         s.copyCorpusMib = trimmed(copyCorpusMib).empty() ? 0 : static_cast<int>(*wholeNumber(copyCorpusMib));
+    s.kvDiskDir = kvDisk ? kvDiskFolder() : std::string();
+    // A size the server takes, or none; anything else (typed, then the
+    // switch turned off) keeps what `base` has, as the n-gram page cache.
+    if (const std::optional<double> gib = decimalNumber(kvDiskGib); trimmed(kvDiskGib).empty())
+        s.kvDiskGib = 0;
+    else if (gib && *gib > 0 && *gib <= L::kKvDiskGibMax)
+        s.kvDiskGib = *gib;
     s.qsaKey16 = qsaKey16;
     optional(SettingsField::Snapshots, snapshots, s.snapshots);
     s.tablesGpu = tablesGpu;
@@ -623,25 +648,16 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
     s.promptSliceMs = sliceOf(promptSlices, promptSliceMs);
     s.agentSliceMs = sliceOf(agentSlices, agentSliceMs);
     s.ultra = ultra;
-    s.gdn16 = gdn16;
-    // An acceptance the server takes, as it is given it, or none; anything
-    // else (typed, then Ultra mode turned off) keeps what `base` has.
-    const auto acceptance = [](const std::string& text, std::string& target) {
-        if (trimmed(text).empty())
-            target.clear();
-        else if (const std::optional<std::string> taken = L::ultraAcceptOf(text))
-            target = *taken;
-    };
-    acceptance(ultraAccept, s.ultraAccept);
-    acceptance(ultraAcceptSampled, s.ultraAcceptSampled);
-    s.k8Tma = k8Tma;
-    s.qfuse = qfuse;
-    s.pickParts = pickParts;
+    s.ultraParts = ultraParts;
     return s;
 }
 
 const char* SettingsForm::optionOf(SettingsField field)
 {
+    // What each part's switch exists to say: that part off under Ultra
+    // mode.
+    if (const std::optional<UltraPart> part = ultraPartOf(field))
+        return kUltraParts[static_cast<size_t>(*part)].offOption;
     switch (field) {
     case SettingsField::AllowedHosts: return "--allowed-host";
     case SettingsField::TrustedOrigins: return "--trusted-origin";
@@ -660,6 +676,9 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::CopyWide: return "--copy-wide";
     case SettingsField::SnapStride: return "--snap-stride";
     case SettingsField::HostCacheGib: return "--host-cache-gib";
+    case SettingsField::KvOnDemand: return "--kv-on-demand";
+    case SettingsField::KvDisk: return "--kv-disk-dir";
+    case SettingsField::KvDiskGib: return "--kv-disk-gib";
     case SettingsField::CopyCorpusMib: return "--copy-corpus";
     case SettingsField::QsaKey16: return "--qsa-key16";
     case SettingsField::Snapshots: return "--snapshots";
@@ -670,13 +689,6 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::PromptSliceMs: return "--prompt-slice-ms";
     case SettingsField::AgentSliceMs: return "--agent-slice-ms";
     case SettingsField::Ultra: return "--ultra";
-    // What its switch exists to say: the 32-bit state under Ultra mode.
-    case SettingsField::Gdn16: return "--no-gdn16";
-    case SettingsField::UltraAccept: return "--ultra-accept";
-    case SettingsField::UltraAcceptSampled: return "--ultra-accept-sampled";
-    case SettingsField::K8Tma: return "--no-k8-tma";
-    case SettingsField::Qfuse: return "--no-qfuse";
-    case SettingsField::PickParts: return "--no-pick-parts";
     default: return "";
     }
 }
@@ -686,20 +698,34 @@ const std::vector<SettingsField>& SettingsForm::allFields()
     static const std::vector<SettingsField> fields = {
         SettingsField::Port,           SettingsField::Lan,          SettingsField::ApiKey,
         SettingsField::AllowedHosts,   SettingsField::TrustedOrigins, SettingsField::Ctx,
-        SettingsField::Slots,          SettingsField::KvGib,        SettingsField::Snapshots,
+        SettingsField::Slots,          SettingsField::KvGib,        SettingsField::KvOnDemand,
+        SettingsField::Snapshots,
         SettingsField::TablesGpu,      SettingsField::NgramSsd,     SettingsField::NgramCacheMib,
         SettingsField::W4,             SettingsField::W4File,
         SettingsField::PromptK8,       SettingsField::PromptChunk,  SettingsField::Kv8,
         SettingsField::PromptK8Min,    SettingsField::CopyWide,     SettingsField::SnapStride,
-        SettingsField::HostCacheGib,   SettingsField::CopyCorpusMib, SettingsField::QsaKey16,
+        SettingsField::HostCacheGib,   SettingsField::KvDisk,       SettingsField::KvDiskGib,
+        SettingsField::CopyCorpusMib,  SettingsField::QsaKey16,
         SettingsField::PromptSliceMs,  SettingsField::AgentSliceMs, SettingsField::Ultra,
-        SettingsField::Gdn16,          SettingsField::UltraAccept,  SettingsField::UltraAcceptSampled,
-        SettingsField::K8Tma,          SettingsField::Qfuse,        SettingsField::PickParts,
+        SettingsField::UltraAccept,    SettingsField::UltraAcceptSampled, SettingsField::Gdn16,
         SettingsField::Images,         SettingsField::ImageFetch,   SettingsField::ImageFetchPrivate,
         SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib, SettingsField::ThinkingLoop,
         SettingsField::AnswerRoom,     SettingsField::Alias,        SettingsField::UnknownCallsAsText,
     };
     return fields;
+}
+
+std::optional<UltraPart> SettingsForm::ultraPartOf(SettingsField field)
+{
+    for (size_t i = 0; i < kUltraPartCount; ++i)
+        if (kUltraFields[i] == field)
+            return static_cast<UltraPart>(i);
+    return std::nullopt;
+}
+
+SettingsField SettingsForm::fieldOf(UltraPart part)
+{
+    return kUltraFields[static_cast<size_t>(part)];
 }
 
 namespace {

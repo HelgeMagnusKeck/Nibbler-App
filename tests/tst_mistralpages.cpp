@@ -13,6 +13,7 @@
 #include "NibblerTest.h"
 
 #include "app/MainWindow.h"
+#include "app/MemoryBar.h"
 #include "app/MistralSettingsPage.h"
 #include "app/HomePage.h"
 #include "app/MistralSetupCards.h"
@@ -25,6 +26,7 @@
 #include "core/MainThread.h"
 #include "core/settings/SettingsManager.h"
 #include "core/utils/Sha256.h"
+#include "core/utils/WideString.h"
 #include "server/ConsoleProgram.h"
 #include "server/ServerLayout.h"
 #include "theme/ThemeManager.h"
@@ -33,8 +35,12 @@
 #include "widgets/Label.h"
 #include "widgets/NavigationView.h"
 #include "widgets/PushButton.h"
+#include "widgets/ScrollArea.h"
 #include "widgets/StepIndicator.h"
+#include "widgets/TextField.h"
+#include "widgets/ToggleSwitch.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -175,10 +181,16 @@ struct MistralGitHub {
 };
 
 // Hugging Face with a small Mistral checkpoint at /<repo>/resolve/<commit>/<path>,
-// and the manifest of it.
+// and the manifest of it; beside it, at its own repository, a small 4-bit
+// side file and its manifest.
 struct MistralHub {
     std::map<std::string, std::string> files;
     ModelManifest manifest;
+    std::string trunk4 = std::string(5000, 't');
+    ModelManifest trunk4Manifest;
+    // The requests for the checkpoint's files and for the side file.
+    std::atomic<int> modelHits { 0 };
+    std::atomic<int> trunk4Hits { 0 };
     // Set: every file waits until it is cleared.
     std::atomic<bool> held { false };
     std::unique_ptr<LoopbackHttpServer> server;
@@ -189,8 +201,9 @@ struct MistralHub {
         server.reset();
     }
 
-    // `wrongHash`: the manifest's hash of the shard is not its bytes'.
-    explicit MistralHub(bool wrongHash = false)
+    // `wrongHash`: the manifest's hash of the shard is not its bytes';
+    // `wrongTrunk4`: nor the side file's.
+    explicit MistralHub(bool wrongHash = false, bool wrongTrunk4 = false)
     {
         files["params.json"] = R"({"dim": 4096})";
         files["tekken.json"] = R"({"config": {}})";
@@ -209,10 +222,26 @@ struct MistralHub {
             file.path = name;
             manifest.files.push_back(file);
         }
+        trunk4Manifest.format = 1;
+        ModelFile side;
+        side.dir = MistralModel::kTrunk4Dir;
+        side.name = MistralModel::kTrunk4Name;
+        side.size = static_cast<int64_t>(trunk4.size());
+        side.sha256 = wrongTrunk4 ? std::string(64, 'a') : Sha256::hex(trunk4.data(), trunk4.size());
+        side.repo = MistralModel::kTrunk4Repo;
+        side.commit = MistralModel::kTrunk4Commit;
+        side.path = MistralModel::kTrunk4Name;
+        trunk4Manifest.files.push_back(side);
         server = std::make_unique<LoopbackHttpServer>([this](const LoopbackHttpServer::Request& request) {
             while (held)
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             LoopbackHttpServer::Reply reply;
+            if (request.path == std::string("/") + MistralModel::kTrunk4Repo + "/resolve/" + MistralModel::kTrunk4Commit
+                                    + "/" + MistralModel::kTrunk4Name) {
+                ++trunk4Hits;
+                reply.body = trunk4;
+                return reply;
+            }
             const std::string prefix = std::string("/") + MistralModel::kRepo + "/resolve/" + MistralModel::kCommit + "/";
             const auto found = request.path.rfind(prefix, 0) == 0 ? files.find(request.path.substr(prefix.size()))
                                                                   : files.end();
@@ -220,6 +249,7 @@ struct MistralHub {
                 reply.status = 404;
                 return reply;
             }
+            ++modelHits;
             reply.body = found->second;
             return reply;
         });
@@ -228,6 +258,7 @@ struct MistralHub {
     void serve(ServerController& controller) const
     {
         controller.setMistralManifest(manifest);
+        controller.setMistralTrunk4Manifest(trunk4Manifest);
         controller.setMistralModelBaseUrl(server->url(""));
     }
 };
@@ -465,6 +496,9 @@ NIBBLER_TEST_CASE(theMistralSetupChecksBothFoldersBeforeItKeepsThem)
     NIBBLER_VERIFY(contains(mistral->modelText(), "1 file"));
     NIBBLER_VERIFY(!mistral->modelChoiceOpen());
     NIBBLER_VERIFY(page.canGoOn());
+    // The 4-bit trunk is the user's to tick, its side file's size beside it.
+    NIBBLER_VERIFY(!mistral->trunk4Ticked());
+    NIBBLER_VERIFY(contains(mistral->trunk4Text(), "Faster writing, a little less exact. Downloads "));
 
     // Next: kept where they are, the setup marked done; the Qwen server has
     // no model here, so Mistral 5 Nano is the active model already.
@@ -477,6 +511,8 @@ NIBBLER_TEST_CASE(theMistralSetupChecksBothFoldersBeforeItKeepsThem)
     NIBBLER_COMPARE(two.settings.server()->mistralServerFolder(), two.nanoFolder);
     NIBBLER_COMPARE(two.settings.server()->mistralModelFolder(), two.nanoModel);
     NIBBLER_COMPARE(fixture.controller.kind(), ServerKind::Mistral);
+    NIBBLER_VERIFY(!fixture.controller.mistralSettings().trunk4);
+    NIBBLER_VERIFY(!Paths::isFile(fixture.controller.mistralTrunk4File()));
     // Done: no choice of active model (the Qwen model is not there), what
     // Mistral 5 Nano takes of the memory said instead of a check.
     page.activateLayout();
@@ -692,6 +728,124 @@ NIBBLER_TEST_CASE(aDownloadedShardWithTheWrongHashIsNotKept)
     NIBBLER_VERIFY(two.settings.server()->mistralModelFolder().empty());
 }
 
+// The 4-bit trunk's tick while the model's files download: its side file
+// waits for them and follows by itself, into the Mistral server's own
+// folder, not the model's; the one cache vouches for both.
+NIBBLER_TEST_CASE(theFourBitTicksSideFileFollowsTheModelsDownload)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    MistralHub hub;
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    // The cards' widgets outlive the cards, as on the setup page.
+    Widget parent;
+    MistralSetupCards cards(&controller, two.settings.server(), nullptr);
+    cards.buildModelCard(&parent);
+    cards.reset();
+    NIBBLER_VERIFY(!cards.trunk4Ticked());
+    NIBBLER_VERIFY(!cards.trunk4Ok());
+    NIBBLER_VERIFY(contains(cards.trunk4Text(), "Downloads "));
+    const std::string target = cards.downloadTarget();
+
+    hub.held = true;
+    cards.downloadModel();
+    NIBBLER_VERIFY(controller.mistralModelInstallRunning());
+    cards.useTrunk4(true);
+    NIBBLER_VERIFY(cards.trunk4Ticked());
+    NIBBLER_VERIFY(cards.trunk4Queued());
+    NIBBLER_VERIFY(!controller.mistralTrunk4InstallRunning());
+    NIBBLER_VERIFY(contains(cards.trunk4Text(), "once the other download is done"));
+    hub.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return cards.trunk4Ok() && !cards.trunk4Queued() && !controller.installing(); }));
+    NIBBLER_VERIFY(cards.modelOk());
+    NIBBLER_VERIFY(cards.modelReady());
+    const std::string side = controller.mistralRoot() + "/models/trunk4/trunk-nvfp4.safetensors";
+    NIBBLER_COMPARE(controller.mistralTrunk4File(), side);
+    NIBBLER_COMPARE(fileText(side), hub.trunk4);
+    NIBBLER_VERIFY(!Paths::isFile(target + "/" + MistralModel::kTrunk4Name));
+    NIBBLER_VERIFY(controller.inspectMistralModel(target).complete());
+    NIBBLER_VERIFY(contains(cards.trunk4Text(), "Its side file is downloaded."));
+
+    // Unticked and ticked again: nothing more to fetch.
+    const int hits = hub.trunk4Hits.load();
+    cards.useTrunk4(false);
+    cards.useTrunk4(true);
+    NIBBLER_VERIFY(!controller.installing());
+    NIBBLER_VERIFY(cards.modelReady());
+    NIBBLER_COMPARE(hub.trunk4Hits.load(), hits);
+}
+
+// Ticked with the model's files in a folder of the user's: only the side
+// file downloads, the Models step waits for it, and its Next turns the
+// 4-bit trunk on with that file.
+NIBBLER_TEST_CASE(theFourBitTickWithAModelFolderDownloadsOnlyTheSideFile)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    MistralHub hub;
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    ServerController& controller = fixture.controller;
+    hub.serve(controller);
+    MistralSetupCards* mistral = page.mistral();
+    page.tick(ServerKind::Qwen, false);
+    page.tick(ServerKind::Mistral, true);
+    page.clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    page.clickNext();
+    mistral->useServerFolder(two.nanoFolder);
+    NIBBLER_VERIFY(runUntil([&] { return mistral->serverReady(); }));
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ModelStep);
+    mistral->useModelFolder(two.nanoModel);
+    NIBBLER_VERIFY(mistral->modelOk());
+    NIBBLER_VERIFY(page.canGoOn());
+    NIBBLER_VERIFY(!mistral->trunk4Ticked());
+
+    hub.held = true;
+    mistral->useTrunk4(true);
+    NIBBLER_VERIFY(controller.mistralTrunk4InstallRunning());
+    NIBBLER_VERIFY(!page.canGoOn());
+    NIBBLER_VERIFY(contains(page.waitingText(), "Wait for the 4-bit side file"));
+    hub.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing() && page.canGoOn(); }));
+    NIBBLER_COMPARE(hub.modelHits.load(), 0);
+    NIBBLER_VERIFY(hub.trunk4Hits.load() >= 1);
+    NIBBLER_VERIFY(!std::filesystem::exists(Paths::toFsPath(controller.mistralRoot() + "/models/" + MistralModel::kDir)));
+    NIBBLER_COMPARE(fileText(controller.mistralTrunk4File()), hub.trunk4);
+
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::DoneStep);
+    NIBBLER_COMPARE(two.settings.server()->mistralModelFolder(), two.nanoModel);
+    const MistralSettings kept = controller.mistralSettings();
+    NIBBLER_VERIFY(kept.trunk4);
+    NIBBLER_COMPARE(kept.trunk4File, Paths::toNative(controller.mistralTrunk4File()));
+}
+
+// A side file whose bytes are not the pinned SHA-256's is not kept: the
+// tick goes off again and says why.
+NIBBLER_TEST_CASE(aSideFileWithTheWrongHashUnticksTheFourBitTrunk)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    MistralHub hub(false, true);
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    // The cards' widgets outlive the cards, as on the setup page.
+    Widget parent;
+    MistralSetupCards cards(&controller, two.settings.server(), nullptr);
+    cards.buildModelCard(&parent);
+    cards.reset();
+    cards.useTrunk4(true);
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    NIBBLER_VERIFY(!cards.trunk4Ticked());
+    NIBBLER_VERIFY(!cards.trunk4Ok());
+    NIBBLER_VERIFY(contains(cards.trunk4Text(), "its sha256 differs"));
+    NIBBLER_VERIFY(!Paths::isFile(controller.mistralTrunk4File()));
+    NIBBLER_VERIFY(!Paths::isFile(controller.mistralTrunk4File() + ".part"));
+}
+
 // One job at a time: a download asked for while another job runs waits
 // for it and starts by itself -- the Mistral model's behind the Mistral
 // server's install, the Qwen model's behind the Mistral model's download.
@@ -733,6 +887,12 @@ NIBBLER_TEST_CASE(aSecondJobWaitsForTheFirstAndStartsByItself)
     // model's folder asked for meanwhile: it waits, then goes in.
     page.clickNext();
     NIBBLER_COMPARE(page.currentStep(), SetupPage::ModelStep);
+    // The first download's copy gone: the second fetches its files, and so
+    // waits on the hold, rather than linking them in a moment (which ended
+    // it, now and then, before the Qwen model's folder was asked for).
+    std::error_code removed;
+    std::filesystem::remove_all(Paths::toFsPath(controller.mistralRoot() + "/models/" + MistralModel::kDir), removed);
+    NIBBLER_VERIFY(!removed);
     mistral->changeModel(true);
     mistral->useDownloadFolder(two.path() + "/Other");
     hub.held = true;
@@ -1248,17 +1408,14 @@ NIBBLER_TEST_CASE(theSettingsPageChecksAndSavesTheStartOptions)
     NIBBLER_COMPARE(page.form(), controller.mistralSettings());
     NIBBLER_VERIFY(!page.canSave());
 
-    // The Qwen server's port: refused, said under the row.
-    page.typeInto("port", std::to_string(two.qwenPort));
+    // The network is Home's: no rows of it here.
+    for (const char* field : { "port", "listen", "apiKey", "allowedHosts", "trustedOrigins" })
+        NIBBLER_VERIFY(!page.hasRow(field));
+    // Not a number: refused, said under the row.
+    page.typeInto("mtp", "2x");
     NIBBLER_VERIFY(!page.canSave());
-    NIBBLER_VERIFY(page.rowInvalid("port"));
-    NIBBLER_VERIFY(contains(page.rowLine("port"), "the Qwen server's"));
-    // Not a number: refused.
-    page.typeInto("port", "80x");
-    NIBBLER_VERIFY(page.rowInvalid("port"));
-    NIBBLER_COMPARE(page.rowLine("port"), std::string("A whole number."));
-    page.typeInto("port", std::to_string(two.nanoPort));
-    NIBBLER_VERIFY(!page.rowInvalid("port"));
+    NIBBLER_VERIFY(page.rowInvalid("mtp"));
+    NIBBLER_COMPARE(page.rowLine("mtp"), std::string("A whole number."));
 
     // A row that only acts with another follows it.
     NIBBLER_VERIFY(page.rowEnabled("headScreen"));
@@ -1270,12 +1427,17 @@ NIBBLER_TEST_CASE(theSettingsPageChecksAndSavesTheStartOptions)
     page.switchTo("trunk4", false);
     page.typeInto("mtp", "2");
 
+    // A key saved on Home meanwhile: this page's save keeps it.
+    MistralSettings onHome = controller.mistralSettings();
+    onHome.apiKey = "secret";
+    NIBBLER_VERIFY(controller.saveMistralSettings(onHome));
     NIBBLER_VERIFY(page.canSave());
     NIBBLER_VERIFY(page.save());
     const MistralSettings kept = controller.mistralSettings();
     NIBBLER_VERIFY(!kept.head8);
     NIBBLER_COMPARE(kept.mtp, 2);
     NIBBLER_COMPARE(kept.port, two.nanoPort);
+    NIBBLER_COMPARE(kept.apiKey, std::string("secret"));
     NIBBLER_VERIFY(contains(page.stateText(), "Saved"));
 
     // Reset to defaults keeps the network; Discard takes the saved back.
@@ -1284,6 +1446,103 @@ NIBBLER_TEST_CASE(theSettingsPageChecksAndSavesTheStartOptions)
     NIBBLER_COMPARE(page.form().port, two.nanoPort);
     page.discard();
     NIBBLER_VERIFY(!page.form().head8);
+}
+
+// Home's Network part is the active server's, as the Mistral server's
+// settings page has no network rows: the Qwen server's settings.json, and
+// after the switch the Mistral server's port, key and host names as
+// Nibbler keeps them -- its port checked against the Qwen server's, the
+// host names a list joined by commas -- saved from there, settings.json
+// left as it is; a save on the settings page keeps them.
+NIBBLER_TEST_CASE(homesNetworkIsTheActiveServers)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    // As the build that takes the host names (--allowed-host).
+    writeText(two.nanoFolder + "/bin/fake-nano", "current");
+    two.settings.server()->setSetupDone(true);
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(two.installQwenModel(controller));
+    HomePage home(&controller, two.settings.server(), nullptr, nullptr);
+    std::vector<TextField*> boxes;
+    collect(&home, boxes);
+    // Without the App card's switch: the local network's, then the Setup
+    // card's.
+    std::vector<ToggleSwitch*> toggles;
+    collect(&home, toggles);
+    std::vector<ExpanderHeader*> heads;
+    collect(&home, heads);
+    ExpanderHeader* net = nullptr;
+    for (ExpanderHeader* head : heads) {
+        std::vector<Label*> labels;
+        collect(head, labels);
+        for (const Label* label : labels)
+            if (label->text() == "Network")
+                net = head;
+    }
+    NIBBLER_VERIFY(net != nullptr);
+    NIBBLER_COMPARE(boxes.size(), std::size_t(4));
+    NIBBLER_COMPARE(toggles.size(), std::size_t(2));
+    if (!net || boxes.size() != 4 || toggles.size() != 2)
+        return;
+    TextField* port = boxes[0];
+    TextField* key = boxes[1];
+    TextField* hosts = boxes[2];
+    ToggleSwitch* lan = toggles[0];
+    const auto type = [](TextField* box, const std::string& text) {
+        box->setText(text);
+        box->textEdited.emit(text);
+    };
+    net->setOpen(true);
+    NIBBLER_COMPARE(port->text(), std::to_string(two.qwenPort));
+
+    // Switched: the Mistral server's, the part still on show.
+    NIBBLER_VERIFY(controller.switchTo(ServerKind::Mistral));
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_VERIFY(shown(port, &home));
+    NIBBLER_COMPARE(port->text(), std::to_string(two.nanoPort));
+    NIBBLER_VERIFY(hosts->isEnabled());
+
+    const std::string qwenFile = ServerLayout(two.qwenRoot).settingsFile();
+    const std::string qwenBefore = fileText(qwenFile);
+    // The Qwen server's port: refused, said under the row.
+    type(port, std::to_string(two.qwenPort));
+    NIBBLER_VERIFY(port->isInvalid());
+    NIBBLER_VERIFY(labelShown(&home, "the Qwen server's"));
+    PushButton* save = shownButton(&home, "Save");
+    NIBBLER_VERIFY(save != nullptr);
+    if (!save)
+        return;
+    NIBBLER_VERIFY(!save->isEnabled());
+    type(port, std::to_string(two.nanoPort));
+    NIBBLER_VERIFY(!port->isInvalid());
+    type(hosts, " box.local, ,*");
+    lan->setOn(true);
+    NIBBLER_VERIFY(labelShown(&home, "Without a key, anyone on your network can use the server."));
+    type(key, "secret");
+    NIBBLER_VERIFY(save->isEnabled());
+    save->clicked.emit();
+    const MistralSettings kept = controller.mistralSettings();
+    NIBBLER_COMPARE(kept.port, two.nanoPort);
+    NIBBLER_COMPARE(kept.listen, std::string("0.0.0.0"));
+    NIBBLER_COMPARE(kept.apiKey, std::string("secret"));
+    NIBBLER_COMPARE(kept.allowedHosts, (std::vector<std::string> { "box.local", "*" }));
+    NIBBLER_COMPARE(hosts->text(), std::string("box.local, *"));
+    NIBBLER_VERIFY(labelShown(&home, "Saved."));
+    NIBBLER_VERIFY(!save->isEnabled());
+    NIBBLER_COMPARE(fileText(qwenFile), qwenBefore);
+
+    // The settings page's save keeps them.
+    MistralSettingsPage page(&controller);
+    page.typeInto("mtp", "2");
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(controller.mistralSettings().apiKey, std::string("secret"));
+    NIBBLER_COMPARE(controller.mistralSettings().allowedHosts, kept.allowedHosts);
 }
 
 // The context and the requests at once on sliders, as the Qwen server's
@@ -1346,49 +1605,82 @@ NIBBLER_TEST_CASE(theContextAndTheRequestsAtOnceAreSliders)
     NIBBLER_COMPARE(page.sliderValue("slots"), 31);
 }
 
-// The TMA prompt tiles' switch: on by default, greyed where it does not
-// act (no 8-bit trunk, prompt rows not a scale per 32 values) and where
-// the server does not take --no-k8-tma (the stand-in as 0.4.8; fake-nano
-// saying k8tma: as the build of 2026-12-21).
-NIBBLER_TEST_CASE(theTmaSwitchFollowsThePromptRowsAndTheServer)
+// The TMA prompt tiles' switch is retired: no row for it, even with a
+// server that lists --no-k8-tma (fake-nano saying k8tma: the build of
+// 2026-12-21) and an older App's "k8Tma": false kept; that key changes
+// nothing on the page and goes with the next save.
+NIBBLER_TEST_CASE(thePageHasNoTmaSwitch)
 {
-    for (const bool newer : { false, true }) {
-        TwoServers two;
-        NIBBLER_VERIFY(two.ready);
-        two.setUpMistral();
-        if (newer)
-            writeText(two.nanoFolder + "/bin/fake-nano", "k8tma");
-        two.settings.server()->setServerKind("mistral");
-        ServerController controller(two.settings.server());
-        MistralSettingsPage page(&controller);
-        NIBBLER_VERIFY(page.form().k8Tma);
-        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
-        if (!newer) {
-            NIBBLER_VERIFY(!page.rowEnabled("k8Tma"));
-            NIBBLER_COMPARE(page.rowLine("k8Tma"), std::string("This server does not take --no-k8-tma."));
-            continue;
-        }
-        NIBBLER_VERIFY(page.rowEnabled("k8Tma"));
-        NIBBLER_VERIFY(contains(page.rowLine("k8Tma"), "reads 2-3 % slower"));
-        page.typeInto("promptA8", "1");
-        NIBBLER_VERIFY(!page.rowEnabled("k8Tma"));
-        page.typeInto("promptA8", "2");
-        NIBBLER_VERIFY(page.rowEnabled("k8Tma"));
-        page.switchTo("trunk8", false);
-        NIBBLER_VERIFY(!page.rowEnabled("k8Tma"));
-        page.switchTo("trunk8", true);
-        NIBBLER_VERIFY(page.rowEnabled("k8Tma"));
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    writeText(two.nanoFolder + "/bin/fake-nano", "k8tma");
+    two.settings.server()->setServerKind("mistral");
+    const std::string kept = two.settings.server()->mistralOptions();
+    two.settings.server()->setMistralOptions("{\"k8Tma\":false," + kept.substr(1));
+    ServerController controller(two.settings.server());
+    MistralSettingsPage page(&controller);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_VERIFY(controller.serverOptions().supports("--no-k8-tma"));
+    NIBBLER_VERIFY(page.hasRow("promptA8"));
+    NIBBLER_VERIFY(page.rowEnabled("promptA8"));
+    NIBBLER_VERIFY(!page.hasRow("k8Tma"));
+    NIBBLER_COMPARE(page.form(), MistralSettings::fromJson(kept));
+    NIBBLER_VERIFY(!page.canSave());
 
-        // Off, saved: kept in the application's settings (the command
-        // line: tst_mistralserver).
-        page.switchTo("k8Tma", false);
-        NIBBLER_VERIFY(page.canSave());
-        NIBBLER_VERIFY(page.save());
-        NIBBLER_VERIFY(!controller.mistralSettings().k8Tma);
-        NIBBLER_VERIFY(contains(two.settings.server()->mistralOptions(), "\"k8Tma\":false"));
-        // Reset to defaults: on again.
-        page.resetToDefaults();
-        NIBBLER_VERIFY(page.form().k8Tma);
+    page.switchTo("kv8", false);
+    NIBBLER_VERIFY(page.canSave());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!contains(two.settings.server()->mistralOptions(), "k8Tma"));
+    NIBBLER_VERIFY(contains(two.settings.server()->mistralOptions(), "\"kv8\":false"));
+}
+
+// Every card of the page opens and closes on its header, as the Qwen
+// page's do: all open at first; closed, its rows are hidden, the header
+// stays; opened again, they are back.
+NIBBLER_TEST_CASE(everyCardOpensAndClosesOnItsHeader)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setServerKind("mistral");
+    ServerController controller(two.settings.server());
+    MistralSettingsPage page(&controller);
+    std::vector<ExpanderHeader*> headers;
+    const auto collect = [&](const auto& self, Widget* widget) -> void {
+        if (auto* head = dynamic_cast<ExpanderHeader*>(widget))
+            headers.push_back(head);
+        for (Widget* child : widget->children())
+            self(self, child);
+    };
+    collect(collect, &page);
+    // Memory, then Configuration, Thinking, Pictures, Compatibility and
+    // Performance, the Qwen server's page's order: one header each.
+    std::vector<std::string> titles;
+    for (ExpanderHeader* head : headers) {
+        std::string title;
+        const auto first = [&](const auto& self, Widget* widget) -> void {
+            if (auto* label = dynamic_cast<Label*>(widget); label && title.empty())
+                title = label->text();
+            for (Widget* child : widget->children())
+                self(self, child);
+        };
+        first(first, head);
+        titles.push_back(title);
+    }
+    if (!titles.empty() && titles.front() == "Memory")
+        titles.erase(titles.begin());
+    NIBBLER_COMPARE(titles, (std::vector<std::string> { "Configuration", "Thinking", "Pictures", "Compatibility",
+                                                        "Performance" }));
+    for (ExpanderHeader* head : headers) {
+        NIBBLER_VERIFY(head->isOpen());
+        const std::vector<Widget*>& parts = head->parentWidget()->children();
+        NIBBLER_VERIFY(parts.size() >= 2);
+        head->setOpen(false);
+        for (Widget* part : parts)
+            NIBBLER_COMPARE(part->isHidden(), part != head);
+        head->setOpen(true);
+        NIBBLER_VERIFY(!parts.back()->isHidden());
     }
 }
 
@@ -1396,7 +1688,7 @@ NIBBLER_TEST_CASE(theTmaSwitchFollowsThePromptRowsAndTheServer)
 // (wide copy rounds below 16 copy drafts, the picture options with
 // pictures off, ...) and where the server's --help does not list it (the
 // stand-in as 0.4.8; fake-nano saying current: as the build of that
-// day). The host names as a list joined by commas.
+// day).
 NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
 {
     for (const bool newer : { false, true }) {
@@ -1418,8 +1710,7 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
         }
         for (const char* field : { "copyWide", "mtpAuto", "expertS2", "ctxStrict", "unknownCallsAsText", "vision",
                                    "imageFetch", "imageFetchPrivate", "imageSize", "imageCacheMib", "thinkingLoop",
-                                   "answerRoom", "alias", "buildInfo", "allowedHosts", "trustedOrigins",
-                                   "promptChunk" })
+                                   "answerRoom", "alias", "buildInfo", "promptChunk" })
             NIBBLER_VERIFY(page.rowEnabled(field));
         NIBBLER_VERIFY(contains(page.rowLine("copyWide"), "128 tokens"));
 
@@ -1463,7 +1754,6 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
         page.typeInto("imageCacheMib", "64");
         page.typeInto("thinkingLoop", "0");
         page.typeInto("alias", "nano");
-        page.typeInto("allowedHosts", " box.local, ,*");
         NIBBLER_VERIFY(page.canSave());
         NIBBLER_VERIFY(page.save());
         const MistralSettings kept = controller.mistralSettings();
@@ -1475,14 +1765,143 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
         NIBBLER_COMPARE(kept.imageSize, std::optional<int>());
         NIBBLER_COMPARE(kept.thinkingLoop, std::optional<int>(0));
         NIBBLER_COMPARE(kept.alias, std::string("nano"));
-        NIBBLER_COMPARE(kept.allowedHosts, (std::vector<std::string> { "box.local", "*" }));
         // Shown again as kept.
         page.reload();
         NIBBLER_VERIFY(page.form() == kept);
         page.resetToDefaults();
         NIBBLER_VERIFY(!page.form().copyWide && page.form().expertS2 && page.form().vision);
-        NIBBLER_COMPARE(page.form().allowedHosts, kept.allowedHosts);
     }
+}
+
+// The 4-bit side file's button, beside its field: off with the 4-bit
+// trunk; Resume over a part of it; Cancel with a bar while it runs (the
+// field as it was after a cancel); once in, the field names it in the
+// Mistral server's own folder, the button says Downloaded and Save keeps
+// it; the field emptied, Use downloaded fills it without a download.
+NIBBLER_TEST_CASE(theSideFilesButtonDownloadsItAndFillsTheField)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setServerKind("mistral");
+    MistralHub hub;
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    {
+        MistralSettingsPage fresh(&controller);
+        NIBBLER_COMPARE(fresh.trunk4ButtonText(), std::string("Download"));
+        NIBBLER_VERIFY(!fresh.trunk4ButtonEnabled());
+    }
+    // A part of it there from before.
+    const std::string side = controller.mistralTrunk4File();
+    NIBBLER_COMPARE(side, controller.mistralRoot() + "/models/trunk4/trunk-nvfp4.safetensors");
+    writeText(side + ".part", hub.trunk4.substr(0, 1000));
+    MistralSettingsPage page(&controller);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_COMPARE(page.trunk4ButtonText(), std::string("Resume"));
+    NIBBLER_VERIFY(!page.trunk4ButtonEnabled());
+    page.switchTo("trunk4", true);
+    NIBBLER_VERIFY(page.trunk4ButtonEnabled());
+    NIBBLER_VERIFY(!page.trunk4ProgressShown());
+    NIBBLER_VERIFY(page.trunk4Status().empty());
+
+    hub.held = true;
+    page.clickTrunk4Button();
+    NIBBLER_VERIFY(controller.mistralTrunk4InstallRunning());
+    NIBBLER_COMPARE(page.trunk4ButtonText(), std::string("Cancel"));
+    NIBBLER_VERIFY(page.trunk4ButtonEnabled());
+    NIBBLER_VERIFY(page.trunk4ProgressShown());
+    NIBBLER_VERIFY(!page.trunk4Status().empty());
+    page.clickTrunk4Button();
+    hub.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    NIBBLER_VERIFY(page.form().trunk4File.empty());
+    NIBBLER_VERIFY(page.trunk4Status().empty());
+    NIBBLER_VERIFY(!page.trunk4ProgressShown());
+    NIBBLER_VERIFY(!Paths::isFile(side));
+
+    page.clickTrunk4Button();
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    NIBBLER_COMPARE(fileText(side), hub.trunk4);
+    NIBBLER_VERIFY(!Paths::isFile(side + ".part"));
+    NIBBLER_COMPARE(page.form().trunk4File, Paths::toNative(side));
+    NIBBLER_COMPARE(page.trunk4ButtonText(), std::string("Downloaded"));
+    NIBBLER_VERIFY(!page.trunk4ButtonEnabled());
+    NIBBLER_VERIFY(contains(page.trunk4Status(), "Save keeps its path"));
+    NIBBLER_VERIFY(page.canSave());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(controller.mistralSettings().trunk4);
+    NIBBLER_COMPARE(controller.mistralSettings().trunk4File, Paths::toNative(side));
+    NIBBLER_VERIFY(page.trunk4Status().empty());
+    NIBBLER_COMPARE(page.trunk4ButtonText(), std::string("Downloaded"));
+
+    const int hits = hub.trunk4Hits.load();
+    page.typeInto("trunk4File", "");
+    NIBBLER_COMPARE(page.trunk4ButtonText(), std::string("Use downloaded"));
+    NIBBLER_VERIFY(page.trunk4ButtonEnabled());
+    page.clickTrunk4Button();
+    NIBBLER_COMPARE(page.form().trunk4File, Paths::toNative(side));
+    NIBBLER_COMPARE(page.trunk4ButtonText(), std::string("Downloaded"));
+    NIBBLER_VERIFY(!controller.installing());
+    NIBBLER_COMPARE(hub.trunk4Hits.load(), hits);
+}
+
+// A downloaded side file whose SHA-256 is not the pinned one is deleted:
+// nothing in place, the field as it was, why under the row.
+NIBBLER_TEST_CASE(aSideFileWithTheWrongHashIsNotKept)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setServerKind("mistral");
+    MistralHub hub(false, true);
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    MistralSettingsPage page(&controller);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    page.switchTo("trunk4", true);
+    page.clickTrunk4Button();
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    const std::string side = controller.mistralTrunk4File();
+    NIBBLER_VERIFY(!Paths::isFile(side));
+    NIBBLER_VERIFY(!Paths::isFile(side + ".part"));
+    NIBBLER_VERIFY(page.form().trunk4File.empty());
+    NIBBLER_VERIFY(contains(page.trunk4Status(), "trunk-nvfp4.safetensors could not be installed"));
+    NIBBLER_VERIFY(contains(page.trunk4Status(), "its sha256 differs"));
+    NIBBLER_COMPARE(page.trunk4ButtonText(), std::string("Download"));
+    NIBBLER_VERIFY(page.trunk4ButtonEnabled());
+}
+
+// The field naming a file of the user's: hashed once, Downloaded where it
+// is the side file, Download where it only has its size.
+NIBBLER_TEST_CASE(aFieldNamingTheSideFileElsewhereSaysDownloaded)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setServerKind("mistral");
+    MistralHub hub;
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    MistralSettingsPage page(&controller);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    page.switchTo("trunk4", true);
+
+    const std::string mine = two.path() + "/mine/side.safetensors";
+    writeText(mine, hub.trunk4);
+    page.typeInto("trunk4File", Paths::toNative(mine));
+    NIBBLER_COMPARE(page.trunk4ButtonText(), std::string("Checking"));
+    NIBBLER_VERIFY(!page.trunk4ButtonEnabled());
+    NIBBLER_VERIFY(runUntil([&] { return page.trunk4ButtonText() == "Downloaded"; }));
+    NIBBLER_VERIFY(!page.trunk4ButtonEnabled());
+
+    const std::string other = two.path() + "/mine/other.safetensors";
+    writeText(other, std::string(hub.trunk4.size(), 'x'));
+    page.typeInto("trunk4File", Paths::toNative(other));
+    NIBBLER_VERIFY(runUntil([&] { return page.trunk4ButtonText() == "Download"; }));
+    NIBBLER_VERIFY(page.trunk4ButtonEnabled());
+    NIBBLER_COMPARE(hub.trunk4Hits.load(), 0);
+    NIBBLER_VERIFY(!Paths::isFile(controller.mistralTrunk4File()));
 }
 
 // The Qwen server's settings page over the Nano server (the application
@@ -1518,6 +1937,316 @@ NIBBLER_TEST_CASE(theQwenPagesUltraRowsAreOffForTheNanoServer)
     NIBBLER_VERIFY(page.row(SettingsField::Gdn16)->isHidden());
 }
 
+namespace {
+
+// The page's window, as far as it can tell: shown, so the page is too, and
+// it asks for plans.
+class TestRoot : public Widget
+{
+public:
+    TestRoot() { setIsWindow(true); }
+};
+
+bool hasEntry(const std::vector<std::string>& legend, const std::string& entry)
+{
+    return std::find(legend.begin(), legend.end(), entry) != legend.end();
+}
+
+} // namespace
+
+// A Mistral server whose --plan answers in the Qwen server's JSON with the
+// parts (fake-nano saying plan): the page shows the Memory card -- the
+// bars, the verdict, "After Save: ..." with the marks while the form
+// differs -- and under the context, the requests at once, the snapshots,
+// pictures and the MTP drafts what their part takes, all live.
+NIBBLER_TEST_CASE(aMistralServerWithAPlanShowsTheMemory)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    writeText(two.nanoFolder + "/bin/fake-nano", "plan");
+    two.settings.server()->setServerKind("mistral");
+    ServerController controller(two.settings.server());
+    TestRoot window;
+    MistralSettingsPage page(&controller, &window);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_VERIFY(controller.serverOptions().supports("--plan"));
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits"; }));
+    NIBBLER_COMPARE(page.memoryVerdict(), std::string("Fits this PC's memory"));
+    MemoryBar* gpu = page.memoryBar(0);
+    MemoryBar* ram = page.memoryBar(1);
+    NIBBLER_VERIFY(gpu && ram);
+    if (!gpu || !ram)
+        return;
+    NIBBLER_COMPARE(gpu->model().title, std::string("GPU memory"));
+    NIBBLER_VERIFY(hasEntry(gpu->legend(), "Conversation cache 0.5 GB"));
+    NIBBLER_VERIFY(hasEntry(gpu->legend(), "Pictures 1.5 GB"));
+    NIBBLER_VERIFY(hasEntry(ram->legend(), "Resume points 1.5 GB"));
+    NIBBLER_COMPARE(gpu->marker(), -1.0);
+    // As kept (TwoServers: 16K, 2 at once; the defaults: FP8 caches, 3
+    // snapshots a request, pictures, one MTP draft).
+    NIBBLER_COMPARE(page.memoryCost("ctx"), std::string("Takes 1.0 GB of GPU memory"));
+    NIBBLER_COMPARE(page.memoryCost("slots"), std::string("Takes 0.5 GB of GPU memory"));
+    NIBBLER_COMPARE(page.memoryCost("snapshots"), std::string("Takes 1.5 GB of RAM"));
+    NIBBLER_COMPARE(page.memoryCost("vision"), std::string("Takes 1.5 GB of GPU memory and 0.5 GB of RAM"));
+    NIBBLER_COMPARE(page.memoryCost("mtp"), std::string("Takes 0.3 GB of GPU memory"));
+    NIBBLER_COMPARE(page.memoryCost("kv8"), std::string());
+
+    // The context to 32K: half a GB more of the GPU's memory, after Save.
+    page.moveSlider("ctx", 2);
+    NIBBLER_COMPARE(page.form().ctx, 32768);
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "After Save: +0.5 GB GPU"; }));
+    NIBBLER_COMPARE(page.memoryCost("ctx"), std::string("Takes 1.5 GB of GPU memory"));
+    NIBBLER_VERIFY(gpu->marker() > 0);
+    // Pictures off: the vision tower and its pinned weights go.
+    page.switchTo("vision", false);
+    NIBBLER_VERIFY(runUntil([&] {
+        return page.memoryStatus() == "After Save: \xe2\x88\x92" "1.0 GB GPU, \xe2\x88\x92" "0.5 GB RAM";
+    }));
+    NIBBLER_COMPARE(page.memoryCost("vision"), std::string());
+    // No MTP drafts: the drafter's part goes.
+    page.typeInto("mtp", "0");
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryCost("mtp").empty(); }));
+    // Saved: no difference left.
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits"; }));
+    NIBBLER_COMPARE(gpu->marker(), -1.0);
+    NIBBLER_COMPARE(page.memoryCost("ctx"), std::string("Takes 1.5 GB of GPU memory"));
+}
+
+// A Mistral server without a plan of its own: one whose --plan answers
+// "no memory plan" (the 0.4.13 stand-in), and one whose --help lists no
+// --plan. No card, no lines under the rows; the form works as ever.
+NIBBLER_TEST_CASE(aMistralServerWithoutAPlanShowsNoMemory)
+{
+    for (const char* kind : { "current", "noplan" }) {
+        NIBBLER_DATA_ROW(kind);
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        two.setUpMistral();
+        writeText(two.nanoFolder + "/bin/fake-nano", kind);
+        two.settings.server()->setServerKind("mistral");
+        ServerController controller(two.settings.server());
+        TestRoot window;
+        MistralSettingsPage page(&controller, &window);
+        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+        const bool lists = std::string(kind) == "current";
+        NIBBLER_COMPARE(controller.serverOptions().supports("--plan"), lists);
+        if (lists) {
+            // It is asked, and says it has none.
+            NIBBLER_VERIFY(runUntil([&] {
+                return page.memoryPreview().formPlan().has_value() && !page.memoryPreview().busy();
+            }));
+            NIBBLER_VERIFY(!page.memoryPreview().formPlan()->hasParts);
+        } else {
+            runUntil([] { return false; }, 400);
+            NIBBLER_COMPARE(page.memoryPreview().runs(), 0);
+        }
+        NIBBLER_VERIFY(!page.memoryShown());
+        NIBBLER_VERIFY(page.memoryBar(0) == nullptr);
+        for (const char* field : { "ctx", "slots", "snapshots", "vision", "mtp" })
+            NIBBLER_COMPARE(page.memoryCost(field), std::string());
+        page.moveSlider("slots", 3);
+        runUntil([] { return false; }, 300);
+        NIBBLER_VERIFY(!page.memoryShown());
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(controller.mistralSettings().slots, 4);
+        NIBBLER_COMPARE(page.contextFit(), std::string());
+    }
+}
+
+namespace {
+
+void setVariable(const char* name, const char* value)
+{
+#ifdef _WIN32
+    SetEnvironmentVariableW(toWide(name).c_str(), value ? toWide(value).c_str() : nullptr);
+#else
+    if (value)
+        setenv(name, value, 1);
+    else
+        unsetenv(name);
+#endif
+}
+
+} // namespace
+
+// The server takes of the context what fits the GPU's memory: where the
+// plan of the form gives a request less than asked, a line under the
+// context says how much; where all of it fits, none. It follows the form.
+// The stand-in has room for 40,960 tokens, all requests together (as kept:
+// 16K, 2 at once, 20,480 a request: all of it).
+NIBBLER_TEST_CASE(theContextRowSaysWhatARequestGetsWhereLessFits)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    writeText(two.nanoFolder + "/bin/fake-nano", "plan");
+    two.settings.server()->setServerKind("mistral");
+    setVariable("FAKE_NIBBLER_ROOM", "40960");
+    ServerController controller(two.settings.server());
+    TestRoot window;
+    MistralSettingsPage page(&controller, &window);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    const auto settled = [&] { return !page.memoryPreview().busy() && page.memoryPreview().formCurrent(); };
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits" && settled(); }));
+    NIBBLER_COMPARE(page.memoryPreview().formPlan()->contextTokens, static_cast<int64_t>(16384));
+    NIBBLER_COMPARE(page.contextFit(), std::string());
+
+    // 32K at 2 at once: 20,480 a request.
+    page.moveSlider("ctx", 2);
+    NIBBLER_COMPARE(page.form().ctx, 32768);
+    NIBBLER_VERIFY(runUntil([&] {
+        return page.contextFit() == "With these settings: 20,480 tokens per request. Fewer requests at once leave more.";
+    }));
+    // One at a time: all of it fits.
+    page.moveSlider("slots", 0);
+    NIBBLER_COMPARE(page.form().slots, 1);
+    NIBBLER_VERIFY(runUntil([&] { return settled() && page.memoryPreview().formPlan()->contextTokens == 32768; }));
+    NIBBLER_COMPARE(page.contextFit(), std::string());
+    // 64K at one at a time: no fewer requests to suggest.
+    page.moveSlider("ctx", 3);
+    NIBBLER_VERIFY(runUntil([&] { return page.contextFit() == "With these settings: 40,960 tokens per request."; }));
+    setVariable("FAKE_NIBBLER_ROOM", nullptr);
+}
+
+// The shared attention cache, the experts in RAM and the drafts from
+// earlier requests: off where the server does not take them (the plan
+// stand-in, 0.4.13's options); with one that does, the experts follow the
+// sparse experts, the drafts the copy drafts. The shared cache's plan
+// names a pool for all requests, the line under the context says so; the
+// experts in RAM take what the plan says of the RAM.
+NIBBLER_TEST_CASE(theSharedCacheTheExpertsInRamAndTheEarlierDraftsFollowTheServer)
+{
+    for (const char* kind : { "plan", "pool" }) {
+        NIBBLER_DATA_ROW(kind);
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        two.setUpMistral();
+        writeText(two.nanoFolder + "/bin/fake-nano", kind);
+        two.settings.server()->setServerKind("mistral");
+        ServerController controller(two.settings.server());
+        TestRoot window;
+        MistralSettingsPage page(&controller, &window);
+        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+        const auto settled = [&] { return !page.memoryPreview().busy() && page.memoryPreview().formCurrent(); };
+        NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits" && settled(); }));
+        if (std::string(kind) == "plan") {
+            for (const char* field : { "kvPool", "expertsHostGib", "copyCorpusMib" })
+                NIBBLER_VERIFY(!page.rowEnabled(field));
+            NIBBLER_COMPARE(page.rowLine("kvPool"), std::string("This server does not take --kv-pool."));
+            NIBBLER_COMPARE(page.rowLine("expertsHostGib"), std::string("This server does not take --experts-host-gib."));
+            NIBBLER_COMPARE(page.rowLine("copyCorpusMib"), std::string("This server does not take --copy-corpus."));
+            continue;
+        }
+        for (const char* field : { "kvPool", "expertsHostGib", "copyCorpusMib" })
+            NIBBLER_VERIFY(page.rowEnabled(field));
+        NIBBLER_COMPARE(page.memoryCost("expertsHostGib"), std::string());
+        NIBBLER_COMPARE(page.contextFit(), std::string());
+
+        page.switchTo("moeSparse", false);
+        NIBBLER_VERIFY(!page.rowEnabled("expertsHostGib"));
+        page.switchTo("moeSparse", true);
+        NIBBLER_VERIFY(page.rowEnabled("expertsHostGib"));
+        page.typeInto("copy", "0");
+        NIBBLER_VERIFY(!page.rowEnabled("copyCorpusMib"));
+        page.typeInto("copy", "32");
+        NIBBLER_VERIFY(page.rowEnabled("copyCorpusMib"));
+        page.typeInto("copyCorpusMib", "5000");
+        NIBBLER_VERIFY(page.rowInvalid("copyCorpusMib"));
+        NIBBLER_VERIFY(!page.canSave());
+        page.typeInto("copyCorpusMib", "256");
+        NIBBLER_VERIFY(!page.rowInvalid("copyCorpusMib"));
+
+        // As kept: 16K, 2 at once, a pool a quarter more than both.
+        page.switchTo("kvPool", true);
+        NIBBLER_VERIFY(runUntil([&] {
+            return page.contextFit()
+                   == "With these settings: 40,960 tokens shared by the requests, up to 16,384 for one.";
+        }));
+        // One at a time shares with no one.
+        page.moveSlider("slots", 0);
+        NIBBLER_VERIFY(runUntil([&] { return settled() && page.memoryPreview().formPlan()->slots == 1; }));
+        NIBBLER_COMPARE(page.contextFit(), std::string());
+        page.moveSlider("slots", 1);
+        page.typeInto("expertsHostGib", "4");
+        NIBBLER_VERIFY(runUntil([&] { return page.memoryCost("expertsHostGib") == "Takes 4.0 GB of RAM"; }));
+
+        NIBBLER_VERIFY(page.canSave());
+        NIBBLER_VERIFY(page.save());
+        const MistralSettings kept = controller.mistralSettings();
+        NIBBLER_VERIFY(kept.kvPool);
+        NIBBLER_COMPARE(kept.expertsHostGib, 4);
+        NIBBLER_COMPARE(kept.copyCorpusMib, 256);
+        NIBBLER_COMPARE(kept.slots, 2);
+        page.resetToDefaults();
+        NIBBLER_VERIFY(!page.form().kvPool);
+        NIBBLER_COMPARE(page.form().expertsHostGib, 0);
+        NIBBLER_COMPARE(page.form().copyCorpusMib, 0);
+    }
+}
+
+// The info bar at the top of the Mistral server's page: nothing while
+// there is nothing to say -- no server and nothing saved, or the server
+// running on what is saved -- "Saved" after a save with no server
+// running, and "Restart now", its only button, while the server runs on
+// older settings; a save a server has taken up is no news once it stops.
+// Never "Change folders": they change through Home's setup.
+NIBBLER_TEST_CASE(theMistralPagesBarOnlyEverOffersARestart)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setServerKind("mistral");
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    MistralSettingsPage page(&controller);
+    NIBBLER_COMPARE(page.stateText(), std::string());
+    NIBBLER_COMPARE(page.stateAction(), std::string());
+
+    page.typeInto("mtp", "2");
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(page.stateText(), std::string("Saved Read by the server as it starts."));
+    NIBBLER_COMPARE(page.stateAction(), std::string());
+
+    // Running on what is saved: no bar.
+    controller.start();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    NIBBLER_COMPARE(page.stateText(), std::string());
+
+    // Saved while it runs: a restart.
+    page.typeInto("mtp", "3");
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(controller.restartNeeded());
+    NIBBLER_COMPARE(page.stateText(),
+                    std::string("Saved The server goes on with its old settings until it is restarted."));
+    NIBBLER_COMPARE(page.stateAction(), std::string("Restart now"));
+    // Saved back to what it runs with: nothing to say.
+    page.typeInto("mtp", "2");
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!controller.restartNeeded());
+    NIBBLER_COMPARE(page.stateText(), std::string());
+
+    // Restart now restarts it, on the settings saved; then no bar.
+    page.typeInto("mtp", "3");
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(page.stateAction(), std::string("Restart now"));
+    page.clickStateAction();
+    NIBBLER_VERIFY(controller.restarting());
+    NIBBLER_VERIFY(runUntil([&] {
+        return !controller.restarting() && controller.status().state == ServerState::Running;
+    }));
+    two.track(controller);
+    NIBBLER_VERIFY(!controller.restartNeeded());
+    NIBBLER_COMPARE(page.stateText(), std::string());
+    NIBBLER_VERIFY(contains(two.logOfMistral(), "--mtp [3]"));
+
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    NIBBLER_COMPARE(page.stateText(), std::string());
+}
+
 NIBBLER_TEST_CASE(theApplicationShowsTheMistralPagesForTheMistralServer)
 {
     TwoServers two;
@@ -1534,18 +2263,78 @@ NIBBLER_TEST_CASE(theApplicationShowsTheMistralPagesForTheMistralServer)
     for (int i = 0; i < count; ++i)
         NIBBLER_VERIFY(!nav->isItemHidden(i));
 
-    // The Mistral server: the W4 side file and the Model view leave the
-    // navigation, and the first settings section is its page.
+    // The Mistral server: the Model view leaves the navigation, and the
+    // settings' item is its page; the benchmark stays.
     NIBBLER_VERIFY(controller->setKind(ServerKind::Mistral));
-    NIBBLER_VERIFY(nav->isItemHidden(2));
+    NIBBLER_VERIFY(!nav->isItemHidden(2));
     NIBBLER_VERIFY(nav->isItemHidden(count - 1));
     nav->setSelectedIndex(1);
     NIBBLER_VERIFY(!app.mistralSettings()->isHidden());
+    NIBBLER_VERIFY(app.settingsPage()->isHidden());
 
     // Back to Qwen: all there again, its own settings page.
     NIBBLER_VERIFY(controller->setKind(ServerKind::Qwen));
     for (int i = 0; i < count; ++i)
         NIBBLER_VERIFY(!nav->isItemHidden(i));
     NIBBLER_VERIFY(app.mistralSettings()->isHidden());
+    NIBBLER_VERIFY(!app.settingsPage()->isHidden());
     app.shutdown();
+}
+
+// The navigation: Home, Model -- the server's settings, one page, the W4
+// side file a part of its Configuration card -- Benchmark and the Live
+// view; no W4 side file item. Home's "Open the W4 settings" and the Model
+// page's "Show the W4 file" lead to the Model page, from wherever the
+// window is, the W4 part opened and its header at the top of the rows.
+NIBBLER_TEST_CASE(theW4SettingsAreAPartOfTheModelPage)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    App fixture(two);
+    NibblerApp& app = *fixture.app;
+    NavigationView* nav = app.navigation();
+    const std::vector<std::string> items = { "Home", "Model", "Benchmark", "Live view" };
+    NIBBLER_COMPARE(nav->count(), static_cast<int>(items.size()));
+    for (int i = 0; i < nav->count() && i < static_cast<int>(items.size()); ++i)
+        NIBBLER_COMPARE(nav->itemText(i), items[static_cast<size_t>(i)]);
+    SettingsPage* page = app.settingsPage();
+    ExpanderHeader* head = page->w4Header();
+    NIBBLER_VERIFY(head != nullptr);
+    if (!head)
+        return;
+    NIBBLER_VERIFY(!head->isOpen());
+
+    // On show, as the user has it: the page scrolls to its top as it is
+    // shown, and the jump comes after.
+    app.start();
+    fixture.window.present();
+    NIBBLER_COMPARE(nav->selectedIndex(), 0);
+    ScrollArea* scroll = page->scrollArea();
+    const auto atTop = [&] {
+        return page->isVisible() && head->isOpen() && scroll->scrollPosition() > 0
+            && head->mapTo(scroll, Point(0, 0)).y == 0 && page->row(SettingsField::W4File)->isVisible();
+    };
+
+    // Home's "Open the W4 settings".
+    app.home()->w4FileRequested.emit();
+    NIBBLER_COMPARE(nav->selectedIndex(), 1);
+    NIBBLER_VERIFY(app.home()->isHidden());
+    NIBBLER_VERIFY(atTop());
+
+    // Closed again and left: the page's own button, from the benchmark.
+    head->setOpen(false);
+    nav->setSelectedIndex(2);
+    NIBBLER_VERIFY(!page->isVisible());
+    page->w4FileRequested.emit();
+    NIBBLER_COMPARE(nav->selectedIndex(), 1);
+    NIBBLER_VERIFY(atTop());
+
+    // On the page already, scrolled to its top: the same.
+    scroll->setScrollPosition(0);
+    page->w4FileRequested.emit();
+    NIBBLER_COMPARE(nav->selectedIndex(), 1);
+    NIBBLER_VERIFY(atTop());
+    fixture.window.hideWindow();
 }

@@ -14,9 +14,10 @@ namespace nibbler {
 // RAM for evicted conversations aside, an amount the user picks; the
 // prompt slices, both kinds, which trade one request's speed for the
 // others' and are a matter of how many run at once, not of what they do;
-// the copy corpus, which lets one user's speed hint at another's text; and
-// Ultra mode, which changes the written text: choices no preset makes for
-// the user). Custom is what any other mix of them is.
+// the copy corpus, which lets one user's speed hint at another's text; the
+// conversations kept on disk across a restart, which hold what users wrote;
+// and Ultra mode, which changes the written text: choices no preset makes
+// for the user). Custom is what any other mix of them is.
 enum class PerformancePreset {
     // The server's own defaults.
     Default,
@@ -44,6 +45,7 @@ enum class SettingsField {
     Ctx,
     Slots,
     KvGib,
+    KvOnDemand,
     Snapshots,
     TablesGpu,
     NgramSsd,
@@ -57,17 +59,19 @@ enum class SettingsField {
     CopyWide,
     SnapStride,
     HostCacheGib,
+    // The conversations kept across a restart (kvDiskDir), and the most
+    // their folder holds (kvDiskGib; its row shows only with the switch on).
+    KvDisk,
+    KvDiskGib,
     CopyCorpusMib,
     QsaKey16,
     PromptSliceMs,
     AgentSliceMs,
     Ultra,
-    Gdn16,
+    // Ultra mode's parts (kUltraParts, ultraPartOf()), a switch each.
     UltraAccept,
     UltraAcceptSampled,
-    K8Tma,
-    Qfuse,
-    PickParts,
+    Gdn16,
     Images,
     ImageFetch,
     ImageFetchPrivate,
@@ -104,6 +108,8 @@ struct SettingsForm {
     // The server sizes the cache; `kvGib` is kept for when it is off.
     bool kvAuto = true;
     std::string kvGib;
+    // The cache takes GPU memory as conversations need it (kvOnDemand).
+    bool kvOnDemand = false;
     // Resume points of the conversation cache; empty is the server's own
     // choice (snapshots).
     std::string snapshots;
@@ -140,6 +146,16 @@ struct SettingsForm {
     // GiB of Windows RAM for the conversations the GPU's cache evicts;
     // empty or 0 is off (hostCacheGib).
     std::string hostCacheGib;
+    // The cached conversations kept across a restart (kvDiskDir): the
+    // folder settings.json had, kept while the switch is on, as `listen` is
+    // kept while `lan` says the same of it; empty, or the switch turned on
+    // from off, is ServerLayout::defaultKvDiskDir(). The most it holds in
+    // GiB, empty for the server's own (kvDiskGib), kept while it is off.
+    bool kvDisk = false;
+    std::string kvDiskDir;
+    std::string kvDiskGib;
+    // The folder `kvDisk` saves to: the one kept, or the default one.
+    std::string kvDiskFolder() const;
     // MiB of RAM for the copy corpus, drafts from earlier requests; empty
     // or 0 is off (copyCorpusMib).
     std::string copyCorpusMib;
@@ -160,26 +176,10 @@ struct SettingsForm {
     // Not the presets': a choice about the text, not about the kind of
     // work.
     bool ultra = false;
-    // The linear attention's state in 16 bits (gdn16), as settings.json
-    // has it: empty for the server's own (16-bit with Ultra mode, else
-    // 32-bit). Its switch shows only under Ultra mode, on unless this is
-    // false; turned off it writes false, turned on it leaves the key out,
-    // and a file's true stays until the switch is touched (as promptK8's
-    // "on"). Kept while Ultra mode is off, as the n-gram page cache is
-    // with its table in memory.
-    std::optional<bool> gdn16;
-    // Ultra mode's acceptances as typed, "K,A" or "0"; empty for the
-    // server's own (ultraAccept, ultraAcceptSampled). Their rows show only
-    // under Ultra mode; kept while it is off, as gdn16 is.
-    std::string ultraAccept;
-    std::string ultraAcceptSampled;
-    // The kernel forms of 2026-12-21, each on by default; off goes back
-    // to the kernel before it (the same tokens, a little slower): k8Tma,
-    // qfuse and pickParts. Not the presets': a way back for a machine
-    // where one misbehaves, not a speed to choose.
-    bool k8Tma = true;
-    bool qfuse = true;
-    bool pickParts = true;
+    // Its parts, by UltraPart (ultraParts), each on by default. Their
+    // switches show only under Ultra mode; kept while it is off, as the
+    // n-gram page cache is with its table in memory.
+    UltraParts ultraParts = kAllUltraPartsOn;
     // ---- pictures ----
     bool images = true;
     bool imageFetch = true;
@@ -253,6 +253,10 @@ struct SettingsForm {
     static const char* optionOf(SettingsField field);
     // Every field, in the page's order.
     static const std::vector<SettingsField>& allFields();
+    // The part of Ultra mode a field's switch stands for; none for the
+    // other fields. And the other way round.
+    static std::optional<UltraPart> ultraPartOf(SettingsField field);
+    static SettingsField fieldOf(UltraPart part);
 
     // ---- the Performance card's presets ----
     // The preset the switches match; Custom for none.

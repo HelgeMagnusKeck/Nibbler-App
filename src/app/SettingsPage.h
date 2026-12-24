@@ -27,34 +27,36 @@ class TextField;
 class ToggleSwitch;
 class Window;
 
-// The server's settings, as Windows 11's Settings app lays a page out, one
-// section at a time -- today two: Model, with its cards Configuration,
-// Pictures, Thinking, Compatibility and Performance (the network's
-// settings are on Home, in its Server card), and W4 side file, with the
-// side file's switch, its state and its path, and the prompt options that
-// act only with it (greyed, their values kept, while it is off or not
-// there) -- each the page of
-// an item of the window's navigation pane (setSection()): the
-// section's name as the title, then its rows, each row a card with the
-// setting's name and a line on it at the left and its control at the
-// right edge. The Performance card's header has a drop-down of presets
-// (SettingsForm::performancePresets()) that sets its switches at once and
-// shows Custom for any other mix.
+// The server's settings, as Windows 11's Settings app lays a page out: the
+// page of the window's navigation item Model (kTitle), with its cards
+// Memory, Configuration, Thinking, Pictures, Compatibility and Performance
+// (the network's settings are on Home, in its Server card), each row a
+// part of its card with the setting's name and a line on it at the left
+// and its control at the right edge. Configuration's last part is the W4
+// side file's, a header that opens and closes as Home's Network part does
+// (closed at first): under it the side file's switch, its state and its
+// path, and the prompt options that act only with it (greyed, their
+// values kept, while it is off or not there). The Performance card's
+// header has a drop-down of presets (SettingsForm::performancePresets())
+// that sets its switches at once and shows Custom for any other mix.
 //
-//   Network
+//   Model
 //   Saved in C:\...\Nibbler\settings.json, read as the server starts.
 //   [ info bar: restart now, saved, not saved ]
 //   +-------------------------------------------------------------+
-//   | Port                                           [ 8085    ]  |
-//   | The server answers on http://127.0.0.1:8085.                |
+//   | Configuration                                          ^    |
+//   | Context length                           64K [====o====]    |
+//   | ...                                                         |
+//   | W4 side file                                           v    |
+//   | The 4-bit side file and the prompt options that need it     |
 //   +-------------------------------------------------------------+
 //   ...
 //   -----------------------------------------------------------------
 //   [Reset to defaults]                  [Discard changes] [ Save ]
 //
-// The sections are one form: what is typed in one stays as another is
-// shown, and Save, Discard changes and Reset to defaults are for all of
-// them; Reset to defaults is the page's only way back to the defaults.
+// The page is one form: Save, Discard changes and Reset to defaults are
+// for all of its cards; Reset to defaults is the page's only way back to
+// the defaults.
 // What is typed is checked as it is typed against what the server takes
 // (SettingsForm); a row says what is wrong under it, and Save waits until
 // nothing is. Save writes settings.json
@@ -68,29 +70,32 @@ class Window;
 // Above the rows, the Memory card: what a start with the settings would
 // take of this PC's memory, from the installed server's dry run
 // (`nibbler --plan`, servers from 0.4.3) -- a bar of the GPU's memory and
-// one of the pinned memory the GPU maps (one bar on unified memory), the
-// verdict, and the resume points. A change in the form asks the dry run
+// one of the pinned memory the GPU maps (one bar on unified memory) and
+// the verdict. A change in the form asks the dry run
 // again in the background (MemoryPreview) and shows the bars as they would
 // be after Save, with the difference from the settings saved, as soon as
-// a plan comes -- while a slider is still being dragged. Once the card's
-// bars have scrolled out of sight (or the card is closed), smaller copies
-// of them stay under the page's heading, so a setting far down the page
-// shows what it does as it changes.
+// a plan comes -- while a slider is still being dragged. The card has the
+// Mistral server's page's parts: its header's state, the verdict with its
+// lines, the bars. Once the open card's bars have scrolled out of sight,
+// smaller copies of them stay under the page's heading, so a setting far
+// down the page shows what it does as it changes; a closed card shows
+// none. A row whose part the plan names (the
+// context, the cache, the resume points, the tables, pictures, ...) says
+// under its note what that part takes, from the same plan.
 class SettingsPage : public Widget
 {
 public:
+    // The page's name, its title and its item in the navigation, and the
+    // 16 px icon it has there.
+    static constexpr const char* kTitle = "Model";
+    static constexpr const char* kIcon = ":/nibbler/icons/model.svg";
+
     SettingsPage(ServerController* controller, Window* owner, Widget* parent = nullptr);
 
-    // The sections, in the order the navigation lists them: their names,
-    // and the 16 px icon each has there.
-    int sectionCount() const { return static_cast<int>(m_groups.size()); }
-    std::string sectionTitle(int index) const;
-    std::string sectionIcon(int index) const;
-    // The section shown, its rows scrolled to the top.
-    int section() const { return m_section; }
-    void setSection(int index);
-    // The W4 side file's section.
-    int sideFileSection() const { return m_sideFileSection; }
+    // The W4 side file's part opened -- and the Configuration card it is
+    // in -- and scrolled to the top of the rows: where "Show the W4 file"
+    // and Home's "Open the W4 settings" lead (w4FileRequested).
+    void showW4File();
 
     // The settings as saved, what was typed and not saved thrown away.
     void reload();
@@ -128,6 +133,9 @@ public:
     // its first part, the rows after it; nullptr for none.
     Widget* card(const std::string& title) const;
     std::string rowMessage(SettingsField field) const;
+    // The note of the conversations kept across a restart, which names
+    // their folder.
+    std::string kvDiskNote() const;
     PushButton* saveButton() const { return m_save; }
     PushButton* discardButton() const { return m_discard; }
     PushButton* resetAllButton() const { return m_resetAll; }
@@ -138,8 +146,8 @@ public:
     std::string apply64GbMessage() const;
     InfoBar* infoBar() const { return m_info; }
     ScrollArea* scrollArea() const { return m_scroll; }
-    // The Memory card: its header's state, verdict, detail, note and the
-    // resume points' line; its bars (0 the GPU's or the one of unified
+    // The Memory card: its header's state, verdict, detail and note; its
+    // bars (0 the GPU's or the one of unified
     // memory, 1 the pinned memory's), shown or not.
     Widget* memoryCard() const { return m_memoryCardWidget; }
     ExpanderHeader* memoryCardHeader() const { return m_memoryHeader; }
@@ -153,16 +161,20 @@ public:
     std::string memoryVerdict() const;
     std::string memoryDetail() const;
     std::string memoryNote() const;
-    std::string resumePoints() const;
     MemoryBar* memoryBar(int index) const;
+    // The line under a setting on what its part of the plan takes ("Takes
+    // 8.0 GB of GPU memory"), from the form's plan; "" where it shows none.
+    std::string memoryCost(SettingsField field) const;
     MemoryPreview& memoryPreview() { return m_preview; }
     // Plans from `runner` instead of the installed server's dry run: it is
     // given the settings and the arguments after them the real one would
     // be (the stand-ins of plans made with the model loaded among them).
     void setPlanRunner(MemoryPreview::Runner runner);
-    // The W4 side file's section: the line on the file's state ("Side file
-    // off: ...", "Side file not downloaded: ...", "In place ..."), and
-    // whether its Open the setup button shows.
+    // The W4 side file's part: its header, in the Configuration card.
+    ExpanderHeader* w4Header() const { return m_w4Head; }
+    // Its line on the file's state ("Side file off: ...", "Side file not
+    // downloaded: ...", "In place ..."), and whether its Open the setup
+    // button shows.
     std::string sideFileState() const;
     bool sideFileSetupShown() const;
     // The Performance card's note while the side file is off: shown or
@@ -173,17 +185,13 @@ public:
     // ("Wrong W4 file: slower writing and reading" in its header then).
     bool w4FileWrongShown() const;
     std::string performanceStatus() const;
-    // The Performance card's own header over the switches that turn the
-    // kernel forms of 2026-12-21 off ("Advanced: new kernels").
-    ExpanderHeader* kernelsHeader() const { return m_kernelsHead; }
 
     // "Open the setup" beside the side file's state or in the Performance
     // card's note: the setup's Model step, where the side file is turned
     // on and downloaded.
     Signal<> sideFileRequested;
     // "Show the W4 file" in the Performance card's note on a wrong W4 file:
-    // the W4 side file's section (sideFileSection()), which the window's
-    // navigation selects.
+    // the W4 side file's part, which the window shows (showW4File()).
     Signal<> w4FileRequested;
 
 protected:
@@ -197,17 +205,10 @@ private:
         ToggleSwitch* toggle = nullptr;
         Slider* slider = nullptr;
         Label* readout = nullptr;
+        // What its part of the plan takes, under its note (refreshMemory()).
+        Label* cost = nullptr;
     };
 
-    // A section: its rows' column, its name and its icon in the
-    // navigation.
-    struct Group {
-        Widget* column = nullptr;
-        std::string title;
-        std::string icon;
-    };
-
-    Widget* group(Widget* content, const char* title, const char* icon);
     // A card in `section`, as the Home page's are (CardBuilder): `title`
     // on a header part of its own where given, the rows added to it as its
     // parts. Returns the card, which addRow() and the like take.
@@ -219,7 +220,7 @@ private:
     // A row's part of its card, the control at its right edge; its note
     // and its message line (hidden) handed back where asked for.
     CardPart* addPart(Widget* group, const char* name, const char* note, Widget* control,
-                      Label** noteOut, Label** messageOut);
+                      Label** noteOut, Label** messageOut, Label** costOut = nullptr);
     TextField* addTextRow(Widget* group, SettingsField field, const char* name, const char* note,
                           int width, const std::string& placeholder = {});
     ToggleSwitch* addSwitchRow(Widget* group, SettingsField field, const char* name,
@@ -282,7 +283,6 @@ private:
     std::string m_saveError;
 
     std::map<SettingsField, Row> m_rows;
-    std::vector<Group> m_groups;
     // Every card's builder, by its card; its title where it has one.
     std::vector<std::unique_ptr<CardBuilder>> m_builders;
     std::map<Widget*, CardBuilder*> m_builderOf;
@@ -296,18 +296,14 @@ private:
     Widget* m_speedCard = nullptr;
     CardPart* m_sideFilePart = nullptr;
     CardPart* m_w4WrongPart = nullptr;
-    // The header in the Performance card over the kernel forms' switches
-    // ("Advanced: new kernels"), closed at first.
-    ExpanderHeader* m_kernelsHead = nullptr;
-    int m_sideFileSection = -1;
     // Why the folder Browse picked last gave no side file, on the W4
     // file's row until the next edit.
     std::string m_w4PickMessage;
-    // The side file's section: the line on its state, and the button to
-    // the setup beside it.
+    // The side file's part: its header, the line on its state, and the
+    // button to the setup beside it.
+    ExpanderHeader* m_w4Head = nullptr;
     Label* m_sideFileState = nullptr;
     PushButton* m_sideFileSetup = nullptr;
-    int m_section = -1;
     Widget* m_header = nullptr;
     Label* m_title = nullptr;
     Widget* m_footer = nullptr;
@@ -322,6 +318,9 @@ private:
     // The Performance card's presets.
     ComboBox* m_preset = nullptr;
     Label* m_portNote = nullptr;
+    // The note of the conversations kept across a restart, which names
+    // their folder.
+    Label* m_kvDiskNote = nullptr;
     // The settings for 64 GB machines.
     PushButton* m_apply64Gb = nullptr;
     Label* m_apply64GbMessage = nullptr;
@@ -360,8 +359,6 @@ private:
     Label* m_memoryDetail = nullptr;
     CardPart* m_barsPart = nullptr;
     MemoryBar* m_bars[2] = { nullptr, nullptr };
-    CardPart* m_resumePart = nullptr;
-    Label* m_resume = nullptr;
     Label* m_memoryNote = nullptr;
 };
 

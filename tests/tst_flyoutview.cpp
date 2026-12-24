@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -260,27 +261,34 @@ NIBBLER_TEST_CASE(theSpeedsAreOneChart)
     NIBBLER_COMPARE(chart->rightValue(), std::string("0.0"));
     NIBBLER_COMPARE(chart->title().rfind("Nibbler ", 0), size_t(0));
 
-    // Laid out at the flyout's width: the info bar the empty folder here
-    // brings up (to ask for a repair) at the padding, the chart under it
-    // the whole width.
+    // Laid out at the flyout's width: the chart the whole width, from the
+    // top -- the info bar the empty folder here brings up (to ask for a
+    // repair) lies over its graph, not above it, the title and the button
+    // alone.
     const QuickSettingsStyle style = quickSettingsStyle();
     const int width = style.flyoutWidth;
     view.setGeometry(Rect(0, 0, width, view.heightForWidth(width)));
     view.activateLayout();
-    std::vector<InfoBar*> bars;
-    collect(&view, bars, /*outsideInfoBars=*/false);
-    NIBBLER_COMPARE(bars.size(), size_t(1));
-    NIBBLER_VERIFY(!bars.front()->isHidden());
-    const Point bar = bars.front()->mapTo(&view, Point(0, 0));
-    NIBBLER_COMPARE(bar.x, style.padding);
     const Point top = chart->mapTo(&view, Point(0, 0));
     NIBBLER_COMPARE(top.x, 0);
+    NIBBLER_COMPARE(top.y, 0);
     NIBBLER_COMPARE(chart->width(), width);
-    NIBBLER_VERIFY(top.y >= bar.y + bars.front()->height());
+    InfoBar* notice = view.notice();
+    NIBBLER_VERIFY(!notice->isHidden());
+    NIBBLER_VERIFY(chart->plotCoverShown());
+    NIBBLER_COMPARE(notice->title(), std::string("Something is missing"));
+    NIBBLER_COMPARE(notice->message(), std::string());
+    NIBBLER_COMPARE(notice->action(), std::string("Repair"));
+    NIBBLER_COMPARE(notice->geometry(), chart->plotCoverRect());
+    // The one info bar on show.
+    std::vector<InfoBar*> bars;
+    collect(&view, bars, /*outsideInfoBars=*/false);
+    NIBBLER_COMPARE(std::count_if(bars.begin(), bars.end(), [](const InfoBar* b) { return !b->isHidden(); }), 1);
 
-    // Until the setup is through, the info bar stands in its place.
+    // Until the setup is through, the setup's info bar stands in its place.
     view.setSetupDone(false);
     NIBBLER_VERIFY(chart->isHidden());
+    NIBBLER_VERIFY(!chart->plotCoverShown());
 }
 
 NIBBLER_TEST_CASE(theInfoBarLeadsToTheWindow)
@@ -298,21 +306,39 @@ NIBBLER_TEST_CASE(theInfoBarLeadsToTheWindow)
     ScopedConnection dismissConnection =
         view.dismissRequested.connect([&dismissed] { ++dismissed; });
 
+    // The setup's, above: Set up.
     std::vector<InfoBar*> bars;
     collect(&view, bars, /*outsideInfoBars=*/false);
-    NIBBLER_COMPARE(bars.size(), size_t(1));
-    bars.front()->actionClicked.emit();
+    std::vector<InfoBar*> shown;
+    std::copy_if(bars.begin(), bars.end(), std::back_inserter(shown),
+                 [](const InfoBar* b) { return !b->isHidden(); });
+    NIBBLER_COMPARE(shown.size(), size_t(1));
+    NIBBLER_VERIFY(shown.front() != view.notice());
+    NIBBLER_COMPARE(shown.front()->action(), std::string("Set up"));
+    shown.front()->actionClicked.emit();
     NIBBLER_COMPARE(opened, 1);
     NIBBLER_COMPARE(dismissed, 1);
+
+    // The one over the graph, the setup through (the folder is empty):
+    // Repair, to the window as well.
+    view.setSetupDone(true);
+    NIBBLER_VERIFY(!view.notice()->isHidden());
+    NIBBLER_VERIFY(shown.front()->isHidden());
+    NIBBLER_COMPARE(view.notice()->action(), std::string("Repair"));
+    view.notice()->actionClicked.emit();
+    NIBBLER_COMPARE(opened, 2);
+    NIBBLER_COMPARE(dismissed, 2);
     NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
 }
 
 NIBBLER_TEST_CASE(aClickOnTheGraphSwitchesToTheExpertsAndBack)
 {
-    TempDir dir("nibbler-flyout");
-    SettingsManager settings(dir.path() + "/settings.db");
-    settings.server()->setInstallFolder(dir.path() + "/Nibbler");
+    // An installation with all its files: nothing lies over the graph.
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    SettingsManager& settings = two.settings;
     ServerController controller(settings.server());
+    NIBBLER_VERIFY(two.installQwenModel(controller));
     FlyoutView view(&controller, nullptr, nullptr, settings.uiInterface());
     // Never the user's server: a port nobody listens on.
     view.routesFeed()->setEndpoint(closedPort(), "");
@@ -510,19 +536,140 @@ NIBBLER_TEST_CASE(aSwitchThatCannotStartSaysWhy)
     two.setUpMistral();
     two.settings.server()->setMistralModelFolder(two.path() + "/gone");
     ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(two.installQwenModel(controller));
     FlyoutView view(&controller);
     view.setSetupDone(true);
+    const int width = quickSettingsStyle().flyoutWidth;
+    const int height = view.heightForWidth(width);
+    NIBBLER_VERIFY(view.notice()->isHidden());
 
     controller.switchTo(ServerKind::Mistral);
     NIBBLER_COMPARE(controller.kind(), ServerKind::Mistral);
     NIBBLER_COMPARE(view.footerShown().model, std::string("Mistral 5 Nano"));
-    std::vector<InfoBar*> bars;
-    collect(&view, bars, /*outsideInfoBars=*/false);
-    NIBBLER_COMPARE(bars.size(), size_t(1));
-    NIBBLER_VERIFY(!bars[0]->isHidden());
-    NIBBLER_COMPARE(bars[0]->title(), std::string("Could not switch"));
-    NIBBLER_VERIFY(bars[0]->message().find("model files are not all there") != std::string::npos);
+    // Over the graph, its title alone; the why is Home's, Details' way.
+    InfoBar* notice = view.notice();
+    NIBBLER_VERIFY(!notice->isHidden());
+    NIBBLER_COMPARE(notice->severity(), InfoBar::Severity::Warning);
+    NIBBLER_COMPARE(notice->title(), std::string("Could not switch"));
+    NIBBLER_COMPARE(notice->message(), std::string());
+    NIBBLER_COMPARE(notice->action(), std::string("Details"));
+    NIBBLER_VERIFY(contains(controller.switchError(), "model files are not all there"));
+    NIBBLER_COMPARE(view.heightForWidth(width), height);
     NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
+}
+
+// A start that fails: the flyout says "Something went wrong" and Details
+// over the graph -- the lines or, as here, the experts' grid -- in the
+// place the graph takes, the flyout as high as before, the figures and the
+// footer as they were. The grid's routes are not asked for meanwhile, and
+// a click on the graph switches nothing. The next start takes it away.
+NIBBLER_TEST_CASE(aFailureLiesOverTheGraphAndKeepsTheSize)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(two.installQwenModel(controller));
+    FlyoutView view(&controller, nullptr, nullptr, two.settings.uiInterface());
+    view.routesFeed()->setEndpoint(closedPort(), "");
+    view.setSetupDone(true);
+    view.setGraph(FlyoutView::Graph::Experts);
+    const int width = quickSettingsStyle().flyoutWidth;
+    const int height = view.heightForWidth(width);
+    view.setGeometry(Rect(0, 0, width, height));
+    view.activateLayout();
+    SpeedChart* chart = view.speedChart();
+    InfoBar* notice = view.notice();
+    NIBBLER_VERIFY(notice->isHidden());
+    NIBBLER_VERIFY(!chart->plotCoverShown());
+    NIBBLER_VERIFY(!view.expertGrid()->isHidden());
+    const Size chartSize = chart->size();
+
+    // The server ends at once with its reason, as one that cannot start.
+#ifdef _WIN32
+    SetEnvironmentVariableW(L"FAKE_NIBBLER_FAIL", L"the engine did not start: out of memory");
+#else
+    ::setenv("FAKE_NIBBLER_FAIL", "the engine did not start: out of memory", 1);
+#endif
+    controller.start();
+    const bool failed = runUntil([&] { return controller.status().state == ServerState::Failed; });
+#ifdef _WIN32
+    SetEnvironmentVariableW(L"FAKE_NIBBLER_FAIL", nullptr);
+#else
+    ::unsetenv("FAKE_NIBBLER_FAIL");
+#endif
+    two.track(controller);
+    NIBBLER_VERIFY(failed);
+    NIBBLER_VERIFY(contains(controller.status().error, "out of memory"));
+
+    // The same height, laid out again; the chart the same size.
+    NIBBLER_COMPARE(view.heightForWidth(width), height);
+    view.setGeometry(Rect(0, 0, width, view.heightForWidth(width)));
+    view.activateLayout();
+    NIBBLER_COMPARE(chart->size(), chartSize);
+    NIBBLER_COMPARE(chart->mapTo(&view, Point(0, 0)), Point(0, 0));
+
+    // The title and Details alone, over the graph's place, the grid put
+    // away under it.
+    NIBBLER_VERIFY(!notice->isHidden());
+    NIBBLER_VERIFY(chart->plotCoverShown());
+    NIBBLER_COMPARE(notice->severity(), InfoBar::Severity::Error);
+    NIBBLER_COMPARE(notice->title(), std::string("Something went wrong"));
+    NIBBLER_COMPARE(notice->message(), std::string());
+    NIBBLER_COMPARE(notice->action(), std::string("Details"));
+    NIBBLER_VERIFY(notice->isCentered());
+    const Rect cover = notice->geometry();
+    const Rect plot = chart->plotRect();
+    NIBBLER_COMPARE(cover, chart->plotCoverRect());
+    NIBBLER_COMPARE(cover.x, quickSettingsStyle().padding);
+    NIBBLER_COMPARE(cover.width, width - 2 * quickSettingsStyle().padding);
+    NIBBLER_COMPARE(cover.y, plot.y);
+    NIBBLER_VERIFY(cover.y + cover.height < plot.y + plot.height);
+    // Its button in the middle of it, whole.
+    const Rect button = notice->actionButton()->geometry();
+    NIBBLER_VERIFY(button.y > 8);
+    NIBBLER_VERIFY(std::abs((button.y + button.height / 2) - cover.height / 2) <= 1);
+    NIBBLER_VERIFY(button.x + button.width <= cover.width);
+    std::printf("  the notice: %d x %d at y %d, its button at y %d\n", cover.width, cover.height, cover.y,
+                button.y);
+    NIBBLER_VERIFY(view.expertGrid()->isHidden() || !view.expertGrid()->isVisible());
+    NIBBLER_VERIFY(!view.isPollingRoutes());
+    NIBBLER_COMPARE(view.graph(), FlyoutView::Graph::Experts);
+    // The figures and the footer as they were.
+    NIBBLER_VERIFY(!chart->isHidden());
+    NIBBLER_COMPARE(chart->leftValue(), std::string("0.0"));
+    NIBBLER_COMPARE(chart->rightValue(), std::string("0.0"));
+    NIBBLER_COMPARE(view.footerShown().state, std::string("Not running"));
+    NIBBLER_VERIFY(view.footerShown().toggle);
+
+    // A click on it, or beside it on the graph, switches nothing; no hand.
+    Widget* under = chart->childAt(cover.center());
+    NIBBLER_VERIFY(under == notice);
+    MouseEvent press = mouseAt(cover.center() - cover.topLeft(), MouseButton::Left);
+    under->dispatchMousePress(press);
+    MouseEvent release = mouseAt(cover.center() - cover.topLeft(), MouseButton::Left);
+    under->dispatchMouseRelease(release);
+    clickAt(chart, Point(2, plot.y + plot.height - 2));
+    NIBBLER_COMPARE(view.graph(), FlyoutView::Graph::Experts);
+    MouseEvent over = mouseAt(Point(2, plot.y + plot.height - 2));
+    chart->dispatchMouseMove(over);
+    NIBBLER_VERIFY(chart->cursor() == CursorShape::Arrow);
+
+    // Details: the window.
+    int opened = 0;
+    ScopedConnection openConnection = view.openRequested.connect([&opened] { ++opened; });
+    notice->actionClicked.emit();
+    NIBBLER_COMPARE(opened, 1);
+
+    // Started again, and up: the graph is back, the grid asking again.
+    controller.start();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    NIBBLER_VERIFY(notice->isHidden());
+    NIBBLER_VERIFY(!chart->plotCoverShown());
+    NIBBLER_VERIFY(!view.expertGrid()->isHidden());
+    NIBBLER_COMPARE(view.heightForWidth(width), height);
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
 }
 
 // The real Mistral 5 Nano server, by hand only: skipped unless

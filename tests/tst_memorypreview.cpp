@@ -214,7 +214,7 @@ NIBBLER_TEST_CASE(aPlanThatFitsIsTwoBars)
     NIBBLER_COMPARE(part(gpu, "Model")->bytes, 23289275392.0);
     NIBBLER_COMPARE(part(gpu, "Conversation cache")->bytes, 16.0 * kGiB);
     NIBBLER_VERIFY(near(part(gpu, "Working memory")->bytes, 20036464640.0 - 16.0 * kGiB));
-    NIBBLER_COMPARE(part(gpu, "Pictures and videos")->bytes, 1717986918.4);
+    NIBBLER_COMPARE(part(gpu, "Pictures")->bytes, 1717986918.4);
     NIBBLER_VERIFY(near(gpu.needBytes(), 45043726950.4));
     NIBBLER_VERIFY(near(gpu.freeBytes(), 68704796672.0 - 1596739584.0 - 45043726950.4));
 
@@ -549,28 +549,31 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsAPlanOfItsOwn)
     }
 }
 
-// Ultra mode and the 16-bit linear-attention state change the memory of
-// the slots and the resume points: a form that differs from the saved
-// settings in one of them alone is a plan of its own. A kernel form takes
-// no memory: a form that differs in it alone has the saved settings'
-// plan, run once.
-NIBBLER_TEST_CASE(ultraModeAndTheStateArePlansOfTheirOwn)
+// The kept conversations' folder (read back through a host tier), its
+// size and the cache on demand are part of what a plan is had for: a form
+// that differs from the saved settings in one of them alone is a plan of
+// its own.
+NIBBLER_TEST_CASE(theKeptConversationsAndTheCacheOnDemandArePlansOfTheirOwn)
 {
     FakeRunner fake;
-    fake.answer = planFor;
+    fake.answer = [](const ServerSettings& settings) {
+        MemoryPlan plan = parsed(kPlanOk);
+        plan.pinnedHostTierBytes = settings.kvDiskDir.empty() ? 0.0 : 2.0 * kGiB;
+        return plan;
+    };
     const ServerOptions options = ServerOptions::parseHelp(
-        "  --plan\n  --ultra\n  --gdn16\n  --no-k8-tma\n  (default off; --no-gdn16)\n");
-    NIBBLER_VERIFY(options.supports("--no-gdn16") && options.supports("--no-k8-tma"));
+        "  --plan\n  --kv-disk-dir DIR\n  --kv-disk-gib G\n  --kv-on-demand\n");
     struct Case {
         const char* name;
-        std::function<void(ServerSettings&)> set;
-        int runs;
+        std::function<void(ServerSettings&)> both;
+        std::function<void(ServerSettings&)> form;
     };
+    const auto nothing = [](ServerSettings&) {};
+    const auto kept = [](ServerSettings& s) { s.kvDiskDir = "C:/Data/Nibbler/kv-disk"; };
     const Case cases[] = {
-        { "ultra", [](ServerSettings& s) { s.ultra = true; }, 2 },
-        { "gdn16 true", [](ServerSettings& s) { s.gdn16 = true; }, 2 },
-        { "gdn16 false", [](ServerSettings& s) { s.gdn16 = false; }, 2 },
-        { "k8Tma false", [](ServerSettings& s) { s.k8Tma = false; }, 1 },
+        { "the folder", nothing, kept },
+        { "its size", kept, [](ServerSettings& s) { s.kvDiskGib = 16; } },
+        { "the cache on demand", nothing, [](ServerSettings& s) { s.kvOnDemand = true; } },
     };
     for (const Case& c : cases) {
         NIBBLER_DATA_ROW(c.name);
@@ -579,7 +582,60 @@ NIBBLER_TEST_CASE(ultraModeAndTheStateArePlansOfTheirOwn)
         preview.setDelayMs(10);
         MemoryPreview::Request request;
         request.options = options;
-        c.set(request.form);
+        c.both(request.saved);
+        c.both(request.form);
+        c.form(request.form);
+        request.run = fake.runner();
+        preview.request(request);
+        NIBBLER_VERIFY(waitFor([&] { return !preview.busy(); }));
+        NIBBLER_COMPARE(fake.calls->load(), 2);
+        NIBBLER_VERIFY(preview.formPlan() && preview.savedPlan());
+        NIBBLER_COMPARE(preview.formPlan()->pinnedHostTierBytes,
+                        request.form.kvDiskDir.empty() ? 0.0 : 2.0 * kGiB);
+    }
+}
+
+// Ultra mode and its 16-bit linear-attention state change the memory of
+// the slots and the resume points: a form that differs from the saved
+// settings in Ultra mode, or in the state under it, is a plan of its own.
+// The state off without Ultra mode is passed as nothing, and an
+// acceptance takes no memory: a form that differs in one of them alone has
+// the saved settings' plan, run once.
+NIBBLER_TEST_CASE(ultraModeAndTheStateArePlansOfTheirOwn)
+{
+    FakeRunner fake;
+    fake.answer = planFor;
+    const ServerOptions options = ServerOptions::parseHelp(
+        "  --plan\n  --ultra\n  --ultra-accept K,A\n  --gdn16\n  (default off; --no-gdn16)\n");
+    NIBBLER_VERIFY(options.supports("--no-gdn16") && options.supports("--ultra-accept"));
+    struct Case {
+        const char* name;
+        // Both the saved settings and the form get `both`, the form `form`.
+        std::function<void(ServerSettings&)> both;
+        std::function<void(ServerSettings&)> form;
+        int runs;
+    };
+    const auto nothing = [](ServerSettings&) {};
+    const auto ultraOn = [](ServerSettings& s) { s.ultra = true; };
+    const Case cases[] = {
+        { "ultra", nothing, ultraOn, 2 },
+        { "the state off under Ultra mode", ultraOn,
+          [](ServerSettings& s) { s.setUltraPart(UltraPart::State16, false); }, 2 },
+        { "the state off without Ultra mode", nothing,
+          [](ServerSettings& s) { s.setUltraPart(UltraPart::State16, false); }, 1 },
+        { "an acceptance off under Ultra mode", ultraOn,
+          [](ServerSettings& s) { s.setUltraPart(UltraPart::GreedyAcceptance, false); }, 1 },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.name);
+        fake.calls->store(0);
+        MemoryPreview preview;
+        preview.setDelayMs(10);
+        MemoryPreview::Request request;
+        request.options = options;
+        c.both(request.saved);
+        c.both(request.form);
+        c.form(request.form);
         request.run = fake.runner();
         preview.request(request);
         NIBBLER_VERIFY(waitFor([&] { return !preview.busy(); }));
@@ -741,6 +797,33 @@ NIBBLER_TEST_CASE(finerPartsAreUsedWhereNamed)
     NIBBLER_COMPARE(part(gpu, "Model")->bytes, 23289275392.0);
     NIBBLER_COMPARE(part(gpu, "Conversation cache")->bytes, 17179869184.0);
 
+    // The lines under the settings: each its part, where named.
+    using MemoryView::MemoryCost;
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Context), std::string("Takes 16.6 GB of GPU memory"));
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Slots), std::string("Takes 0.6 GB of GPU memory"));
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::ConversationCache),
+                    std::string("Takes 16.0 GB of GPU memory"));
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Key16), std::string("Takes 0.8 GB of GPU memory"));
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Drafter), std::string("Takes 0.2 GB of GPU memory"));
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Tables), std::string("Takes 20.3 GB of GPU memory"));
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Snapshots), std::string("Takes 4.7 GB of RAM"));
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Pictures), std::string("Takes 1.6 GB of GPU memory"));
+    // Under 0.05 GB, or nothing: no line.
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::HostTier), std::string());
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::PicturesPinned),
+                    std::string("Takes 1.6 GB of GPU memory"));
+    // A part not named, and a plan without parts: no line either.
+    NIBBLER_COMPARE(MemoryView::costText(parsed(kPlanOk), MemoryCost::Slots), std::string());
+    MemoryPlan bare = plan;
+    bare.hasParts = false;
+    NIBBLER_COMPARE(MemoryView::costText(bare, MemoryCost::Pictures), std::string());
+    // Both memories, and one memory.
+    MemoryPlan pinned = plan;
+    pinned.pinnedBuffersBytes = 0.5 * MemoryView::kGiB;
+    NIBBLER_COMPARE(MemoryView::costText(pinned, MemoryCost::PicturesPinned),
+                    std::string("Takes 1.6 GB of GPU memory and 0.5 GB of RAM"));
+    pinned.unified = true;
+    NIBBLER_COMPARE(MemoryView::costText(pinned, MemoryCost::PicturesPinned), std::string("Takes 2.1 GB of memory"));
 }
 
 // With the model loaded, the cache's size of a plan made with nothing

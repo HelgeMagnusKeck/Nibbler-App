@@ -100,8 +100,25 @@ void InfoBar::setAction(const std::string& text)
     contentChanged();
 }
 
+void InfoBar::setCentered(bool centered)
+{
+    if (m_centered == centered)
+        return;
+    m_centered = centered;
+    placeAction();
+    update();
+}
+
+int InfoBar::contentTop(const Arrangement& a) const
+{
+    return m_centered ? std::max(0, (height() - a.height) / 2) : 0;
+}
+
 void InfoBar::contentChanged()
 {
+    // Centred, the button moves with the content's height.
+    if (m_centered)
+        placeAction();
     updateGeometry();
     update();
 }
@@ -114,8 +131,10 @@ void InfoBar::resizeEvent(const Size& oldSize, const Size& newSize)
 
 void InfoBar::placeAction()
 {
-    if (!m_action->isHidden())
-        m_action->setGeometry(arrange(width()).action);
+    if (m_action->isHidden())
+        return;
+    const Arrangement a = arrange(width());
+    m_action->setGeometry(a.action.translated(0, contentTop(a)));
 }
 
 InfoBar::Arrangement InfoBar::arrange(int width) const
@@ -196,16 +215,17 @@ void InfoBar::paintEvent(Painter& painter)
                              static_cast<float>(controlStyle().controlCornerRadius), ground,
                              t.cardStroke);
 
+    const Arrangement a = arrange(width());
+    const int top = contentTop(a);
     StatusGlyph::paintMark(painter,
-                           RectF(static_cast<float>(kPadding), static_cast<float>(kMarkTop),
+                           RectF(static_cast<float>(kPadding), static_cast<float>(top + kMarkTop),
                                  static_cast<float>(kMarkSize), static_cast<float>(kMarkSize)),
                            markFor(m_severity));
 
-    const Arrangement a = arrange(width());
     const float lineHeight = static_cast<float>(Typography::lineHeight(TextStyle::Body));
     const float left = static_cast<float>(a.textLeft);
     const float room = static_cast<float>(a.textWidth);
-    float y = static_cast<float>(kTextTop);
+    float y = static_cast<float>(top + kTextTop);
 
     painter.save();
     painter.setPen(t.primaryForegroundColor);

@@ -1,9 +1,14 @@
 #define NIBBLER_TEST_SUITE "TestBenchmark"
-// The benchmark's tests at once, as many as the server is set to take and
-// each request at a seed of its own, a card that leaves some of its rows
+// The benchmark's tests at once, as many as the server is set to take, the
+// same request or different ones, and each request at a seed of its own,
+// a card that leaves some of its rows
 // out, another engine on the port, measured from its stream without
 // Nibbler's timings, the file with line numbers, the time to the first
-// token, and the agent's session.
+// token, the agent's session, and the tests that do not fit the context
+// the server reports (skipped by a run, not offered for the application's
+// own server).
+
+#include "TwoServers.h"
 
 #include "NibblerTest.h"
 #include "LoopbackHttpServer.h"
@@ -15,12 +20,14 @@
 #include "app/Services.h"
 #include "core/MainThread.h"
 #include "core/settings/SettingsManager.h"
+#include "core/utils/WideString.h"
 #include "server/Benchmark.h"
 #include "theme/ThemeManager.h"
 #include "ui/Application.h"
 #include "ui/Painter.h"
 #include "widgets/CheckBox.h"
 #include "widgets/Label.h"
+#include "widgets/PushButton.h"
 
 #include <nlohmann/json.hpp>
 
@@ -43,12 +50,13 @@ namespace {
 std::unique_ptr<Application> application;
 
 // The requests of the tests at once the page offers a server set to
-// `slots`, in their order.
-std::vector<int> offered(int slots)
+// `slots`, in their order: those of the same request n times, or those of
+// different requests.
+std::vector<int> offered(int slots, bool different = false)
 {
     std::vector<int> out;
     for (const BenchmarkTest& t : benchmarkTests())
-        if (t.group == BenchmarkGroup::AtOnce && benchmarkShown(t, slots))
+        if (t.group == BenchmarkGroup::AtOnce && t.prompts.empty() != different && benchmarkShown(t, slots))
             out.push_back(t.requests);
     return out;
 }
@@ -122,17 +130,69 @@ NIBBLER_CLEANUP_TEST_CASE()
 
 NIBBLER_TEST_CASE(theTestsAtOnceGoUpTo32)
 {
-    // Every count, so any setting has its own.
-    std::vector<int> all;
+    // Every count, so any setting has its own: the same request n times,
+    // and right after it n different requests.
+    std::vector<const BenchmarkTest*> all;
     for (const BenchmarkTest& t : benchmarkTests())
         if (t.group == BenchmarkGroup::AtOnce)
-            all.push_back(t.requests);
-    NIBBLER_COMPARE(all.size(), static_cast<size_t>(32));
-    for (size_t i = 0; i < all.size(); ++i)
-        NIBBLER_COMPARE(all[i], static_cast<int>(i) + 1);
+            all.push_back(&t);
+    NIBBLER_COMPARE(all.size(), static_cast<size_t>(64));
+    if (all.size() != 64)
+        return;
+    for (int n = 1; n <= 32; ++n) {
+        const BenchmarkTest& same = *all[static_cast<size_t>(2 * n - 2)];
+        const BenchmarkTest& different = *all[static_cast<size_t>(2 * n - 1)];
+        NIBBLER_DATA_ROW(different.name);
+        NIBBLER_COMPARE(same.requests, n);
+        NIBBLER_COMPARE(same.name, n == 1 ? std::string("1 at once") : std::to_string(n) + " at once");
+        NIBBLER_VERIFY(same.prompts.empty());
+        NIBBLER_COMPARE(different.requests, n);
+        NIBBLER_COMPARE(different.name, std::to_string(n) + " at once, different requests");
+        NIBBLER_COMPARE(different.prompts.size(), static_cast<size_t>(n));
+        NIBBLER_VERIFY(different.prompt.empty());
+        // As the same request is sent: as long, without thinking.
+        NIBBLER_COMPARE(different.maxTokens, same.maxTokens);
+        NIBBLER_COMPARE(different.maxTokens, 1536);
+        NIBBLER_VERIFY(!different.think && !same.think);
+        NIBBLER_VERIFY(!different.description.empty() && different.description != same.description);
+    }
+}
+
+// The different requests: 32 coding tasks, one a line of the sample, each
+// its own, a class and a few tests about as long as the C# new code
+// request; the test of n sends the first n, in their order.
+NIBBLER_TEST_CASE(theDifferentRequestsAre32CodingTasks)
+{
+    std::string text = BenchmarkSamples::atOnceTasks();
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    std::vector<std::string> lines;
+    for (size_t start = 0; start <= text.size();) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos)
+            end = text.size();
+        lines.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    NIBBLER_COMPARE(lines.size(), static_cast<size_t>(32));
+    NIBBLER_COMPARE(std::set<std::string>(lines.begin(), lines.end()).size(), lines.size());
+    for (const std::string& line : lines) {
+        NIBBLER_DATA_ROW(line.substr(0, 40));
+        NIBBLER_VERIFY(line.rfind("Write a", 0) == 0);
+        NIBBLER_VERIFY(line.find("tests") != std::string::npos);
+        NIBBLER_VERIFY(line.size() >= 120 && line.size() <= 260);
+    }
+    // Ten languages, none more than four times.
+    for (const char* language : { "Go ", "Rust ", "TypeScript ", "Python ", "Java ", "Kotlin ", "C++20 ", "C# ",
+                                  "JavaScript ", "Swift " }) {
+        NIBBLER_DATA_ROW(language);
+        const auto uses = std::count_if(lines.begin(), lines.end(), [language](const std::string& line) {
+            return line.find(language) != std::string::npos && line.find(language) < 30;
+        });
+        NIBBLER_VERIFY(uses >= 2 && uses <= 4);
+    }
     for (const BenchmarkTest& t : benchmarkTests())
-        if (t.group == BenchmarkGroup::AtOnce && t.requests == 32)
-            NIBBLER_COMPARE(t.name, std::string("32 at once"));
+        if (t.group == BenchmarkGroup::AtOnce && !t.prompts.empty())
+            NIBBLER_VERIFY(t.prompts == std::vector<std::string>(lines.begin(), lines.begin() + t.requests));
 }
 
 NIBBLER_TEST_CASE(theyGoAsFarAsTheServerTakes)
@@ -146,6 +206,11 @@ NIBBLER_TEST_CASE(theyGoAsFarAsTheServerTakes)
     NIBBLER_COMPARE(offered(24), (std::vector<int> { 1, 2, 4, 8, 16, 24 }));
     NIBBLER_COMPARE(offered(16), (std::vector<int> { 1, 2, 4, 8, 16 }));
     NIBBLER_COMPARE(offered(32), (std::vector<int> { 1, 2, 4, 8, 16, 32 }));
+    // The different requests at the same counts.
+    for (const int slots : { 1, 6, 8, 12, 16, 24, 32 }) {
+        NIBBLER_DATA_ROW(std::to_string(slots));
+        NIBBLER_COMPARE(offered(slots, true), offered(slots));
+    }
 }
 
 NIBBLER_TEST_CASE(theOtherTestsAreAlwaysOffered)
@@ -530,6 +595,40 @@ NIBBLER_TEST_CASE(aGroupsHeaderBoxPicksAllItsTests)
         NIBBLER_VERIFY(row->isChecked());
 }
 
+// The card at once shows each count's different requests right under the
+// same request n times: at the default 8 requests at once, 1, 2, 4 and 8.
+NIBBLER_TEST_CASE(theCardAtOnceShowsTheDifferentRequestsBesideTheSame)
+{
+    TempDir dir("nibbler-benchmark-atonce");
+    SettingsManager manager(dir.path() + "/settings.db");
+    manager.server()->setInstallFolder(dir.path() + "/Nibbler");
+    ServerController controller(manager.server());
+    NIBBLER_COMPARE(controller.installation().settings.slots, 8);
+    BenchmarkPage page(&controller);
+
+    std::vector<CheckBox*> boxes;
+    checkBoxes(&page, boxes);
+    // A row is shown where it and every widget above it, up to the page, is.
+    const auto shown = [&page](Widget* w) {
+        for (; w && w != &page; w = w->parentWidget())
+            if (w->isHidden())
+                return false;
+        return true;
+    };
+    std::vector<std::string> rows;
+    bool atOnce = false;
+    for (CheckBox* box : boxes) {
+        if (box->text() == "Several requests at once")
+            atOnce = true;
+        else if (atOnce && shown(box))
+            rows.push_back(box->text());
+    }
+    NIBBLER_COMPARE(rows, (std::vector<std::string> { "1 at once", "1 at once, different requests", "2 at once",
+                                                      "2 at once, different requests", "4 at once",
+                                                      "4 at once, different requests", "8 at once",
+                                                      "8 at once, different requests" }));
+}
+
 // The reads are the settings page's context lengths, 4K to 1M, and those
 // offered are the ones that fit the context set: a read of the step set is
 // always among them, also for a context of as many thousands (128,000).
@@ -720,6 +819,69 @@ NIBBLER_TEST_CASE(eachRequestAtOnceHasASeedOfItsOwn)
     for (const BenchmarkTest& t : benchmarkTests())
         if (t.group == BenchmarkGroup::AtOnce && t.requests > 1)
             NIBBLER_VERIFY(t.description.find("its own seed") != std::string::npos);
+}
+
+// The different requests at once: request i sends the i-th task at seed
+// 42 + i, as long and without thinking as the same request n times, and the
+// test is judged as those are, by all their tokens over its time.
+NIBBLER_TEST_CASE(theDifferentRequestsAtOnceEachSendATaskOfTheirOwn)
+{
+    std::string stream;
+    const auto chunk = [&stream](const std::string& json) { stream += "data: " + json + "\n\n"; };
+    chunk(R"({"choices":[{"index":0,"delta":{"content":"package cache"}}]})");
+    chunk(R"({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})");
+    chunk(R"({"choices":[],"usage":{"prompt_tokens":60,"completion_tokens":5}})");
+    stream += "data: [DONE]\n\n";
+    LoopbackHttpServer server([&stream](const LoopbackHttpServer::Request& request) {
+        LoopbackHttpServer::Reply reply;
+        if (request.path == "/v1/models") {
+            reply.contentType = "application/json";
+            reply.body = R"({"object":"list","data":[{"id":"other-engine","object":"model"}]})";
+        } else if (request.path == "/v1/chat/completions") {
+            reply.contentType = "text/event-stream";
+            reply.body = stream;
+        } else {
+            reply.status = 404;
+        }
+        return reply;
+    });
+    const int four = testNamed("4 at once, different requests");
+    NIBBLER_VERIFY(four >= 0);
+    if (four < 0)
+        return;
+    const BenchmarkTest& t = benchmarkTests()[static_cast<size_t>(four)];
+    std::string log;
+    const auto results = runAll(server.port(), { four }, 20, &log);
+    NIBBLER_COMPARE(results.size(), static_cast<size_t>(1));
+    if (results.size() == 1) {
+        const BenchmarkResult& r = results.front().second;
+        NIBBLER_COMPARE(static_cast<int>(r.status), static_cast<int>(BenchmarkResult::Status::Ok));
+        NIBBLER_COMPARE(r.outputTokens, static_cast<int64_t>(20));
+        NIBBLER_VERIFY(r.together > 0);
+        NIBBLER_COMPARE(benchmarkMetric(t, r), r.together);
+    }
+    NIBBLER_VERIFY(log.find("4 at once, different requests (4 requests)") != std::string::npos);
+
+    const std::vector<nlohmann::json> bodies = chatBodies(server);
+    NIBBLER_COMPARE(bodies.size(), static_cast<size_t>(4));
+    if (bodies.size() != 4)
+        return;
+    // Sent from a thread each: in any order, but each task at its seed.
+    std::set<int> seeds;
+    for (const nlohmann::json& body : bodies) {
+        NIBBLER_VERIFY(body.is_object());
+        const int seed = body["seed"].get<int>();
+        seeds.insert(seed);
+        NIBBLER_VERIFY(seed >= 42 && seed < 46);
+        if (seed < 42 || seed >= 46)
+            continue;
+        NIBBLER_COMPARE(body["messages"].size(), static_cast<size_t>(1));
+        NIBBLER_COMPARE(body["messages"][0]["content"].get<std::string>(), t.prompts[static_cast<size_t>(seed - 42)]);
+        NIBBLER_COMPARE(body["max_tokens"].get<int>(), 1536);
+        NIBBLER_VERIFY(body.value("cache_prompt", true) == false);
+        NIBBLER_VERIFY(body["chat_template_kwargs"]["enable_thinking"] == false);
+    }
+    NIBBLER_COMPARE(seeds, (std::set<int> { 42, 43, 44, 45 }));
 }
 
 // The file with line numbers: the C++ sample as agents' read tools show it
@@ -1169,4 +1331,255 @@ NIBBLER_TEST_CASE(theAgentStepsShownAreThoseThatFitTheContext)
     NIBBLER_COMPARE(shown(8192), static_cast<size_t>(0));
     NIBBLER_COMPARE(shown(32768), static_cast<size_t>(5));
     NIBBLER_COMPARE(shown(196608), static_cast<size_t>(5));
+}
+
+namespace {
+
+void setVariable(const char* name, const char* value)
+{
+#ifdef _WIN32
+    SetEnvironmentVariableW(toWide(name).c_str(), value ? toWide(value).c_str() : nullptr);
+#else
+    if (value)
+        setenv(name, value, 1);
+    else
+        unsetenv(name);
+#endif
+}
+
+// The texts of every label under `w`.
+std::vector<std::string> labelsUnder(Widget* w)
+{
+    std::vector<std::string> out;
+    std::vector<Widget*> todo { w };
+    while (!todo.empty()) {
+        Widget* next = todo.back();
+        todo.pop_back();
+        if (auto* label = dynamic_cast<Label*>(next))
+            out.push_back(label->text());
+        for (Widget* child : next->children())
+            todo.push_back(child);
+    }
+    return out;
+}
+
+bool hasText(const std::vector<std::string>& texts, const std::string& text)
+{
+    return std::find(texts.begin(), texts.end(), text) != texts.end();
+}
+
+// A page's check box by its text.
+CheckBox* boxNamed(Widget* page, const std::string& text)
+{
+    std::vector<CheckBox*> boxes;
+    checkBoxes(page, boxes);
+    for (CheckBox* box : boxes)
+        if (box->text() == text)
+            return box;
+    return nullptr;
+}
+
+// The reads the page offers: the rows of the reading card on show.
+std::vector<std::string> shownReads(Widget* page)
+{
+    std::vector<CheckBox*> boxes;
+    checkBoxes(page, boxes);
+    const auto shown = [page](Widget* w) {
+        for (; w && w != page; w = w->parentWidget())
+            if (w->isHidden())
+                return false;
+        return true;
+    };
+    std::vector<std::string> out;
+    for (CheckBox* box : boxes)
+        if (box->text().rfind("Read ", 0) == 0 && shown(box))
+            out.push_back(box->text());
+    return out;
+}
+
+// A server that reports a context of 221,184 tokens a request (the Mistral
+// server's of 2026-12-24 at 8 requests at once), answers every chat
+// request as kAnswer does, and /v1/models as any engine does.
+LoopbackHttpServer::Handler contextServer()
+{
+    return [](const LoopbackHttpServer::Request& request) {
+        LoopbackHttpServer::Reply reply;
+        if (request.path == "/props") {
+            reply.contentType = "application/json";
+            reply.body = R"({"default_generation_settings":{"n_ctx":221184},"total_slots":8,)"
+                         R"("build_info":"test","nibbler":{}})";
+        } else if (request.path == "/v1/models") {
+            reply.contentType = "application/json";
+            reply.body = R"({"object":"list","data":[{"id":"test","object":"model"}]})";
+        } else if (request.path == "/v1/chat/completions") {
+            reply.contentType = "text/event-stream";
+            reply.body = kAnswer;
+        } else {
+            reply.status = 404;
+        }
+        return reply;
+    };
+}
+
+} // namespace
+
+// The context a request gets, as GET /props says it: the Mistral server's
+// answer and llama-server's; none where a body does not say it.
+NIBBLER_TEST_CASE(theServersContextIsReadFromItsProps)
+{
+    NIBBLER_COMPARE(benchmarkPropsContext(R"({"default_generation_settings": {"n_ctx": 221184, "params": {}}, )"
+                                          R"("total_slots": 8, "build_info": "0.4.13", "nibbler": {}})"),
+                    221184);
+    NIBBLER_COMPARE(benchmarkPropsContext(R"({"default_generation_settings":{"id":0,"n_ctx":65536},)"
+                                          R"("total_slots":4,"build_info":"b13358-8b8de44c2"})"),
+                    65536);
+    for (const char* none : { R"({"total_slots": 8})", R"({"default_generation_settings": {}})",
+                              R"({"default_generation_settings": {"n_ctx": 0}})",
+                              R"({"default_generation_settings": {"n_ctx": -1}})",
+                              R"({"default_generation_settings": {"n_ctx": "221184"}})",
+                              R"({"default_generation_settings": 221184})", R"({"n_ctx": 221184})", "[1, 2]",
+                              "not json", "" }) {
+        NIBBLER_DATA_ROW(none);
+        NIBBLER_COMPARE(benchmarkPropsContext(none), 0);
+    }
+    // Asked of a server: its answer; nothing where nothing listens.
+    LoopbackHttpServer server(contextServer());
+    NIBBLER_COMPARE(benchmarkServerContext(server.port(), ""), 221184);
+    int gone = 0;
+    {
+        LoopbackHttpServer stopped(contextServer());
+        gone = stopped.port();
+    }
+    NIBBLER_COMPARE(benchmarkServerContext(gone, "", 3000), 0);
+}
+
+// A test picked that does not fit the context the server reports -- the
+// 256K read where it took 221,184 tokens -- is not sent: it comes back
+// skipped, not failed, with no figures and why in its error; the console
+// says so, and the test that fits runs.
+NIBBLER_TEST_CASE(aTestThatDoesNotFitTheServersContextIsSkipped)
+{
+    LoopbackHttpServer server(contextServer());
+    const int small = testNamed("Read 4K tokens of code");
+    const int large = testNamed("Read 256K tokens of code");
+    NIBBLER_VERIFY(small >= 0 && large >= 0);
+    NIBBLER_VERIFY(!benchmarkFits(benchmarkTests()[static_cast<size_t>(large)], 221184));
+    NIBBLER_VERIFY(benchmarkFits(benchmarkTests()[static_cast<size_t>(large)], 262144));
+    std::string log;
+    const auto results = runAll(server.port(), { small, large }, 20, &log);
+    NIBBLER_COMPARE(results.size(), static_cast<size_t>(2));
+    if (results.size() != 2)
+        return;
+    NIBBLER_COMPARE(results[0].first, small);
+    NIBBLER_COMPARE(static_cast<int>(results[0].second.status), static_cast<int>(BenchmarkResult::Status::Ok));
+    NIBBLER_VERIFY(results[0].second.readPerSecond > 0);
+    const BenchmarkResult& skipped = results[1].second;
+    NIBBLER_COMPARE(results[1].first, large);
+    NIBBLER_COMPARE(static_cast<int>(skipped.status), static_cast<int>(BenchmarkResult::Status::Skipped));
+    NIBBLER_COMPARE(skipped.error, std::string("The server's context is 221,184 tokens"));
+    NIBBLER_COMPARE(skipped.readPerSecond, -1.0);
+    NIBBLER_COMPARE(skipped.promptTokens, static_cast<int64_t>(-1));
+    NIBBLER_COMPARE(benchmarkMetric(benchmarkTests()[static_cast<size_t>(large)], skipped), -1.0);
+    // One request: the 4K read's.
+    NIBBLER_COMPARE(chatBodies(server).size(), static_cast<size_t>(1));
+    NIBBLER_VERIFY(log.find("Read 256K tokens of code\nSkipped: the server's context is 221,184 tokens, too small "
+                            "for its prompt.\n") != std::string::npos);
+    NIBBLER_VERIFY(log.find("Failed") == std::string::npos);
+}
+
+// On the page, against a server on the port the application did not
+// start (whose context the page does not know): the 256K read is offered
+// and picked; the run skips it, its row says "Skipped" and why, and the
+// card's average is the read that ran.
+NIBBLER_TEST_CASE(aSkippedRowSaysWhyAndStaysOutOfTheAverage)
+{
+    LoopbackHttpServer server(contextServer());
+    TempDir dir("nibbler-benchmark-skipped");
+    SettingsManager manager(dir.path() + "/settings.db");
+    const std::string root = dir.path() + "/Nibbler";
+    nibbler::test::writeText(root + "/settings.json",
+                             "{\"port\": " + std::to_string(server.port()) + ", \"ctx\": 1048576}");
+    manager.server()->setInstallFolder(root);
+    ServerController controller(manager.server());
+    NIBBLER_COMPARE(controller.servingPort(), server.port());
+    BenchmarkPage page(&controller);
+
+    CheckBox* reading = boxNamed(&page, "Prefill: reading a long prompt");
+    CheckBox* small = boxNamed(&page, "Read 4K tokens of code");
+    CheckBox* large = boxNamed(&page, "Read 256K tokens of code");
+    NIBBLER_VERIFY(reading && small && large);
+    if (!reading || !small || !large)
+        return;
+    NIBBLER_VERIFY(hasText(shownReads(&page), "Read 256K tokens of code"));
+    reading->setChecked(false);
+    small->setChecked(true);
+    large->setChecked(true);
+    PushButton* start = nullptr;
+    for (Widget* child : reading->parentWidget()->children())
+        if (auto* button = dynamic_cast<PushButton*>(child))
+            start = button;
+    NIBBLER_VERIFY(start != nullptr);
+    if (!start)
+        return;
+    // Once the probe has found the server.
+    NIBBLER_VERIFY(nibbler::test::runUntil([&] { return start->isEnabled(); }, 10000));
+    start->clicked.emit();
+    NIBBLER_VERIFY(nibbler::test::runUntil([&] {
+        const std::vector<std::string> texts = labelsUnder(&page);
+        return std::any_of(texts.begin(), texts.end(),
+                           [](const std::string& t) { return t.rfind("Done: 2 tests in ", 0) == 0; });
+    }, 20000));
+
+    // The rows: a test's part holds its texts' column, which holds its box.
+    const std::vector<std::string> largeRow = labelsUnder(large->parentWidget()->parentWidget());
+    NIBBLER_VERIFY(hasText(largeRow, "Skipped"));
+    NIBBLER_VERIFY(hasText(largeRow, "The server's context is 221,184 tokens"));
+    NIBBLER_VERIFY(!hasText(largeRow, "Failed"));
+    const std::vector<std::string> smallRow = labelsUnder(small->parentWidget()->parentWidget());
+    NIBBLER_VERIFY(hasText(smallRow, "33,333 tok/s"));
+    // The card's average: the value before "average tok/s" in its header.
+    std::string average;
+    for (Widget* box : reading->parentWidget()->children()) {
+        const std::vector<Widget*>& parts = box->children();
+        if (parts.size() == 2 && dynamic_cast<Label*>(parts[1])
+            && static_cast<Label*>(parts[1])->text() == "average tok/s" && dynamic_cast<Label*>(parts[0]))
+            average = static_cast<Label*>(parts[0])->text();
+    }
+    NIBBLER_COMPARE(average, std::string("33,333"));
+}
+
+// The page's offer for the application's own server goes by the context it
+// reports once it runs, where that is less than the one asked for -- the
+// Mistral server takes what fits the GPU's memory -- and by the one asked
+// for again once it stops. The stand-in (Mistral, 16K, 2 at once) has room
+// for 24,576 tokens: 12,288 a request, which the 16K read does not fit.
+NIBBLER_TEST_CASE(theOwnServersReportedContextLimitsTheReadsOffered)
+{
+    using nibbler::test::runUntil;
+    nibbler::test::TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setServerKind("mistral");
+    setVariable("FAKE_NIBBLER_ROOM", "24576");
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_COMPARE(controller.installation().settings.ctx, 16384);
+    BenchmarkPage page(&controller);
+    using V = std::vector<std::string>;
+    const V asked = { "Read 4K tokens of code", "Read 8K tokens of code", "Read 16K tokens of code" };
+    const V taken = { "Read 4K tokens of code", "Read 8K tokens of code" };
+    NIBBLER_COMPARE(shownReads(&page), asked);
+
+    controller.start();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    NIBBLER_COMPARE(benchmarkServerContext(two.nanoPort, ""), 12288);
+    NIBBLER_VERIFY(runUntil([&] { return shownReads(&page) == taken; }, 10000));
+    NIBBLER_COMPARE(shownReads(&page), taken);
+
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    NIBBLER_VERIFY(runUntil([&] { return shownReads(&page) == asked; }, 5000));
+    NIBBLER_COMPARE(shownReads(&page), asked);
+    setVariable("FAKE_NIBBLER_ROOM", nullptr);
 }

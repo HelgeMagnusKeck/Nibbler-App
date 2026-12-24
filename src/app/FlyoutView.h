@@ -38,8 +38,20 @@ struct PackageProgress;
 //   [>]  Loaded   http://127.0.0.1:8085 [*]   over it, while it loads
 //
 // Until the setup is through an info bar says so in the speeds' place, and
-// leads to it; one that asks for a repair or shows a failure stands over
-// them and leads to the window as well.
+// leads to it. A failure, a switch that could not start the other server,
+// or files missing lie over the graph instead (SpeedChart::setPlotCover()),
+// whichever it shows: an info bar of the graph's size with the title alone
+// and its button -- Details, or Repair -- which leads to the window, on
+// Home, where it is said in full. The flyout keeps its size; the figures
+// and the footer stay.
+//
+//   o Writing     Nibbler 0.1.0    o Reading
+//   0.0 tok/s                     0.0 tok/s
+//   +-------------------------------------+
+//   | (x) Something went wrong  [Details] |
+//   +-------------------------------------+
+//   ---------------------------------------
+//   [>]  Not running                    [*]
 //
 // A click on the graph -- the lines' area, under the figures, with the
 // pointing hand over it -- switches it to the Model view's grid of the
@@ -81,6 +93,9 @@ public:
 
     // The footer's progress bar, along its top edge. For the tests.
     ProgressBar* progressBar() const;
+    // The info bar over the graph: a failure, a switch that failed, files
+    // missing. For the tests.
+    InfoBar* notice() const { return m_notice; }
 
     // What the footer shows, and the chart of the speeds. For the tests:
     // the footer's tiles and words are painted widgets of this class's own.
@@ -127,8 +142,9 @@ private:
     void refresh();
     // The active model under the chart's title.
     void refreshModel();
-    // Which of the info bar and the chart show, and the room round them.
-    void arrange(bool infoShown, bool chartShown);
+    // Which of the setup's info bar, the chart and the notice over its
+    // graph show, and the room round the info bar.
+    void arrange(bool infoShown, bool chartShown, bool noticeShown);
     void showInstallProgress(const std::string& what, double fraction);
     // Asks for the routes where the grid is on show in a flyout that is
     // up, stops where not.
@@ -146,6 +162,7 @@ private:
     Widget* m_upper;
     InfoBar* m_info;
     SpeedChart* m_chart;
+    InfoBar* m_notice;
 
     Footer* m_footer;
     FooterTile* m_toggle;

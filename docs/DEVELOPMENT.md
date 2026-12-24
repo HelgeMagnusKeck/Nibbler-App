@@ -105,7 +105,19 @@ first step, *Choose models*, takes Qwen4-35B-A3B, Mistral 5 Nano or both
    the card says which, with older servers' CUDA graphs caveat and, on
    Windows, the pagefile advised.
 
-**A start that fails.** Home's info bar begins with the server's own
+**A stop.** `ServerProcess` asks the server for its clean stop first,
+as its stop scripts do: on Windows it sets the event
+`Local\nibbler-stop-<pid>` the newer Qwen servers (master of
+2026-12-24) wait on, on Linux it sends SIGTERM; the server ends its
+requests and, with `kvDiskDir`, writes the conversations it keeps. It is
+killed where it has no such event (older servers, the Mistral server)
+or has not ended within 30 s (`ServerProcess::kCleanStopSeconds`); the
+wait runs on the object's worker thread, never the window's. A closing
+application stops no server, so it waits for none.
+
+**A start that fails.** The tray flyout says "Something went wrong" and
+Details over its graph, and the tray icon carries a red square (see "The
+tray"); Home's info bar begins with the server's own
 reason, taken from the end of its log (`serverStartReason()` in
 `src/server/ServerProcess.*`: its last `nibbler: ... did not start:
 <why>` line), then what was seen and the log's last lines; an
@@ -132,8 +144,32 @@ follows the page's column order and asks for the routes only while the
 flyout is up with the grid on show; a server without the route leaves it
 empty, with nothing said. At 150 % its 540 device pixels across have no
 room for 256 columns with gaps (766), so its columns are packed; its rows
-keep the page's two-pixel gaps. A double click (or Enter on the icon, from the keyboard) brings the
+keep the page's two-pixel gaps. When something is wrong -- the server
+failed ("Something went wrong"), a switch could not start the other
+server ("Could not switch"), files are missing ("Something is missing")
+-- an info bar lies over the graph, whichever it shows, in its place:
+the padding in from the sides, from the graph's top to the chart's gap
+above the footer's line (340 x 109 at 100 %), the severity's mark, the
+title alone and its button (Details, or Repair) in the middle, the
+figures and the footer as they were. The flyout keeps its size, the
+graph takes no click and the grid asks for no routes while it shows
+(`SpeedChart::setPlotCover()`, `InfoBar::setCentered()`). The button
+brings the window up on Home, wherever it was left, whose info bar says
+it in full: the server's reason and its log's last lines. Until the
+setup is through, its own info bar stands in the chart's place instead.
+A double click (or Enter on the icon, from the keyboard) brings the
 window up, with the same and the server's version, address and folder.
+The icon carries one mark at its bottom right, cut clear of the grid by
+a ring of nothing: an orange dot (`#f7630c`, the taskbar's colour for
+something asking to be seen) while an update of the application or the
+server is out, where the check at the start is on; a red square
+(`#e81123`, 3:1 on a dark and a light taskbar alike), its corners
+rounded, while the server has failed, which wins over the dot. The
+square goes with the failure: the next start (Try again, the flyout's
+play glyph, Load) takes it away (`NibblerApp::refreshAttention()`,
+`TrayIcon::setError()`; both marks drawn by `src/platform/IconBadge.h`,
+the same on Linux's StatusNotifierItem). The tooltip stays the
+application's name.
 Closing the window puts it back in the tray; the icon's right-click menu
 has Open and Quit. Quitting leaves the server running, whether Nibbler
 started it or found it: the next start takes it on again, and Unload ends
@@ -151,7 +187,9 @@ length on a slider of steps, 4K, 8K, 16K, 32K, 64K, 128K, 192K, 256K, 512K
 and 1M tokens, the value beside it (a number in `settings.json` off the
 steps, such as 128000, shows as itself with the thumb on the nearest step,
 and stays as it is until the slider is moved), requests at once, the
-conversation cache, automatic or in GiB, the resume points (snapshots;
+conversation cache, automatic or in GiB, the cache on demand (GPU
+memory taken as conversations need it rather than all at the start;
+off), the resume points (snapshots;
 empty is the server's own choice), the lookup tables in the GPU share
 (experimental, for 64 GB machines), the n-gram table on the SSD (for
 64 GB machines; off for a server that does not list `--ngram-ssd` in its
@@ -167,13 +205,20 @@ path, on unless `settings.json` says `"off"` (on leaves the key out, the
 server's own default; a file's `"on"` shows on and stays until the switch
 is touched), larger prompt chunks, the 8-bit conversation
 cache, 8-bit reading for short prompts, agents' long prompts read in
-slices, and Ultra mode (off; it changes the written text a little, so no
-preset turns it on) with its 16-bit linear-attention state, a row shown
-only while Ultra mode is on and on there (off writes `"gdn16": false`,
-which keeps the 32-bit state under Ultra mode); both are switched off for
-a server whose `--help` does not name their option (`--ultra`,
-`--no-gdn16`), and the 16-bit state's row is hidden for one without
-`--ultra`),
+slices, conversations kept across restarts (off, and in no preset: the
+files hold what users wrote; the folder, named under the switch, is
+`%LOCALAPPDATA%\Nibbler\kv-disk`, on Linux
+`~/.local/share/nibbler/kv-disk`) with the disk space they may take,
+a row shown only while that is on, and Ultra mode (off; it changes the written text a little, so no
+preset turns it on) with a switch for each of its parts under it, shown
+only while Ultra mode is on and on there: lossy acceptance for greedy
+requests, for sampled requests, and the 16-bit linear-attention state (a
+part off writes `"ultraAccept": "0"`, `"ultraAcceptSampled": "0"` or
+`"gdn16": false`; the parts are `kUltraParts` in `ServerLayout.h`, so a
+new one is an entry there and a switch on the page); all are switched off
+for a server whose `--help` does not name their option (`--ultra`,
+`--ultra-accept`, `--ultra-accept-sampled`, `--no-gdn16`), and the parts'
+rows are hidden for one without `--ultra`),
 *Pictures* (on or off,
 pictures from web links, the largest picture, the picture cache), *Thinking* (the thinking loop,
 the answer room) and *Compatibility* (the model's name in the API). Each field is
@@ -185,8 +230,13 @@ footer puts every field back to its default (there is no reset per row),
 saved stays when another page is shown and the settings page comes
 back. A server that is up goes on with
 the settings it was started with: the page says so and offers "Restart
-now". Settings the installed server does not take are switched off and
-say so (see "Where Nibbler keeps its data").
+now", the info bar's only button. The bar shows only when there is
+something to say -- a save that failed, a restart needed or under way, a
+save with no server running, the server not yet asked what it takes --
+and not with the model loaded on what is saved; the Mistral server's
+page keeps the same rule (its folders change through Home's setup).
+Settings the installed server does not take are switched off and say so
+(see "Where Nibbler keeps its data").
 
 **What the settings take of the memory.** Above the cards, the *Memory*
 card (`src/app/MemoryPreview.*`, `MemoryBar.*`): the installed server's
@@ -268,9 +318,10 @@ left out for older servers and while stopped) and folder. Last, the Setup
 card: *Load the model whenever Nibbler starts*, and *Run the setup again*
 to repair, update or move the installation.
 
-**The pages.** The navigation's items, top to bottom: Home, the
-settings' sections (Network, Model and memory, Pictures, Thinking,
-Compatibility), Benchmark, and Model view.
+**The pages.** The navigation's items, top to bottom: Home, Model (the
+server's settings, one page: the cards Memory, Configuration, Thinking,
+Pictures, Compatibility and Performance; the network's are on Home),
+Benchmark, and Model view (Live view).
 
 **Model view** (`src/app/ModelViewPage.*`). Which of the model's routed
 experts each token goes through, live: a heat grid of its 40 MoE layers
@@ -454,8 +505,8 @@ server", "Mistral 5 Nano server" and "package and model" parts.
     already set up is ticked and marked "Installed" (Qwen: its model in
     place; Mistral: its folders kept, the model complete). Next waits for
     at least one. The first start ticks Qwen; Home's *Run the setup again*
-    ticks what is installed (`restart()`); Home's "Add" and the Mistral
-    settings' setup open it with Mistral ticked beside an installed Qwen
+    ticks what is installed (`restart()`); Home's "Add" opens it with
+    Mistral ticked beside an installed Qwen
     (`NibblerApp::showSetup(qwen, mistral)`). The Qwen server's steps work
     on the Qwen installation, so Next switches the active model to Qwen
     where it is ticked (Cancel puts the one from before back).
@@ -468,11 +519,15 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   - *Model(s):* each model's own choice: download (the default: Qwen into
     its installation or a folder of the user's, Mistral into
     `<mistralRoot>/models/mistral-5-nano` or a folder the user picks) or
-    files the user has. One job runs at a time: a second download asked
-    for meanwhile is queued, says so, and starts by itself once the first
-    ends (both ways round). Next keeps the Mistral folders
+    files the user has. Under Mistral's choice, the tick *4-bit trunk*
+    (off to begin with): ticked, the trunk's side file is downloaded too
+    (below), also when the model's files are a folder the user has. One
+    job runs at a time: a second download asked for meanwhile is queued,
+    says so, and starts by itself once the first ends (both ways round;
+    the side file after the model's files). Next keeps the Mistral folders
     (`MistralSetupCards::keepFolders`, which refuses a port that clashes
-    with the Qwen server's), marks the setup done and emits
+    with the Qwen server's, and with the tick turns `trunk4` on with
+    `trunk4File` the downloaded file), marks the setup done and emits
     `progressKept`: from here a Cancel or a closed window keeps what is
     through.
   - *Done:* with both there, *Active model* (two radio buttons, Qwen to
@@ -513,24 +568,60 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   copied. The step links the licence.
   There is no memory check: the Mistral server's `--plan` answers
   ok:false, and the Done step says so.
+- *Mistral's 4-bit side file.* The calibrated values of the 4-bit trunk
+  (`--trunk4-file`): `MistralModel::trunk4Manifest()`, one file
+  (`HelgeKeck/Mistral-5-Nano-95B-A7B-Nibbler`, `trunk-nvfp4.safetensors`
+  at a fixed commit, 1,870,458,664 bytes, with its SHA-256), a manifest
+  of its own downloaded by `ModelInstaller`
+  (`ServerController::installMistralTrunk4()`) into
+  `<mistralRoot>/models/trunk4/` -- never into a model folder of the
+  user's -- sharing `<mistralRoot>/models/.verified.json` with the model
+  (each job leaves the other's entries in the cache: `leftOut`). Two ways
+  in: the setup's tick (above), and the *Download* button beside the
+  settings page's "4-bit side file" field (clickable with the 4-bit trunk
+  on): *Resume* over a `.part`, *Check* where the file is there but not
+  in the cache, *Cancel* with a bar while it runs; once in, it fills the
+  field, which Save keeps as any field. *Use downloaded* where the file is
+  there and the field names another (it only fills the field); disabled
+  *Downloaded* where the field names the side file -- the App's, or any
+  file of its size whose SHA-256 matches (`checkMistralTrunk4File()`
+  hashes it on a thread, *Checking* meanwhile, the answer kept per path,
+  size and time). A file with the wrong hash is deleted and the reason
+  shown under the row (and beside the setup's tick, which goes off).
 - *Start.* The Mistral server has no settings.json: its options are kept
   in Nibbler's settings as JSON of the values that differ from the
   defaults, which are its start script's -Best set but for the 4-bit
-  trunk (its calibrated side file is not public). `ServerProcess` starts
+  trunk (a little less exact, so the user's to turn on). `ServerProcess` starts
   it as a given program (`ServerProgram`: exe, arguments, log, a 600 s
   start timeout); options its `--help` does not list are left out. Its log
-  goes to the app's `logs\mistral-<port>.log`.
+  goes to the app's `logs\mistral-<port>.log`. It takes of the context
+  asked for what fits the GPU's memory (unless *Exact context*): where the
+  plan of the settings page's form gives a request less
+  (`MemoryPlan::contextTokens`), the Context length row says how much,
+  "With these settings: 217,088 tokens per request". With the shared
+  attention cache (`kvPool`, `--kv-pool`) the plan names one pool for
+  all requests (`kvPool`, `kvTokens`), and with more than one at once the
+  row says "With these settings: N tokens shared by the requests, up to M
+  for one." Among its options of 2026-12-24, each left out by a server
+  whose `--help` does not name it: `kvPool`; `expertsHostGib`
+  (`--experts-host-gib`, 0 to 1024 GiB of the least used experts read
+  from RAM, only with sparse experts; its row's memory line is the plan's
+  `pinnedExperts`); and `copyCorpusMib` (`--copy-corpus`, 0 to 4096 MiB,
+  only with copy drafts; off by default, as the Qwen server's: a
+  request's speed can tell one user of another's text).
 - *Switch.* `ServerController::switchTo()` stops the server that runs and
   starts the other, and makes it the active model from then on (the next
   start goes by it). The tray flyout shows a line with the model that runs
   and a "Switch to ..." link while both are set up; Home's Models card
   has the switch ("Active model") and adds or removes the Mistral server (removing only
   forgets its folders). With the Mistral server active, the settings'
-  first section is `MistralSettingsPage`, and the W4 side file section and
-  the Model view leave the navigation; release updates, models.json, W4
-  and the memory preview do not apply.
+  item (Model) shows `MistralSettingsPage`, and the Model view leaves the
+  navigation; release updates, models.json, W4 and the memory preview do
+  not apply.
 - *Tests.* `tests/fake_nibbler` acts as the Mistral server with
-  `FAKE_NIBBLER_HELP=nano` or a file `fake-nano` beside it;
+  `FAKE_NIBBLER_HELP=nano` or a file `fake-nano` beside it
+  (`nano-pool`, a file saying `pool`: the server of 2026-12-24, with
+  `--kv-pool`, `--experts-host-gib` and `--copy-corpus`);
   `tests/TwoServers.h` sets up both servers with it.
   `tst_mistralserver`, `tst_mistralpages` and `tst_flyoutview` use it.
   `tst_mistralpages` covers the Choose step (none, Qwen, Mistral, both),
@@ -541,7 +632,12 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   GitHub serving a package made with tar) and the model download (a
   loopback Hugging Face with a small
   checkpoint, `ServerController::setMistralManifest`/
-  `setMistralModelBaseUrl`; a wrong hash). Its case `wizardScreenshots`
+  `setMistralModelBaseUrl`; a wrong hash), and the 4-bit side file (the
+  same stand-in with a small one, `setMistralTrunk4Manifest`: the tick off
+  to begin with, after the model's download, with a folder of model files
+  and only the side file fetched, the trunk on after Next; the settings
+  page's button through Resume, Cancel, Downloaded, Save and Use
+  downloaded; a file of the user's hashed; a wrong hash). Its case `wizardScreenshots`
   renders every step for Qwen, Mistral, both and Home's "Add" to BMP
   files in the folder `NIBBLER_WIZARD_SHOTS` names (skipped without it;
   Windows only). The
@@ -652,10 +748,25 @@ A step picked alone reads the session so far cold.
 
 Every request of a test sent at the same moment has a seed of its own: 42,
 43, 44, ... in the order sent (one seed would have them all write the same
-text in step). The server's `tools/appbench.py` sends the same tests from a
+text in step). **Several requests at once** sends, for each count, the C#
+new code request n times and right after it n different coding requests
+("n at once, different requests": request i the i-th line of
+`BenchmarkSamples::atOnceTasks()`, 32 tasks in ten languages): one prompt
+shares its experts and drafts among the requests and flatters the batch,
+so both are measured and shown; the card's average stays the same
+request's, comparable with runs before. The server's `tools/appbench.py` sends the same tests from a
 script, with the samples and the agent's texts read from
 `BenchmarkSamples.cpp` and `BenchmarkAgent.cpp`; `--list` checks its test
 names against `Benchmark.cpp`.
+
+The page offers a read, a first token test or an agent step only where
+its prompt leaves room to answer in the context (`benchmarkShown()`): the
+one set, or for the application's own server, once it runs, the smaller
+of that and the one it reports (`GET /props`,
+`default_generation_settings.n_ctx`, asked once a start), since the
+Mistral server takes only what fits. A run reads the same from `/props`
+and does not send a picked test that does not fit: its row says
+"Skipped" and why, and it is in no average.
 
 A new group goes in the enum, the tests in `makeTests()` in the order the
 cards should show, and in the page's switches on the group.
@@ -789,8 +900,10 @@ and the application draws the same for its window
 (`NativeAppIconLinux.cpp`, `applicationIconOnPlate()`;
 `tests/tst_linuxdesktop.cpp`). The pages tint the mark alone, and the
 tray icon stays the white mark: GNOME's top bar is dark, and its other
-icons are glyphs without a plate. The Windows .ico keeps the mark alone,
-as Windows 11 wants an application icon.
+icons are glyphs without a plate. It takes the Windows icon's marks, the
+update's orange dot and the failure's red square, in its pixmaps. The
+Windows .ico keeps the mark alone, as Windows 11 wants an application
+icon.
 
 ## Where Nibbler keeps its data
 
@@ -867,7 +980,11 @@ writes the keys it knows where they were, and keeps every other key and
 the file's order. The keys of options the app no longer has
 (`promptR16`, `promptHc2`, `promptGdnc`, `promptK4x2`, `promptA16`,
 `lateSystemAsUser`, `buildInfo`, `hc2Level`, `sel8`, `blockVerify`) are
-such keys: kept, not read, not passed.
+such keys: kept, not read, not passed. The new kernels' ways back an older
+app wrote (`k8Tma`, `qfuse`, `pickParts`, and `sc5`, the scale codes') are
+dropped on the next save without a word: not read, not passed, not
+written again; the Mistral server's options drop their `k8Tma` the same
+way.
 
 | Key | Passed as | What |
 | --- | --- | --- |
@@ -901,10 +1018,14 @@ such keys: kept, not read, not passed.
 | `ngramCacheMib` | `--ngram-cache-mib` with `ngramSsd`, where not 1024 | the n-gram page cache, 64 to 65536 MiB; left out, `null` or empty: the server's 1024, and a number out of range reads as that (with a warning). Kept in the file while `ngramSsd` is off, as the picture cache is with pictures off; the settings page shows its row only while the switch is on and checks it only then |
 | `promptSliceMs` | `--prompt-slice-ms N` when above 0 | 0 to 60000 ms: while other requests write, a long prompt is read in slices of about N ms between their rounds rather than in one go, so many agents at once each get their first token sooner (8 agents: about 4.0 s rather than 18.5 s, the whole run about 10 % faster), while a single answer being written pauses up to about 0.7 s at each slice; no extra memory. The settings page's switch writes `600` or leaves the key out; another number above 0 shows on and is kept while the switch stays on; `0` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.6 |
 | `qsaKey16` | `--qsa-key16` when `true` | writing picks the attended parts of a long conversation from a 16-bit copy of the attention index: about 4 % faster at 128K tokens, 16 % at 512K, 30 % at 1M, the same tokens; the copy takes about 5 % of the conversation cache (660 bytes a token), so slightly fewer tokens fit; `false` or left out: off, and anything else reads as that (with a warning). Servers from 2026-12-17 on |
-| `gdn16` | `--gdn16` when `true`, `--no-gdn16` when `false` | the linear-attention layers' state in 16 bits: 31.5 MB less a slot and a resume point, the text slightly different; left out: the server's own choice (off, on with `ultra`), and anything else reads as left out (with a warning). Passed as the start script passes it, with or without `ultra` (`false` without it is the server's own off). The settings page shows its switch only while Ultra mode is on, on there: off writes `false` (the 32-bit state under Ultra mode), on leaves the key out. A file's `false` is kept while Ultra mode is off; a file's `true` without `ultra` is kept and passed though its row is hidden, and Reset to defaults takes either out. Passed only to a server whose `--help` names the option |
-| `ultra` | `--ultra` when `true` | Ultra mode: the server's speed levers that change the written text a little (a drafted token among the model's three most likely is kept, and the linear-attention state is in 16 bits unless `gdn16` is `false`); `false` or left out: off, and anything else reads as that (with a warning). The settings page's switch, off by default and in no preset, writes `true` or leaves the key out; a file's `false` is kept as it is. Passed only to a server whose `--help` names it |
-| `copyCorpusMib` | `--copy-corpus N` when above 0 | the copy corpus: N MiB of RAM, 1 to 4096 (64 hold about 4M tokens), that keep what earlier requests read new and wrote, as drafts for later ones: a retried request, or a file a subagent wrote and the parent writes again, comes faster; the same tokens. A request's speed then shows whether another user's text continued the same way, so it is off by default; requests with a `cache_salt` neither add to it nor read from it. `0`, left out, `null` or empty: off, and anything else (above 4096, not whole, `true`) reads as that (with a warning); a number written as text is taken; written only above 0. No switch on the settings page: set in the file, kept as it is on save. Passed only to a server whose `--help` names it (the server's master of 2026-12-22, after Ultra mode) |
-| `sc5` | `--no-sc5` when `false` | the routed experts' block scales as 5-bit codes, which the server makes at start: the same tokens, about 4 % fewer expert bytes a round. On by default: `true`, left out or `null` pass nothing; `false` keeps the scales as loaded, and anything else reads as on (with a warning); written only as `false`. No switch on the settings page, as `copyCorpusMib`. Passed only to a server whose `--help` names it (as `copyCorpusMib`) |
+| `ultra` | `--ultra` when `true` | Ultra mode: the server's speed levers that change the written text a little (drafted tokens the exact check turns down kept where likely, and the linear-attention state in 16 bits); the three keys below turn its parts off one by one. `false` or left out: off, and anything else reads as that (with a warning). The settings page's switch, off by default and in no preset, writes `true` or leaves the key out; a file's `false` is kept as it is. Passed only to a server whose `--help` names it; while it is off, none of its parts' options is passed |
+| `ultraAccept` | `--ultra-accept 0` with `ultra`, when off | Ultra mode's lossy acceptance for greedy requests (temperature 0). `"0"`, `0`, or a top K of 0 as an older app typed it (`"0,0.5"`): off; left out or anything else (an older app's `"4,0.2"` too): on, the server's own setting, and written back as left out, without a warning. The settings page's switch under Ultra mode writes `"0"` (text, as the start scripts read it) or leaves the key out; kept while Ultra mode is off, and Reset to defaults takes it out. Passed only to a server whose `--help` names it |
+| `ultraAcceptSampled` | `--ultra-accept-sampled 0` with `ultra`, when off | the same for sampled requests (temperature above 0) |
+| `gdn16` | `--no-gdn16` with `ultra`, when `false` | Ultra mode's 16-bit linear-attention state: 31.5 MB less a slot and a resume point. `false`: off (the 32-bit state under Ultra mode); left out, `null` or `true`: on, written back as left out; anything else reads as on (with a warning). The settings page's switch under Ultra mode writes `false` or leaves the key out; kept while Ultra mode is off, and Reset to defaults takes it out. Nothing is passed without `ultra` (an older app passed `--gdn16` for a file's `true` without Ultra mode). Passed only to a server whose `--help` names it |
+| `copyCorpusMib` | `--copy-corpus N` when above 0 | the copy corpus: N MiB of RAM, 1 to 4096 (64 hold about 4M tokens), that keep what earlier requests read new and wrote, as drafts for later ones: a retried request, or a file a subagent wrote and the parent writes again, comes faster; the same tokens. A request's speed then shows whether another user's text continued the same way, so it is off by default; requests with a `cache_salt` neither add to it nor read from it. `0`, left out, `null` or empty: off, and anything else (above 4096, not whole, `true`) reads as that (with a warning); a number written as text is taken; written only above 0. The settings page's row takes 0 to 4096 and leaves the key out at 0 or empty. Passed only to a server whose `--help` names it (the server's master of 2026-12-22, after Ultra mode) |
+| `kvOnDemand` | `--kv-on-demand` when `true` | the conversation cache takes GPU memory as conversations need it rather than its whole size at the start (16 GiB less at the start with the automatic cache), the same tokens; a program that fills the GPU later can leave conversations short of room. `false` or left out: off, and anything else reads as that (with a warning). The settings page's switch (Configuration), off by default and in no preset, writes `true` or leaves the key out. Passed to the start and the memory card's dry run, only for a server whose `--help` names it (the server's master of 2026-12-24) |
+| `kvDiskDir` | `--kv-disk-dir` | the folder in which the server keeps its cached conversations across a restart: a clean stop writes them, a later start reads one back when a request continues it, rather than the whole prompt again; the same tokens. The files hold what users wrote, so it is off by default; the server reads them through its host tier (2 GiB of pinned RAM without `hostCacheGib`, which the memory card shows as the switch's cost). Left out, `null` or empty: off. The settings page's switch (Performance), in no preset, writes `%LOCALAPPDATA%\Nibbler\kv-disk` (on Linux `~/.local/share/nibbler/kv-disk`) or takes the key out; a folder of the file's own shows on, is named under the switch and is kept while it stays on. Passed to the start and the dry run, only for a server whose `--help` names it (the server's master of 2026-12-24) |
+| `kvDiskGib` | `--kv-disk-gib` with `kvDiskDir` | the most the folder holds in GiB, the newest conversations kept; `0`, left out, `null` or empty: the server's 8, and anything else (`true`, text, below 0) reads as that (with a warning). The settings page takes above 0 to 1024 and leaves the key out when empty. Kept in the file while `kvDiskDir` is off; the settings page shows its row only while the switch is on and checks it only then |
 
 The servers after 0.4.8 (the server's master of 2026-12-20) changed the
 defaults of four of these: `kv8`, `copyWide` (128), `snapStride` (8192)
@@ -923,13 +1044,18 @@ above is the older servers' rule, which stays as it was for them. Settings
 read for an older server keep a key that says what they say
 (`"kv8": false`), so an older app's write loses no off of a newer server.
 
-The settings page's section "W4 side file" holds the `w4` switch, the
+The Model page's Configuration card ends with the part "W4 side file", a
+header that opens and closes as Home's Network part does (closed at
+first). Under it: the `w4` switch, the
 file's state (the W4 file typed where it names the side file, else the
 models folder's file as the setup's check found it: there with the size
 models.json gives) with a way to the setup to download it, the W4 file, and
 the options that act only with it: `promptK8` and `promptK8Min` (0).
 While `w4` is off or the file is not there they
-are greyed and say why, their values kept in the file.
+are greyed and say why, their values kept in the file. Home's "Open the
+W4 settings" and the Performance card's "Show the W4 file" lead to the
+Model page with the part open and its header at the top of the rows
+(`SettingsPage::showW4File()`).
 
 The W4 file's Browse picks a folder, not a file ("Choose the folder that
 holds the W4 side file"; it opens in the W4 file's folder, else the models
@@ -952,7 +1078,7 @@ given such a file, checks it by its SHA-256 and goes without the side
 file; so the App counts it as no side file: the prompt options are greyed
 and name the wrong file, and the Performance card and Home's Server card
 say "Wrong W4 file: slower writing and reading" (Home from the saved
-settings, `Installation::w4FileWrong()`), with a way to the section. A
+settings, `Installation::w4FileWrong()`), with a way to the W4 part. A
 path to nothing is still only a problem on the row: the server is not
 given it and reads the models folder's file.
 

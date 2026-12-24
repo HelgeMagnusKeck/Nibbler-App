@@ -212,7 +212,9 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule&
         if (plan.deviceTablesBytes > 0)
             device.insert(device.begin() + 1, { "Model tables", plan.deviceTablesBytes, MemoryColour::First });
         if (plan.deviceVisionBytes > 0)
-            device.push_back({ "Pictures and videos", plan.deviceVisionBytes, MemoryColour::Fourth });
+            // As both servers' Model pages name the section (the Mistral
+            // server takes no videos).
+            device.push_back({ "Pictures", plan.deviceVisionBytes, MemoryColour::Fourth });
         if (graphs > 0)
             device.push_back({ "CUDA graphs", graphs, MemoryColour::Third });
         if (headroom > 0)
@@ -358,6 +360,66 @@ std::string deltaText(const Delta& delta)
     return out;
 }
 
+std::string costText(const MemoryPlan& plan, MemoryCost part)
+{
+    if (!plan.hasParts)
+        return {};
+    // The cache as the server names it, where it does; else its size.
+    const double kv = plan.engineKvPoolBytes >= 0 ? plan.engineKvPoolBytes : plan.kvGib * kGiB;
+    double device = 0;
+    double ram = 0;
+    switch (part) {
+    case MemoryCost::Context:
+        device = kv + std::max(0.0, plan.engineSlotsBytes);
+        break;
+    case MemoryCost::Slots:
+        device = plan.engineSlotsBytes;
+        break;
+    case MemoryCost::ConversationCache:
+        device = kv;
+        break;
+    case MemoryCost::Snapshots:
+        ram = plan.pinnedSnapshotsBytes;
+        break;
+    case MemoryCost::Tables:
+        device = std::max(0.0, plan.deviceTablesBytes);
+        ram = plan.pinnedTablesBytes;
+        break;
+    case MemoryCost::NgramCache:
+        ram = plan.hostNgramCacheBytes;
+        break;
+    case MemoryCost::Pictures:
+        device = plan.deviceVisionBytes;
+        break;
+    case MemoryCost::PicturesPinned:
+        device = plan.deviceVisionBytes;
+        ram = plan.pinnedBuffersBytes;
+        break;
+    case MemoryCost::Key16:
+        device = plan.engineKey16Bytes;
+        break;
+    case MemoryCost::Drafter:
+        device = plan.engineDrafterBytes;
+        break;
+    case MemoryCost::HostTier:
+        ram = plan.pinnedHostTierBytes;
+        break;
+    case MemoryCost::PinnedExperts:
+        ram = plan.pinnedExpertsBytes;
+        break;
+    }
+    // Below zero: not named.
+    device = changes(device) && device > 0 ? device : 0.0;
+    ram = changes(ram) && ram > 0 ? ram : 0.0;
+    if (device <= 0 && ram <= 0)
+        return {};
+    if (plan.unified)
+        return "Takes " + gb(device + ram) + " of memory";
+    if (device > 0 && ram > 0)
+        return "Takes " + gb(device) + " of GPU memory and " + gb(ram) + " of " + kPinnedShort;
+    return device > 0 ? "Takes " + gb(device) + " of GPU memory" : "Takes " + gb(ram) + " of " + kPinnedShort;
+}
+
 } // namespace MemoryView
 
 // ---------------------------------------------------------------------
@@ -369,18 +431,21 @@ namespace {
 // Kept plans are asked again after this: the free memory moves.
 constexpr auto kKeepFor = std::chrono::seconds(60);
 
-// Every option an application may pass, for the plans' keys. The 16-bit
-// linear-attention state and Ultra mode, which turns it on, change the
-// slots' and the resume points' memory, so they are part of what a plan
-// is had for; the kernel forms take none, and are not.
+// Every option an application may pass, for the plans' keys. Ultra mode,
+// whose 16-bit linear-attention state changes the slots' and the resume
+// points' memory, and that state turned off under it are part of what a
+// plan is had for; its acceptances take no memory, and are not. The kept
+// conversations' folder (the host tier they come back through) and the
+// cache on demand change the plan too.
 const ServerOptions& everyOption()
 {
     static const ServerOptions options = [] {
         ServerOptions all;
         all.known = true;
         for (const char* flag :
-             { "--alias", "--allowed-host", "--answer-room", "--api-key", "--copy-wide", "--ctx", "--gdn16", "--host",
-               "--host-cache-gib", "--image-cache-mib", "--image-max-pixels", "--kv-gib", "--kv8", "--model-dir",
+             { "--alias", "--allowed-host", "--answer-room", "--api-key", "--copy-wide", "--ctx", "--host",
+               "--host-cache-gib", "--image-cache-mib", "--image-max-pixels", "--kv-disk-dir", "--kv-disk-gib",
+               "--kv-gib", "--kv-on-demand", "--kv8", "--model-dir",
                "--models", "--ngram-cache-mib", "--ngram-ssd", "--no-gdn16", "--no-image-fetch", "--no-vision",
                "--no-w4", "--port", "--prompt-chunk", "--prompt-k8-min", "--qsa-key16", "--slots", "--snap-stride",
                "--snapshots", "--tables-gpu", "--thinking-loop", "--trusted-origin", "--ultra", "--w4-file" })
@@ -408,7 +473,29 @@ MemoryPreview::~MemoryPreview()
 
 void MemoryPreview::request(Request request)
 {
-    m_pending = std::move(request);
+    // Each plan by the command line it is run with: the settings' own
+    // arguments and those after them.
+    const auto ask = [&request](const ServerSettings& settings) {
+        Ask out;
+        const std::vector<std::string> extra = request.extra ? request.extra(settings) : std::vector<std::string>();
+        out.key = keyOf(settings, extra);
+        if (request.run)
+            out.run = [run = request.run, settings, extra](std::string* error,
+                                                            const std::function<bool()>& cancelled) {
+                return run(settings, extra, error, cancelled);
+            };
+        return out;
+    };
+    Asks asks;
+    asks.form = ask(request.form);
+    asks.saved = ask(request.saved);
+    asks.scope = (request.loaded ? "loaded\n" : "\n") + request.options.toText();
+    this->request(std::move(asks));
+}
+
+void MemoryPreview::request(Asks asks)
+{
+    m_pending = std::move(asks);
     // Not started again while it runs: a drag goes on firing changes, and
     // a wait begun anew by each would ask nothing until it stops.
     if (!m_timer.isActive())
@@ -430,11 +517,11 @@ void MemoryPreview::clear()
     changed.emit();
 }
 
-std::string MemoryPreview::keyOf(const ServerSettings& settings, const std::vector<std::string>& extra) const
+std::string MemoryPreview::keyOf(const ServerSettings& settings, const std::vector<std::string>& extra)
 {
-    // The command line the plan is run with, the server's options and
-    // whether the model was loaded: a plan of the same is the same plan.
-    // The network's settings are no part of what it costs.
+    // The command line the plan is run with (the server's options and
+    // whether the model was loaded are the scope's): a plan of the same is
+    // the same plan. The network's settings are no part of what it costs.
     ServerSettings memory = settings;
     // Nor are the prompt slices: they take no memory.
     memory.promptSliceMs = 0;
@@ -443,8 +530,7 @@ std::string MemoryPreview::keyOf(const ServerSettings& settings, const std::vect
     memory.apiKey.clear();
     memory.allowedHosts.clear();
     memory.trustedOrigins.clear();
-    std::string key = (m_loaded ? "loaded\n" : "\n") + m_options.toText() + "\n"
-        + ServerCommand::commandLine(ServerLayout(), memory, everyOption(), true);
+    std::string key = ServerCommand::commandLine(ServerLayout(), memory, everyOption(), true);
     for (const std::string& argument : extra)
         key += "\n" + argument;
     return key;
@@ -466,26 +552,22 @@ void MemoryPreview::fire()
 {
     if (!m_pending)
         return;
-    Request request = std::move(*m_pending);
+    Asks asks = std::move(*m_pending);
     m_pending.reset();
     // Plans of another server, or of another state of it, are no use.
-    if (!(request.options == m_options) || request.loaded != m_loaded)
+    if (asks.scope != m_scope)
         m_kept.clear();
-    m_options = request.options;
-    m_loaded = request.loaded;
+    m_scope = asks.scope;
 
     Job job;
     job.generation = ++m_generation;
-    job.run = std::move(request.run);
-    const auto extraFor = request.extra;
     m_error.clear();
 
     // What is kept is shown at once; the rest is asked for, the form's
-    // first (it is what the page shows), each key once.
-    std::vector<std::string> asked;
-    const auto want = [&](Slot slot, const ServerSettings& settings) {
-        const std::vector<std::string> extra = extraFor ? extraFor(settings) : std::vector<std::string>();
-        const std::string key = keyOf(settings, extra);
+    // first (it is what the page shows), each key once. The scope is part
+    // of the key: a plan of the old one that comes late is kept apart.
+    const auto want = [&](Slot slot, Ask& ask) {
+        const std::string key = m_scope + "\n" + ask.key;
         if (slot == Slot::Form)
             m_formKey = key;
         if (const MemoryPlan* plan = kept(key)) {
@@ -499,12 +581,10 @@ void MemoryPreview::fire()
         }
         if (slot == Slot::Form)
             m_formCurrent = false;
-        job.items.push_back({ slot, key, settings, extra });
-        if (std::find(asked.begin(), asked.end(), key) == asked.end())
-            asked.push_back(key);
+        job.items.push_back({ slot, key, std::move(ask.run) });
     };
-    want(Slot::Form, request.form);
-    want(Slot::Saved, request.saved);
+    want(Slot::Form, asks.form);
+    want(Slot::Saved, asks.saved);
     changed.emit();
     if (job.items.empty()) {
         // Nothing left to ask: a job waiting is of older settings.
@@ -535,8 +615,8 @@ void MemoryPreview::start(Job job)
             if (it == done.end()) {
                 std::string error;
                 std::optional<MemoryPlan> plan;
-                if (job.run)
-                    plan = job.run(item.settings, item.extra, &error, [&cancelled] { return cancelled.load(); });
+                if (item.run)
+                    plan = item.run(&error, [&cancelled] { return cancelled.load(); });
                 else
                     error = "no way to ask the server";
                 if (cancelled.load())

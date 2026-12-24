@@ -230,6 +230,25 @@ std::string modelPhase(const ModelInstallProgress& progress)
     return {};
 }
 
+std::string trunk4Phase(const ModelInstallProgress& progress)
+{
+    using Phase = ModelInstallProgress::Phase;
+    switch (progress.phase) {
+    case Phase::Scanning:
+        return "Looking at the side file";
+    case Phase::Checking:
+    case Phase::Linking:
+        return "Checking the side file";
+    case Phase::Copying:
+        return "Copying the side file";
+    case Phase::Downloading:
+        return "Downloading the side file";
+    case Phase::Done:
+        return "The side file is in place";
+    }
+    return {};
+}
+
 std::string modelSource(int needed, int found, int64_t byteCount, bool othersInPlace)
 {
     if (needed <= 0)

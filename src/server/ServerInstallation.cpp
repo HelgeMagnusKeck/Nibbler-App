@@ -71,6 +71,19 @@ bool isUnset(const Json& object, const char* key)
            || (it->is_string() && trimmed(it->get<std::string>()).empty());
 }
 
+// An Ultra mode acceptance the server reads as off: 0, or text whose top K
+// is 0 ("0", "0,0.5").
+bool acceptanceOff(const Json& value)
+{
+    if (value.is_number())
+        return value.get<double>() == 0;
+    if (!value.is_string())
+        return false;
+    const std::string text = value.get<std::string>();
+    const std::string topK = trimmed(text.substr(0, text.find(',')));
+    return !topK.empty() && topK.find_first_not_of('0') == std::string::npos;
+}
+
 void readWhole(const Json& object, const char* key, int maximum, int* target,
                std::vector<std::string>* problems)
 {
@@ -183,23 +196,49 @@ void readList(const Json& object, const char* key, std::vector<std::string>* tar
     *target = std::move(out);
 }
 
-// The options' keys, in the order a file that has none of them gets them.
-// Keys of options the App no longer has (promptR16, buildInfo, ...) are
-// not among them: a file's such key stays as it is and is not passed.
+// The options' keys, in the order a file that has none of them gets them;
+// Ultra mode's parts' keys (kUltraParts) after "ultra". Keys of options
+// the App no longer has (promptR16, buildInfo, ...) are not among them: a
+// file's such key stays as it is and is not passed.
 constexpr const char* kOptionKeys[] = { "alias",          "images",        "imageFetch",   "imageFetchPrivate",
                                         "imageMaxPixels", "imageCacheMib", "thinkingLoop", "answerRoom",
                                         "unknownCallsAsText", "allowedHosts", "trustedOrigins", "promptK8",
                                         "promptChunk",    "kv8",           "promptK8Min",  "copyWide",
                                         "snapStride",     "hostCacheGib",  "qsaKey16",     "snapshots",
                                         "tablesGpu",      "promptSliceMs", "agentSliceMs", "w4",
-                                        "ngramSsd",       "ngramCacheMib", "k8Tma",        "qfuse",
-                                        "pickParts",      "gdn16",         "ultra",        "ultraAccept",
-                                        "ultraAcceptSampled", "copyCorpusMib", "sc5" };
+                                        "ngramSsd",       "ngramCacheMib", "ultra",        "copyCorpusMib",
+                                        "kvOnDemand",     "kvDiskDir",     "kvDiskGib" };
+
+// The ways back to the kernels before those of 2026-12-21 and to the
+// routed experts' scales as loaded, which the App had: dropped from the
+// file on a save, unsaid. The servers take them and do nothing.
+constexpr const char* kRetiredKeys[] = { "k8Tma", "qfuse", "pickParts", "sc5" };
+
+const std::vector<std::string>& optionKeys()
+{
+    static const std::vector<std::string> keys = [] {
+        std::vector<std::string> out;
+        for (const char* key : kOptionKeys) {
+            out.emplace_back(key);
+            if (out.back() == "ultra")
+                for (const UltraPartInfo& part : kUltraParts)
+                    out.emplace_back(part.key);
+        }
+        return out;
+    }();
+    return keys;
+}
 
 bool isOptionKey(const std::string& key)
 {
-    for (const char* known : kOptionKeys)
-        if (key == known)
+    const std::vector<std::string>& keys = optionKeys();
+    return std::find(keys.begin(), keys.end(), key) != keys.end();
+}
+
+bool isRetiredKey(const std::string& key)
+{
+    for (const char* retired : kRetiredKeys)
+        if (key == retired)
             return true;
     return false;
 }
@@ -276,32 +315,27 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
     // pictures off: the start script passes it only with ngramSsd.
     if (key == "ngramCacheMib" && s.ngramCacheMib)
         return OrderedJson(*s.ngramCacheMib);
-    // The kernel forms of 2026-12-21: on by default, each written only
-    // where it goes back to the form before it.
-    if (key == "k8Tma" && !s.k8Tma)
-        return OrderedJson(false);
-    if (key == "qfuse" && !s.qfuse)
-        return OrderedJson(false);
-    if (key == "pickParts" && !s.pickParts)
-        return OrderedJson(false);
-    // Ultra mode, off by default: written only as true. The 16-bit state
-    // either way, as set.
-    if (key == "gdn16" && s.gdn16)
-        return OrderedJson(*s.gdn16);
+    // Ultra mode, off by default: written only as true. Its parts, on by
+    // default, only where off, as the start scripts take them ("0" for an
+    // acceptance, false for the 16-bit state); kept with Ultra mode off.
     if (key == "ultra" && s.ultra)
         return OrderedJson(true);
-    // Its acceptances as text, as the server takes them; kept with Ultra
-    // mode off, as the 16-bit state is.
-    if (key == "ultraAccept" && !s.ultraAccept.empty())
-        return OrderedJson(s.ultraAccept);
-    if (key == "ultraAcceptSampled" && !s.ultraAcceptSampled.empty())
-        return OrderedJson(s.ultraAcceptSampled);
-    // The copy corpus, off by default: written only above 0. The scale
-    // codes, on by default: written only as false.
+    for (size_t i = 0; i < kUltraPartCount; ++i)
+        if (key == kUltraParts[i].key && !s.ultraParts[i])
+            return kUltraParts[i].offValue ? OrderedJson(kUltraParts[i].offValue) : OrderedJson(false);
+    // The copy corpus, off by default: written only above 0.
     if (key == "copyCorpusMib" && s.copyCorpusMib > 0)
         return OrderedJson(s.copyCorpusMib);
-    if (key == "sc5" && !s.sc5)
-        return OrderedJson(false);
+    // The cache on demand and the conversations kept across a restart, off
+    // by default: written only as true and as a folder. The folder's size
+    // is kept with the folder off, as the n-gram page cache is: the start
+    // scripts pass it only with the folder.
+    if (key == "kvOnDemand" && s.kvOnDemand)
+        return OrderedJson(true);
+    if (key == "kvDiskDir" && !s.kvDiskDir.empty())
+        return OrderedJson(s.kvDiskDir);
+    if (key == "kvDiskGib" && s.kvDiskGib > 0)
+        return gibValue(s.kvDiskGib);
     return std::nullopt;
 }
 
@@ -529,51 +563,51 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bo
     readSwitch("ngramSsd", &settings.ngramSsd);
     readOption(file, "ngramCacheMib", L::kNgramCacheMibMin, L::kNgramCacheMibMax, &settings.ngramCacheMib,
                &problems);
-    // The kernel forms of 2026-12-21, as the start scripts take them: true
-    // or false, left out or null on. Anything else is read as on, and
-    // said, where the start scripts pass nothing for it.
-    readSwitch("k8Tma", &settings.k8Tma);
-    readSwitch("qfuse", &settings.qfuse);
-    readSwitch("pickParts", &settings.pickParts);
-    // Ultra mode: true or false, left out or null off; gdn16 true or
-    // false, left out or null the server's own. Anything else is read as
-    // left out, and said, where the start scripts pass nothing for it.
+    // The kernel forms' ways back and the scale codes' (k8Tma, qfuse,
+    // pickParts, sc5) are not read: the new kernels stay on, whatever an
+    // older App wrote, and a save drops the keys (kRetiredKeys).
+    // Ultra mode: true or false, left out or null off. Anything else is
+    // read as off, and said, where the start scripts pass nothing for it.
     readSwitch("ultra", &settings.ultra);
-    if (bool gdn16 = false; readSwitch("gdn16", &gdn16))
-        settings.gdn16 = gdn16;
-    // Its acceptances: text the server takes, "K,A" or "0" (a number 0
-    // too), left out, null or empty the server's own. Anything else is
-    // read as left out, and said: the server would end at it.
-    const auto readAcceptance = [&](const char* key, std::string* target) {
-        if (isUnset(file, key))
-            return;
-        const Json& value = file[key];
-        std::optional<std::string> taken;
-        if (value.is_string())
-            taken = L::ultraAcceptOf(value.get<std::string>());
-        else if (value.is_number() && value.get<double>() == 0)
-            taken = "0";
-        if (taken)
-            *target = *taken;
-        else
-            problems.push_back(format("%s is not K,A (K from 0 to %d, A above 0 up to 1) or 0", key,
-                                      L::kUltraAcceptTopKMax));
-    };
-    readAcceptance("ultraAccept", &settings.ultraAccept);
-    readAcceptance("ultraAcceptSampled", &settings.ultraAcceptSampled);
+    // Its parts, each on unless the file turns it off. The 16-bit state
+    // with false (true, left out or null on; anything else read as on, and
+    // said). An acceptance with 0, as the number or as text with a top K of
+    // 0 ("0", "0,0.5"), which the server reads as off; anything else --
+    // "K,A" an older App let the user type among it -- is on, the server's
+    // own 3,0.1, unsaid.
+    for (size_t i = 0; i < kUltraPartCount; ++i) {
+        const UltraPartInfo& part = kUltraParts[i];
+        if (!part.offValue)
+            readSwitch(part.key, &settings.ultraParts[i]);
+        else if (!isUnset(file, part.key))
+            settings.ultraParts[i] = !acceptanceOff(file[part.key]);
+    }
     // The copy corpus: a whole number of MiB the server takes, a number
     // written as text too (as the start scripts take it), 0 off as left
-    // out; anything else is read as off, and said. The scale codes: true
-    // or false, left out or null on, anything else read as on, and said.
+    // out; anything else is read as off, and said.
     std::optional<int> copyCorpusMib;
     readOption(file, "copyCorpusMib", 0, L::kCopyCorpusMibMax, &copyCorpusMib, &problems);
     settings.copyCorpusMib = copyCorpusMib.value_or(0);
-    readSwitch("sc5", &settings.sc5);
     // Of 2026-12-23, as the start scripts take them: true or false, left
     // out or null off; anything else is read as off, and said, where the
     // scripts pass nothing for it.
     readSwitch("imageFetchPrivate", &settings.imageFetchPrivate);
     readSwitch("unknownCallsAsText", &settings.unknownCallsAsText);
+    // The cache on demand, as those; the folder of conversations kept
+    // across a restart as text, empty or blank off as left out; its size in
+    // GiB as the start scripts' [double] takes it, 0 the server's own as
+    // left out, more than the settings offer kept as it is. Anything else
+    // is read as the default, and said.
+    readSwitch("kvOnDemand", &settings.kvOnDemand);
+    readText(file, "kvDiskDir", &settings.kvDiskDir, &problems);
+    settings.kvDiskDir = trimmed(settings.kvDiskDir);
+    if (!isUnset(file, "kvDiskGib")) {
+        const std::optional<double> gib = numberOf(file["kvDiskGib"]);
+        if (gib && *gib >= 0)
+            settings.kvDiskGib = *gib;
+        else
+            problems.push_back("kvDiskGib is not a number of GiB or 0");
+    }
 
     if (warning && !problems.empty()) {
         std::string joined;
@@ -603,7 +637,7 @@ bool writeSettings(const ServerLayout& layout, const ServerSettings& settings, s
             // server's installer merges the file into its defaults the
             // same way.
             for (const auto& item : old.items()) {
-                if (isBaseKey(item.key()))
+                if (isBaseKey(item.key()) || isRetiredKey(item.key()))
                     continue;
                 // An option where it was, or out of the file once it is
                 // back at its default.
@@ -645,7 +679,7 @@ bool writeSettings(const ServerLayout& layout, const ServerSettings& settings, s
         out["w4File"] = settings.w4File;
     if (!out.contains("modelDir") && !settings.modelDir.empty())
         out["modelDir"] = settings.modelDir;
-    for (const char* key : kOptionKeys) {
+    for (const std::string& key : optionKeys()) {
         if (out.contains(key))
             continue;
         if (std::optional<OrderedJson> value = optionValue(settings, key))

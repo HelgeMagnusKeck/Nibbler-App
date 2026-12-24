@@ -13,6 +13,7 @@
 #include "core/settings/ServerAppSettings.h"
 #include "core/settings/UiInterfaceSettings.h"
 #include "core/utils/Paths.h"
+#include "core/utils/StringUtils.h"
 #include "platform/ShellOpen.h"
 #include "theme/PlatformStyle.h"
 #include "theme/ThemeManager.h"
@@ -27,7 +28,9 @@
 #include "widgets/ToggleSwitch.h"
 
 #include <algorithm>
+#include <charconv>
 #include <string>
+#include <vector>
 
 namespace nibbler {
 
@@ -35,6 +38,87 @@ namespace {
 
 // Between the cards.
 constexpr int kCardGap = 12;
+
+// The address answers this PC only.
+bool localOnly(const std::string& listen)
+{
+    const std::string t = trimmed(listen);
+    return t.empty() || t == "127.0.0.1" || t == "localhost" || t == "::1";
+}
+
+// The Mistral server's network keys as the Network part's form holds
+// them: the host names and web pages joined by commas.
+SettingsForm mistralNetwork(const MistralSettings& s)
+{
+    const auto joined = [](const std::vector<std::string>& items) {
+        std::string out;
+        for (const std::string& item : items)
+            out += (out.empty() ? "" : ", ") + item;
+        return out;
+    };
+    SettingsForm form;
+    form.port = std::to_string(s.port);
+    form.listen = s.listen;
+    form.lan = !localOnly(s.listen);
+    form.apiKey = s.apiKey;
+    form.allowedHosts = joined(s.allowedHosts);
+    form.trustedOrigins = joined(s.trustedOrigins);
+    return form;
+}
+
+// The form's network keys over `s`; false, `s` as it was, where the port
+// is no number.
+bool applyMistralNetwork(const SettingsForm& form, MistralSettings& s)
+{
+    const std::string text = trimmed(form.port);
+    int port = 0;
+    const char* end = text.data() + text.size();
+    const auto [at, error] = std::from_chars(text.data(), end, port);
+    if (text.empty() || error != std::errc() || at != end)
+        return false;
+    const auto listOf = [](const std::string& joined) {
+        std::vector<std::string> out;
+        for (const std::string& part : split(joined, ','))
+            if (std::string item = trimmed(part); !item.empty())
+                out.push_back(std::move(item));
+        return out;
+    };
+    s.port = port;
+    // The address kept while the switch says the same of it.
+    s.listen = form.lan == !localOnly(form.listen) ? form.listen : (form.lan ? "0.0.0.0" : "127.0.0.1");
+    s.apiKey = form.apiKey;
+    s.allowedHosts = listOf(form.allowedHosts);
+    s.trustedOrigins = listOf(form.trustedOrigins);
+    return true;
+}
+
+// A row's field in mistralProblems().
+const char* mistralField(SettingsField field)
+{
+    switch (field) {
+    case SettingsField::Port: return "port";
+    case SettingsField::Lan: return "listen";
+    case SettingsField::ApiKey: return "apiKey";
+    case SettingsField::AllowedHosts: return "allowedHosts";
+    case SettingsField::TrustedOrigins: return "trustedOrigins";
+    default: return "";
+    }
+}
+
+// The option the Mistral server takes a row's value by; nullptr for one
+// it always takes.
+const char* mistralFlag(SettingsField field)
+{
+    switch (field) {
+    case SettingsField::ApiKey: return "--api-key";
+    case SettingsField::AllowedHosts: return "--allowed-host";
+    case SettingsField::TrustedOrigins: return "--trusted-origin";
+    default: return nullptr;
+    }
+}
+
+constexpr SettingsField kNetworkFields[] = { SettingsField::Port, SettingsField::Lan, SettingsField::ApiKey,
+                                             SettingsField::AllowedHosts, SettingsField::TrustedOrigins };
 
 } // namespace
 
@@ -391,7 +475,10 @@ void HomePage::buildNetwork(CardBuilder& card)
 
 void HomePage::reloadNetwork()
 {
-    m_netSaved = SettingsForm::fromSettings(m_controller->installation().settings);
+    const ServerController::Installation& installed = m_controller->installation();
+    m_netMistral = installed.isMistral();
+    m_netSaved = m_netMistral ? mistralNetwork(m_controller->mistralSettings())
+                              : SettingsForm::fromSettings(installed.settings);
     m_netForm = m_netSaved;
     m_netLoading = true;
     m_port->setText(m_netForm.port);
@@ -409,22 +496,40 @@ void HomePage::networkChanged()
         return;
     // Each row: what is wrong, else what is worth saying, else its note.
     bool valid = true;
+    const ServerOptions& options = m_controller->serverOptions();
     const auto show = [&](SettingsField field, Label* line, TextField* box, const std::string& note) {
-        const std::string problem = m_netForm.problem(field);
+        const std::string problem = networkProblem(field);
         const std::string caution = m_netForm.caution(field);
         valid = valid && problem.empty();
-        if (box)
+        // An option the Mistral server's --help does not list: greyed, as
+        // on its settings page.
+        const char* flag = m_netMistral ? mistralFlag(field) : nullptr;
+        const bool unlisted = flag && options.known && !options.supports(flag);
+        if (box) {
             box->setInvalid(!problem.empty());
-        line->setTextRole(!problem.empty() ? TextRole::Critical
-                          : !caution.empty() ? TextRole::Caution
-                                             : TextRole::Secondary);
-        line->setText(!problem.empty() ? problem : !caution.empty() ? caution : note);
+            box->setEnabled(!unlisted);
+        }
+        line->setTextRole(!problem.empty()               ? TextRole::Critical
+                          : unlisted || !caution.empty() ? TextRole::Caution
+                                                         : TextRole::Secondary);
+        line->setText(!problem.empty() ? problem
+                      : unlisted       ? std::string("This server does not take ") + flag + "."
+                      : !caution.empty() ? caution
+                                         : note);
     };
-    const ServerSettings saved = m_controller->installation().settings;
     // The port typed where it will do, the one saved until then.
-    SettingsForm merged = SettingsForm::fromSettings(saved);
-    merged.port = m_netForm.port;
-    const int port = merged.problem(SettingsField::Port).empty() ? merged.toSettings(saved).port : saved.port;
+    int port = 0;
+    if (m_netMistral) {
+        const MistralSettings saved = m_controller->mistralSettings();
+        MistralSettings typed = saved;
+        port = networkProblem(SettingsField::Port).empty() && applyMistralNetwork(m_netForm, typed) ? typed.port
+                                                                                                    : saved.port;
+    } else {
+        const ServerSettings saved = m_controller->installation().settings;
+        SettingsForm merged = SettingsForm::fromSettings(saved);
+        merged.port = m_netForm.port;
+        port = merged.problem(SettingsField::Port).empty() ? merged.toSettings(saved).port : saved.port;
+    }
     show(SettingsField::Port, m_portLine, m_port,
          "The server answers on http://127.0.0.1:" + std::to_string(port)
              + (m_netForm.lan ? ", and on this PC's address on the network." : "."));
@@ -460,8 +565,45 @@ void HomePage::networkChanged()
     updateGeometry();
 }
 
+std::string HomePage::networkProblem(SettingsField field) const
+{
+    const std::string problem = m_netForm.problem(field);
+    if (!problem.empty() || !m_netMistral)
+        return problem;
+    // The Mistral server's own checks too: its port not the Qwen server's.
+    MistralSettings typed = m_controller->mistralSettings();
+    if (!applyMistralNetwork(m_netForm, typed))
+        return problem;
+    for (const MistralProblem& p : mistralProblems(typed, m_controller->qwenPort()))
+        if (p.field == mistralField(field))
+            return p.message;
+    return problem;
+}
+
 void HomePage::saveNetwork()
 {
+    if (m_netMistral) {
+        // The rest as Nibbler keeps it now: a save here never undoes one
+        // made on the Mistral server's settings page.
+        MistralSettings settings = m_controller->mistralSettings();
+        const bool valid = std::all_of(std::begin(kNetworkFields), std::end(kNetworkFields),
+                                       [this](SettingsField f) { return networkProblem(f).empty(); });
+        if (!valid || !applyMistralNetwork(m_netForm, settings)) {
+            networkChanged();
+            return;
+        }
+        std::string error;
+        if (!m_controller->saveMistralSettings(settings, &error)) {
+            m_netError = error.empty() ? std::string("The settings could not be saved.") : error;
+            m_netJustSaved = false;
+            networkChanged();
+            return;
+        }
+        m_netError.clear();
+        m_netJustSaved = true;
+        reloadNetwork();
+        return;
+    }
     // The rest as the file has it now: a save here never undoes one made
     // on the settings page.
     const ServerSettings current = m_controller->installation().settings;
@@ -604,10 +746,12 @@ void HomePage::refresh(const ServerStatus& status)
     serverHeader->setPartShown(m_sideFilePart, sideFileOff);
     serverHeader->setPartShown(m_w4WrongPart,
                                !mistral && installed.ready() && !sideFileOff && installed.w4FileWrong());
-    // The Network part writes the Qwen server's settings.json.
-    if (mistral && m_netHead->isOpen())
-        m_netHead->setOpen(false);
-    serverHeader->setPartShown(m_netHead, !mistral);
+    // The Network part is the active server's: the Qwen server's
+    // settings.json, or the Mistral server's options in Nibbler's own
+    // settings. Taken up anew after a switch, what was typed for the other
+    // left behind.
+    if (mistral != m_netMistral)
+        reloadNetwork();
     refreshCache();
     refreshModels();
 }

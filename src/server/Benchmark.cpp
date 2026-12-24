@@ -14,6 +14,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <random>
 #include <thread>
@@ -81,6 +82,26 @@ const std::string& jsFile()
 {
     static const std::string text = withoutCr(BenchmarkSamples::javascript());
     return text;
+}
+
+// The tests at once with different requests: their coding tasks, a line
+// each.
+const std::vector<std::string>& atOnceTasks()
+{
+    static const std::vector<std::string> tasks = [] {
+        const std::string all = withoutCr(BenchmarkSamples::atOnceTasks());
+        std::vector<std::string> out;
+        for (size_t start = 0; start < all.size();) {
+            size_t end = all.find('\n', start);
+            if (end == std::string::npos)
+                end = all.size();
+            if (end > start)
+                out.push_back(all.substr(start, end - start));
+            start = end + 1;
+        }
+        return out;
+    }();
+    return tasks;
 }
 
 std::string fenced(const char* language, const std::string& code)
@@ -355,8 +376,14 @@ std::string describe(const std::string& name)
         if (name == testName)
             return line;
     // The tests at once: the new C# code request, n times, each with a
-    // seed of its own.
+    // seed of its own; or n different coding requests.
     const int n = std::atoi(name.c_str());
+    if (name.find("different") != std::string::npos)
+        return n == 1 ? std::string("The first of the different requests alone, an LRU cache in Go: what the "
+                                    "others are measured against.")
+                      : format("%d different coding requests at the same moment (Go, Rust, TypeScript, ...), each "
+                               "with its own seed: no prompt shared.",
+                               n);
     if (n == 1)
         return "The C# new code request alone: what the others are measured against.";
     if (n == 2)
@@ -569,10 +596,16 @@ std::vector<BenchmarkTest> makeTests()
     }
     // Every count up to the most the settings allow (kSlotsMax), so the
     // list never changes under a run; the page shows some of them
-    // (benchmarkShown()).
-    for (int n = 1; n <= ServerLimits::kSlotsMax; ++n)
+    // (benchmarkShown()). Beside each, as many different requests: request
+    // i the i-th task, at seed 42 + i as every test at once.
+    for (int n = 1; n <= ServerLimits::kSlotsMax; ++n) {
         t.push_back(test(G::AtOnce, n == 1 ? "1 at once" : format("%d at once", n).c_str(), 1536,
                          csNew, false, n));
+        BenchmarkTest d = test(G::AtOnce, format("%d at once, different requests", n).c_str(), 1536, {}, false, n);
+        const size_t count = std::min(static_cast<size_t>(n), atOnceTasks().size());
+        d.prompts.assign(atOnceTasks().begin(), atOnceTasks().begin() + static_cast<std::ptrdiff_t>(count));
+        t.push_back(std::move(d));
+    }
     // A rewrite writes its file back; an edit its file and a little more.
     const auto fileOf = [](const std::string& name) -> const std::string& {
         return name.rfind("C++", 0) == 0 ? cppFile() : name.rfind("C#", 0) == 0 ? csFile() : jsFile();
@@ -637,7 +670,10 @@ std::string chatBody(const Json& messages, int maxTokens, int seed, bool cache, 
 // requests are sent: the first at seed 42, the others at the seeds after.
 std::string requestBody(const BenchmarkTest& t, int request)
 {
-    const std::string prompt = t.group == BenchmarkGroup::Reading ? marked(t.prompt) : t.prompt;
+    // A test at once with different requests: request i the i-th prompt.
+    const std::string& own = t.prompts.empty() ? t.prompt
+                                               : t.prompts[static_cast<size_t>(request) % t.prompts.size()];
+    const std::string prompt = t.group == BenchmarkGroup::Reading ? marked(own) : own;
     return chatBody(Json::array({ message("user", prompt) }), t.maxTokens, kSeed + request, false, t.think);
 }
 
@@ -739,24 +775,64 @@ std::string benchmarkAgentBody(int step, const std::string& session)
     return body.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
 
-bool benchmarkShown(const BenchmarkTest& test, int slots, int ctx)
+bool benchmarkFits(const BenchmarkTest& test, int ctx)
 {
     // The server takes a prompt that leaves it room to answer: the prompt
     // and 8 more under the context. The next turn has the first turn's
     // answer and its own question on top.
+    if (ctx <= 0)
+        return true;
     if (test.group == BenchmarkGroup::Reading || test.group == BenchmarkGroup::Agent)
-        return ctx <= 0 || benchmarkPromptTokens(test) + test.maxTokens + 8 < ctx;
+        return benchmarkPromptTokens(test) + test.maxTokens + 8 < ctx;
     if (test.group == BenchmarkGroup::FirstToken) {
         const int more = test.nextTurn.empty()
             ? test.maxTokens
             : test.maxTokens + static_cast<int>(test.nextTurn.size()) / 3 + 32 + kNextTurnTokens;
-        return ctx <= 0 || benchmarkPromptTokens(test) + more + 8 < ctx;
+        return benchmarkPromptTokens(test) + more + 8 < ctx;
     }
+    return true;
+}
+
+bool benchmarkShown(const BenchmarkTest& test, int slots, int ctx)
+{
+    if (!benchmarkFits(test, ctx))
+        return false;
     if (test.group != BenchmarkGroup::AtOnce)
         return true;
     const int n = test.requests;
     const bool step = (n & (n - 1)) == 0;
     return n == slots || (step && n <= std::max(8, slots));
+}
+
+namespace {
+
+// /props's context a request gets; 0 for none.
+int propsContext(const Json& props)
+{
+    if (!props.is_object())
+        return 0;
+    const auto settings = props.find("default_generation_settings");
+    if (settings == props.end() || !settings->is_object())
+        return 0;
+    const double ctx = number(*settings, "n_ctx", 0.0);
+    return ctx > 0 && ctx < 1e9 ? static_cast<int>(ctx) : 0;
+}
+
+} // namespace
+
+int benchmarkPropsContext(const std::string& body)
+{
+    return propsContext(Json::parse(body, nullptr, false));
+}
+
+int benchmarkServerContext(int port, const std::string& apiKey, int timeoutMs)
+{
+    Http::Options options;
+    options.timeoutMs = timeoutMs;
+    if (!apiKey.empty())
+        options.headers.push_back({ "Authorization", "Bearer " + apiKey });
+    const Http::Response props = Http::get(format("http://127.0.0.1:%d/props", port), options);
+    return props.ok() ? benchmarkPropsContext(props.body) : 0;
 }
 
 bool benchmarkServerAnswers(int port, const std::string& apiKey, int timeoutMs)
@@ -986,10 +1062,15 @@ void BenchmarkRun::work(std::vector<int> tests)
         options.headers.push_back({ "Authorization", "Bearer " + m_apiKey });
     const Http::Response props = Http::get(m_url + "/props", options);
     int slots = 0;
+    // The context a request gets there, where the server says: it refuses a
+    // prompt that leaves no room to answer, so such a test is not sent. The
+    // context asked for may be more than the server took.
+    int ctx = 0;
     if (props.ok()) {
         const Json p = Json::parse(props.body, nullptr, false);
         if (p.is_object()) {
             slots = static_cast<int>(number(p, "total_slots", 0.0));
+            ctx = propsContext(p);
             // Basalt and llama-server answer /props too, with the timings
             // Nibbler sends; only Nibbler's has its "nibbler" block. The
             // others are named by their build_info: Basalt's "basalt 0.8.0",
@@ -1043,6 +1124,18 @@ void BenchmarkRun::work(std::vector<int> tests)
         if (m_abort)
             break;
         const BenchmarkTest& t = benchmarkTests()[static_cast<size_t>(index)];
+        if (!benchmarkFits(t, ctx)) {
+            const std::string tokens = benchmarkFigure(ctx, 0) + " tokens";
+            BenchmarkResult r;
+            r.status = BenchmarkResult::Status::Skipped;
+            r.error = "The server's context is " + tokens;
+            r.started = now();
+            say(Output::Kind::Log, "\n" + t.name + "\nSkipped: the server's context is " + tokens
+                                       + ", too small for its prompt.\n");
+            std::lock_guard lock(m_mutex);
+            m_results.emplace_back(index, r);
+            continue;
+        }
         {
             std::lock_guard lock(m_mutex);
             m_current = index;

@@ -277,8 +277,8 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
 
-    // Above: what needs saying, in a box of its own with the padding round
-    // it (arrange() shows it, and sets its foot) ...
+    // Above, until the setup is through: what it needs, in a box of its own
+    // with the padding round it (arrange() shows it, and sets its foot) ...
     m_upper = PageKit::column(this, controlStyle().spacingLarge);
     m_info = new InfoBar(m_upper);
     m_upper->layout()->addWidget(m_info);
@@ -308,6 +308,11 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
     m_graph = m_ui && m_ui->flyoutGraph() == UiInterfaceSettings::FlyoutGraphExperts ? Graph::Experts
                                                                                      : Graph::Speeds;
     m_chart->setPlotWidgetShown(m_graph == Graph::Experts);
+    // What has gone wrong, over the graph -- the lines or the grid -- in
+    // the place they take: the title and its button alone, in the middle.
+    m_notice = new InfoBar;
+    m_notice->setCentered(true);
+    m_chart->setPlotCover(m_notice);
     // The feed's answers while the grid asks; the page may be asking
     // while the flyout is away, and a grid that does not paint would only
     // pile the tokens up. Whatever is not tokens leaves the grid as it is:
@@ -366,6 +371,10 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
         dismissRequested.emit();
     });
     m_info->actionClicked.connect(this, [this] {
+        openRequested.emit();
+        dismissRequested.emit();
+    });
+    m_notice->actionClicked.connect(this, [this] {
         openRequested.emit();
         dismissRequested.emit();
     });
@@ -509,7 +518,7 @@ void FlyoutView::showInstallProgress(const std::string& what, double fraction)
     refresh();
 }
 
-void FlyoutView::arrange(bool infoShown, bool chartShown)
+void FlyoutView::arrange(bool infoShown, bool chartShown, bool noticeShown)
 {
     // The info bar's box has the padding round it; over the chart, its foot
     // and the chart's top inset make the column's usual gap between them,
@@ -520,6 +529,8 @@ void FlyoutView::arrange(bool infoShown, bool chartShown)
     m_info->setVisible(infoShown);
     m_upper->setVisible(infoShown);
     m_chart->setVisible(chartShown);
+    // Over the graph, not in the column: the flyout's height stays.
+    m_chart->setPlotCoverShown(chartShown && noticeShown);
     updateRoutes();
 }
 
@@ -552,7 +563,7 @@ void FlyoutView::refresh()
         m_info->setMessage(setupRunning ? "The setup goes on in Nibbler's window."
                                         : "Install the server and its model to use it.");
         m_info->setAction(setupRunning ? "Show" : "Set up");
-        arrange(true, false);
+        arrange(true, false, false);
         m_footer->update();
         updateGeometry();
         sizeChanged.emit();
@@ -587,28 +598,27 @@ void FlyoutView::refresh()
     }
     m_footer->update();
 
-    bool infoShown = true;
+    // The title alone: the whole of it -- the server's reason and its log's
+    // last lines -- is Home's, where the button leads.
+    bool noticeShown = true;
     if (status.state == ServerState::Failed) {
-        m_info->setSeverity(InfoBar::Severity::Error);
-        m_info->setTitle("Something went wrong");
-        m_info->setMessage(status.error.empty() ? std::string("The server stopped.") : status.error);
-        m_info->setAction("Details");
+        m_notice->setSeverity(InfoBar::Severity::Error);
+        m_notice->setTitle("Something went wrong");
+        m_notice->setAction("Details");
     } else if (!m_controller->switchError().empty()) {
-        m_info->setSeverity(InfoBar::Severity::Warning);
-        m_info->setTitle("Could not switch");
-        m_info->setMessage(m_controller->switchError());
-        m_info->setAction("Details");
+        m_notice->setSeverity(InfoBar::Severity::Warning);
+        m_notice->setTitle("Could not switch");
+        m_notice->setAction("Details");
     } else if (!m_controller->installation().ready()) {
-        m_info->setSeverity(InfoBar::Severity::Warning);
-        m_info->setTitle("Something is missing");
-        m_info->setMessage("The server or its model's files are not all there.");
-        m_info->setAction("Repair");
+        m_notice->setSeverity(InfoBar::Severity::Warning);
+        m_notice->setTitle("Something is missing");
+        m_notice->setAction("Repair");
     } else {
-        infoShown = false;
+        noticeShown = false;
     }
 
     const bool running = status.state == ServerState::Running;
-    arrange(infoShown, true);
+    arrange(false, true, noticeShown);
     m_chart->setValues(running ? DisplayText::tokensPerSecond(stats.writeTokS) : std::string("0.0"),
                        running ? DisplayText::tokensPerSecond(stats.readTokS) : std::string("0.0"));
     m_chart->setSamples(running ? stats.writeHistory : std::vector<std::optional<double>>(),

@@ -760,6 +760,22 @@ NIBBLER_TEST_CASE(thePlanIsRead)
     NIBBLER_COMPARE(plan->hostNgramCacheBytes, 1073741824.0);
     NIBBLER_COMPARE(plan->pinnedBytes, ServerMemory::parsePlan(kPlanOk)->pinnedBytes);
 
+    // The Mistral server's of 2026-12-24 names the experts it reads from
+    // RAM (of the tables) and whether its requests share one cache; the
+    // Qwen server names neither.
+    NIBBLER_COMPARE(ServerMemory::parsePlan(kPlanOk)->pinnedExpertsBytes, -1.0);
+    NIBBLER_VERIFY(!ServerMemory::parsePlan(kPlanOk)->kvPool);
+    std::string nano = kPlanOk;
+    const std::string tablesAt = "\"pinnedTables\":21751857152.0,";
+    nano.replace(nano.find(tablesAt), tablesAt.size(), tablesAt + "\"pinnedExperts\":4294967296,");
+    const std::string slotsAt = "\"slots\":8,";
+    nano.replace(nano.find(slotsAt), slotsAt.size(), slotsAt + "\"kvPool\":true,");
+    plan = ServerMemory::parsePlan(nano, &error);
+    NIBBLER_VERIFY(plan.has_value());
+    NIBBLER_COMPARE(plan->pinnedExpertsBytes, 4294967296.0);
+    NIBBLER_VERIFY(plan->kvPool);
+    NIBBLER_COMPARE(plan->kvTokens, int64_t(789504));
+
     plan = ServerMemory::parsePlan(kPlanNo, &error);
     NIBBLER_VERIFY(plan.has_value());
     NIBBLER_VERIFY(!plan->ok);

@@ -376,6 +376,9 @@ SetupPage::SetupPage(ServerController* controller, ServerAppSettings* settings, 
     m_controller->mistralInstallFinished.connect(this, [afterMistralJob](const PackageResult&) {
         afterMistralJob();
     });
+    m_controller->mistralTrunk4Finished.connect(this, [afterMistralJob](const ModelInstallResult&) {
+        afterMistralJob();
+    });
 
     restart();
 }
@@ -1118,7 +1121,8 @@ bool SetupPage::qwenServerInstalling() const
 
 bool SetupPage::qwenModelRunning() const
 {
-    return m_controller->modelInstallRunning() && !m_controller->mistralModelInstallRunning();
+    return m_controller->modelInstallRunning() && !m_controller->mistralModelInstallRunning()
+        && !m_controller->mistralTrunk4InstallRunning();
 }
 
 bool SetupPage::qwenInstallation() const
@@ -2137,7 +2141,8 @@ void SetupPage::startModelJob()
         return;
     m_modelError.clear();
     m_modelCancelled = false;
-    if (m_controller->mistralModelInstallRunning() || m_controller->mistralInstallRunning()) {
+    if (m_controller->mistralModelInstallRunning() || m_controller->mistralInstallRunning()
+        || m_controller->mistralTrunk4InstallRunning()) {
         // One job at a time: this one after the Mistral server's, by
         // itself.
         m_modelJobQueued = true;

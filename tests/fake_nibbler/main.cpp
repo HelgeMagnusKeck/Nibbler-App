@@ -12,9 +12,10 @@
 // arguments: ...") and NIBBLER_PROMPT_K8 where that is set ("fake:
 // NIBBLER_PROMPT_K8=1"), for the tests to read in its log; it reads the
 // model files as the real loader does -- so that the process's read
-// counter moves -- and then answers /health, /slots and /metrics in the
-// real server's JSON, with counters that grow over time so that speeds
-// come out, until it is killed. Plain Win32 and Winsock, or POSIX on
+// counter moves -- and then answers /health, /slots, /metrics and /props
+// (the context a request gets and the slots) in the real server's JSON,
+// with counters that grow over time so that speeds come out, until it is
+// killed. Plain Win32 and Winsock, or POSIX on
 // Linux: nothing of the application's.
 //
 // The environment steers it:
@@ -85,6 +86,22 @@
 //                                   all of corpus', and --agent-slice-ms N,
 //                                   --unknown-calls-as-text and
 //                                   --image-fetch-private
+//   FAKE_NIBBLER_HELP=kvdisk        is the server's master of 2026-12-24:
+//                                   all of agents', and --kv-disk-dir DIR,
+//                                   --kv-disk-gib G and --kv-on-demand,
+//                                   with --no-kv-on-demand named in
+//                                   passing; and the clean stop: on
+//                                   Windows the event
+//                                   Local\nibbler-stop-<pid>, on Linux
+//                                   SIGTERM, has it print "fake: clean
+//                                   stop" and end with 0. A plan with
+//                                   --kv-disk-dir and no --host-cache-gib
+//                                   names a host tier of 2 GiB, as the
+//                                   real one reads kept conversations
+//                                   back through one
+//   FAKE_NIBBLER_STOP=ignore        that stage ignores the clean stop
+//                                   (its event is there, or SIGTERM is
+//                                   ignored), so only a kill ends it
 //   FAKE_NIBBLER_HELP=nano          is the Mistral 5 Nano server (also where
 //                                   a file fake-nano lies beside the
 //                                   program, so that one test can run a
@@ -101,6 +118,21 @@
 //                                   fake-nano beside the program says
 //                                   k8tma): all of nano's, and
 //                                   --no-k8-tma / --k8-tma
+//   FAKE_NIBBLER_HELP=nano-current  is its 0.4.13 (fake-nano: current)
+//   FAKE_NIBBLER_HELP=nano-noplan   is a Mistral 5 Nano server whose --help
+//                                   lists no --plan (fake-nano: noplan),
+//                                   otherwise nano's
+//   FAKE_NIBBLER_HELP=nano-plan     is the Mistral 5 Nano server with a
+//                                   memory plan (fake-nano: plan): all of
+//                                   current's, and a --plan in the Qwen
+//                                   server's JSON with the parts (see the
+//                                   Nano plan below)
+//   FAKE_NIBBLER_HELP=nano-pool     is the Mistral 5 Nano server of
+//                                   2026-12-24 (fake-nano: pool): all of
+//                                   plan's, and --kv-pool, --no-kv-pool,
+//                                   --experts-host-gib G, --copy-corpus N
+//                                   and --no-copy-corpus; its plan names
+//                                   kvPool and pinnedExperts
 //   FAKE_NIBBLER_PLAN=<json>        what --plan prints (with 0 for an
 //                                   answer with "ok":true, 1 otherwise);
 //                                   without it, a plan that fits
@@ -112,6 +144,13 @@
 //                                   asked with that --port names it
 //                                   (system.runningServer), counted as
 //                                   stopped, or found but not counted
+//   FAKE_NIBBLER_ROOM=<tokens>      the context the GPU has room for, all
+//                                   requests together: a request gets that
+//                                   over the requests, in steps of 4096,
+//                                   at most --ctx, as the Mistral server
+//                                   takes what fits -- in /props's n_ctx
+//                                   and the Nano plan's context. Unset:
+//                                   all of --ctx
 //
 // --plan, as the real one's, prints its answer on one line and ends
 // before it reads or listens: a plan of 1.0 GiB of cache per slot, in the
@@ -143,6 +182,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <csignal>
 #include <cwchar>
 #include <vector>
 #endif
@@ -173,6 +213,17 @@ struct Options {
     std::wstring models;
     std::wstring w4File;
 };
+
+// The context a request gets: --ctx, or less where FAKE_NIBBLER_ROOM says
+// the room is short (see the list above).
+int contextTaken(const Options& options)
+{
+    const char* room = std::getenv("FAKE_NIBBLER_ROOM");
+    if (!room || !*room || options.slots < 1)
+        return options.ctx;
+    const long long each = std::atoll(room) / options.slots / 4096 * 4096;
+    return static_cast<int>(std::min<long long>(options.ctx, each));
+}
 
 #ifdef _WIN32
 std::string narrow(const std::wstring& text)
@@ -241,7 +292,7 @@ int environmentNumber(const char* name, int fallback)
 // (without any picture option); 0.4.1 has all but --no-prompt-k4x2, --prompt-hc2 and --plan, 0.4.2 all but
 // --prompt-hc2 and --plan, 0.4.6 all but --prompt-slice-ms and --no-w4, 0.4.8 all but --no-w4.
 enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042, kAfter046, kAfter048, kNewDefaults,
-             kKernelForms, kUltra, kCorpus, kAgents };
+             kKernelForms, kUltra, kCorpus, kAgents, kKvDisk };
 
 Since newest()
 {
@@ -270,6 +321,8 @@ Since newest()
         return kCorpus;
     if (help && std::string(help) == "agents")
         return kAgents;
+    if (help && std::string(help) == "kvdisk")
+        return kKvDisk;
     return kAfter048;
 }
 
@@ -320,6 +373,8 @@ constexpr Known kKnown[] = {
     { L"--copy-corpus", true, kCorpus },     { L"--no-copy-corpus", false, kCorpus },
     { L"--agent-slice-ms", true, kAgents },  { L"--unknown-calls-as-text", false, kAgents },
     { L"--image-fetch-private", false, kAgents },
+    { L"--kv-disk-dir", true, kKvDisk },     { L"--kv-disk-gib", true, kKvDisk },
+    { L"--kv-on-demand", false, kKvDisk },   { L"--no-kv-on-demand", false, kKvDisk },
 };
 
 // The Mistral 5 Nano server's options, as its --help lists them.
@@ -355,11 +410,17 @@ constexpr Known kNanoCurrent[] = {
     { L"--image-cache-mib", true, kAlways },  { L"--no-image-fetch", false, kAlways },
     { L"--image-fetch-private", false, kAlways },
 };
+// And those of its build of 2026-12-24, besides the above.
+constexpr Known kNanoPool[] = {
+    { L"--kv-pool", false, kAlways },        { L"--no-kv-pool", false, kAlways },
+    { L"--experts-host-gib", true, kAlways }, { L"--copy-corpus", true, kAlways },
+    { L"--no-copy-corpus", false, kAlways },
+};
 
 // Which Mistral 5 Nano server it is, if one: FAKE_NIBBLER_HELP=nano,
 // nano-k8tma or nano-current, or a file fake-nano beside the program
 // (saying k8tma or current for the newer ones).
-enum class Nano { None, First, K8Tma, Current };
+enum class Nano { None, NoPlan, First, K8Tma, Current, Plan, Pool };
 
 Nano nanoKind()
 {
@@ -371,6 +432,12 @@ Nano nanoKind()
             return Nano::K8Tma;
         if (help && std::string(help) == "nano-current")
             return Nano::Current;
+        if (help && std::string(help) == "nano-plan")
+            return Nano::Plan;
+        if (help && std::string(help) == "nano-pool")
+            return Nano::Pool;
+        if (help && std::string(help) == "nano-noplan")
+            return Nano::NoPlan;
 #ifdef _WIN32
         std::wstring path(32768, L'\0');
         const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
@@ -392,7 +459,10 @@ Nano nanoKind()
         const size_t got = std::fread(text, 1, sizeof(text) - 1, file);
         std::fclose(file);
         const std::string_view said(text, got);
-        return said.starts_with("current") ? Nano::Current
+        return said.starts_with("noplan")    ? Nano::NoPlan
+             : said.starts_with("pool")      ? Nano::Pool
+             : said.starts_with("plan")      ? Nano::Plan
+             : said.starts_with("current") ? Nano::Current
              : said.starts_with("k8tma")   ? Nano::K8Tma
                                            : Nano::First;
     }();
@@ -414,6 +484,8 @@ bool optionalValue(const std::wstring& name)
 const Known* known(const std::wstring& name)
 {
     if (nano()) {
+        if (nanoKind() == Nano::NoPlan && name == L"--plan")
+            return nullptr;
         for (const Known& option : kNano)
             if (name == option.name)
                 return &option;
@@ -421,7 +493,10 @@ const Known* known(const std::wstring& name)
             if (name == option.name && nanoKind() >= Nano::K8Tma)
                 return &option;
         for (const Known& option : kNanoCurrent)
-            if (name == option.name && nanoKind() == Nano::Current)
+            if (name == option.name && nanoKind() >= Nano::Current)
+                return &option;
+        for (const Known& option : kNanoPool)
+            if (name == option.name && nanoKind() >= Nano::Pool)
                 return &option;
         return nullptr;
     }
@@ -440,9 +515,10 @@ void nanoUsage()
                 "  --port N               port (8086)\n"
                 "  --alias NAME           model id (mistral-5-nano)\n"
                 "  --models DIR           the Mistral 5 Nano checkpoint folder (params.json, tekken.json, the shards)\n"
-                "  --model-dir DIR        the same as --models\n"
-                "  --plan                 answers {\"ok\":false,...}: there is no memory plan for Mistral 5 Nano\n"
-                "  --api-key KEY          require this key on every route but /health\n"
+                "  --model-dir DIR        the same as --models\n");
+    if (nanoKind() != Nano::NoPlan)
+        std::printf("  --plan                 answers {\"ok\":false,...}: there is no memory plan for Mistral 5 Nano\n");
+    std::printf("  --api-key KEY          require this key on every route but /health\n"
                 "  --ctx N                context in tokens per request (131072; up to 2097152)\n"
                 "  --slots N              requests at once (4; the Nano engine takes 1..32)\n"
                 "  --no-cache             no conversation cache\n"
@@ -472,7 +548,7 @@ void nanoUsage()
                 "  --thinking-loop N      this many equal tokens in a row end the thinking (256; 0 off)\n"
                 "  --allowed-host NAME    without a key: a Host name to answer besides IPs and localhost\n"
                 "  --trusted-origin URL   without a key: a web page origin allowed to POST\n");
-    if (nanoKind() == Nano::Current) {
+    if (nanoKind() >= Nano::Current) {
         std::printf("  --ctx-strict           Nano engine: a --ctx that does not fit stops the start\n"
                     "  --no-expert-s2         Nano engine, with --moe-sparse: the experts' block scales as E4M3 bytes\n"
                     "  --mtp-auto             Nano engine, with --mtp N: each round drafts 0..N tokens\n"
@@ -483,8 +559,15 @@ void nanoUsage()
                     "  --image-size N         the longer side pictures are scaled down to (1540, the most)\n"
                     "  --image-cache-mib N    the embedding cache of encoder rows (256)\n"
                     "  --no-image-fetch       no downloads: http(s) image URLs are refused\n"
-                    "  --image-fetch-private  URLs may lead to any address\n"
-                    "Video is not served. The Qwen engine's options (--prompt-*, --host-cache-gib,\n"
+                    "  --image-fetch-private  URLs may lead to any address\n");
+        if (nanoKind() >= Nano::Pool)
+            std::printf("  --kv-pool              Nano engine: the attention caches as one pool shared by all slots (the same tokens;\n"
+                        "                         option, default off)\n"
+                        "  --experts-host-gib G   Nano engine, with --moe-sparse: G GiB of the least chosen routed experts read\n"
+                        "                         from pinned host memory instead of the GPU share (0 off)\n"
+                        "  --copy-corpus N        Nano engine, with --copy: keep N MiB (1..4096; 0 off, the default; --no-copy-corpus)\n"
+                        "                         of what earlier requests wrote, for later requests to copy drafts from\n");
+        std::printf("Video is not served. The Qwen engine's options (--prompt-*, --host-cache-gib,\n"
                     "--qsa-key16, --tables-gpu, --kv-gib, --w4-file, --drafter-dir, --image-max-pixels) are\n"
                     "accepted and change nothing.\n");
         return;
@@ -641,6 +724,15 @@ void usage()
                     "                         only: a URL, or a redirect, to this machine, the local network (10/8, 172.16/12,\n"
                     "                         192.168/16, fc00::/7), 100.64/10, link-local and cloud metadata (169.254/16,\n"
                     "                         fe80::/10) or other special addresses is refused, also by way of a name\n");
+    // As the real one lists them: the on switch at its line's start, the
+    // off form in passing.
+    if (newest() >= kKvDisk)
+        std::printf("  --kv-disk-dir DIR      keep the cached conversations across a restart: a clean stop (Ctrl+C, SIGTERM, the\n"
+                    "                         stop event) writes them to DIR, a later start reads one back when a request\n"
+                    "                         continues it, instead of reading the whole prompt again; the same tokens\n"
+                    "  --kv-disk-gib G        the most DIR holds, newest conversations first (default 8)\n"
+                    "  --kv-on-demand         the conversation cache takes GPU memory as conversations need it instead of its\n"
+                    "                         whole size at start (the same tokens). Default off, --no-kv-on-demand\n");
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 
@@ -915,6 +1007,13 @@ void serve(Socket client, const Options& options, Clock::time_point listening, l
         body = slotsJson(options, seconds);
     } else if (path == "/metrics") {
         body = metricsJson(options, seconds, since);
+    } else if (path == "/props") {
+        char text[256];
+        std::snprintf(text, sizeof(text),
+                      "{\"default_generation_settings\": {\"n_ctx\": %d}, \"total_slots\": %d, "
+                      "\"build_info\": \"fake\", \"nibbler\": {}}",
+                      contextTaken(options), options.slots);
+        body = text;
     } else {
         status = 404;
         body = "{\"error\": {\"message\": \"not found\"}}";
@@ -933,6 +1032,45 @@ void serve(Socket client, const Options& options, Clock::time_point listening, l
 #else
     shutdown(client, SHUT_WR);
     close(client);
+#endif
+}
+
+// The clean stop ignored (FAKE_NIBBLER_STOP=ignore; see the list above).
+bool ignoresStop()
+{
+    const char* stop = std::getenv("FAKE_NIBBLER_STOP");
+    return stop && std::string(stop) == "ignore";
+}
+
+#ifndef _WIN32
+// SIGTERM, the clean stop: said, then ended, with async-signal-safe calls
+// alone.
+void onStop(int)
+{
+    static const char line[] = "fake: clean stop\n";
+    const ssize_t written = write(STDOUT_FILENO, line, sizeof(line) - 1);
+    (void)written;
+    _exit(0);
+}
+#endif
+
+// The newer servers' clean stop, from the start on (see the list above).
+void armCleanStop()
+{
+    if (nano() || newest() < kKvDisk)
+        return;
+#ifdef _WIN32
+    const std::wstring name = L"Local\\nibbler-stop-" + std::to_wstring(GetCurrentProcessId());
+    const HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, name.c_str());
+    if (!stop || ignoresStop())
+        return;
+    std::thread([stop] {
+        WaitForSingleObject(stop, INFINITE);
+        std::printf("fake: clean stop\n");
+        ExitProcess(0);
+    }).detach();
+#else
+    std::signal(SIGTERM, ignoresStop() ? SIG_IGN : onStop);
 #endif
 }
 
@@ -960,6 +1098,14 @@ int run(int argc, wchar_t** argv)
         double kvGib = 0;
         double hostCacheGib = 0;
         double imageCacheMib = 512;
+        // Conversations kept on the disk (--kv-disk-dir).
+        bool kvDisk = false;
+        // The Nano server's: its conversation cache and MTP drafts, the
+        // shared pool and the experts in pinned RAM.
+        bool cache = true;
+        int mtp = 0;
+        bool kvPool = false;
+        double expertsHostGib = 0;
     } memory;
     for (int i = 1; i < argc; ++i) {
         const std::wstring name = argv[i];
@@ -988,6 +1134,12 @@ int run(int argc, wchar_t** argv)
             memory.tablesGpu = true;
         else if (name == L"--ngram-ssd")
             memory.ngramSsd = true;
+        else if (name == L"--no-cache")
+            memory.cache = false;
+        else if (name == L"--kv-pool")
+            memory.kvPool = true;
+        else if (name == L"--no-kv-pool")
+            memory.kvPool = false;
         if (!option->takesValue)
             continue;
         const std::wstring value = argv[++i];
@@ -1014,6 +1166,18 @@ int run(int argc, wchar_t** argv)
             memory.imageCacheMib = std::wcstod(value.c_str(), nullptr);
         else if (name == L"--copy-wide")
             memory.copyWide = true;
+        else if (name == L"--mtp")
+            memory.mtp = static_cast<int>(std::wcstol(value.c_str(), nullptr, 10));
+        else if (name == L"--kv-disk-dir")
+            memory.kvDisk = !value.empty();
+        else if (name == L"--experts-host-gib") {
+            memory.expertsHostGib = std::wcstod(value.c_str(), nullptr);
+            // As the real one: GiB from 0 to 1024.
+            if (memory.expertsHostGib < 0 || memory.expertsHostGib > 1024) {
+                std::fprintf(stderr, "nibbler: --experts-host-gib %s: GiB from 0 to 1024\n", narrow(value).c_str());
+                return 2;
+            }
+        }
         else if (name == L"--ngram-cache-mib") {
             memory.ngramCacheMib = std::wcstod(value.c_str(), nullptr);
             // As the real one: checked with the other arguments.
@@ -1059,6 +1223,62 @@ int run(int argc, wchar_t** argv)
     }
     options.slots = options.slots < 1 ? 1 : options.slots > 64 ? 64 : options.slots;
 
+    if (nanoKind() >= Nano::Plan && plan) {
+        // The Nano server with a memory plan, in the Qwen server's JSON:
+        // weights 30 GiB, its cache 0.5 GiB per 16K tokens of context (1 GiB
+        // without --kv8), 0.25 GiB per slot, the MTP head's 0.3 GiB with
+        // --mtp, 2 GiB of other buffers, the vision tower's 1.5 GiB (its
+        // weights' 0.5 GiB pinned, as the buffers); pinned besides, its
+        // snapshots of 0.25 GiB each (--snapshots per slot, 3 unless said;
+        // none with --no-cache). No tables, but the experts --experts-host-gib
+        // puts in pinned RAM (pinnedExperts, of the tables). With --kv-pool
+        // the requests share a pool of a quarter more than their contexts
+        // together, one up to --ctx of it (kvPool, kvTokens).
+        const double gib = 1073741824.0;
+        const double kvPool = options.ctx / 16384.0 * (memory.kv8 ? 0.5 : 1.0);
+        const double slotsBytes = 0.25 * options.slots;
+        const double drafter = memory.mtp > 0 ? 0.3 : 0.0;
+        const double other = 2.0;
+        const double engine = kvPool + slotsBytes + drafter + other;
+        const double vision = memory.vision ? 1.5 : 0.0;
+        const double buffers = memory.vision ? 0.5 : 0.0;
+        const int perSlot = memory.snapshots >= 0 ? memory.snapshots : 3;
+        const int snapshotCount = memory.cache ? perSlot * options.slots : 0;
+        const double snapshots = snapshotCount * 0.25;
+        const double experts = nanoKind() >= Nano::Pool ? memory.expertsHostGib : 0.0;
+        char expertsPart[64] = "";
+        if (nanoKind() >= Nano::Pool)
+            std::snprintf(expertsPart, sizeof(expertsPart), "\"pinnedExperts\":%.1f,", experts * gib);
+        const bool pool = nanoKind() >= Nano::Pool && memory.kvPool;
+        const long long poolTokens = static_cast<long long>(contextTaken(options)) * options.slots * 5 / 4;
+        const long long kvTokens = pool ? poolTokens : options.ctx;
+        const long long context = pool ? std::min<long long>(options.ctx, poolTokens) : contextTaken(options);
+        char poolPart[32] = "";
+        if (nanoKind() >= Nano::Pool)
+            std::snprintf(poolPart, sizeof(poolPart), ",\"kvPool\":%s", pool ? "true" : "false");
+        std::fprintf(stderr, "fake: arguments: %s\n", arguments.c_str());
+        if (const char* log = std::getenv("FAKE_NIBBLER_PLAN_LOG"); log && *log) {
+            if (FILE* file = std::fopen(log, "ab")) {
+                std::fprintf(file, "%s\n", arguments.c_str());
+                std::fclose(file);
+            }
+        }
+        std::printf("{\"format\":1,\"ok\":true,\"error\":\"\",\"system\":{\"gpuShare\":68719476736,"
+                    "\"gpuShareUsed\":1610612736,\"sharedGpuMemory\":49905668096,\"sharedGpuMemoryUsed\":85899345,"
+                    "\"ramTotal\":67085537280,\"ramFree\":53687091200,\"ramInstalled\":137438953472},"
+                    "\"need\":{\"device\":%.1f,\"deviceWeights\":%.1f,\"deviceEngine\":%.1f,\"deviceVision\":%.1f,"
+                    "\"engineKvPool\":%.1f,\"engineSlots\":%.1f,\"engineDrafter\":%.1f,\"engineOther\":%.1f,"
+                    "\"pinned\":%.1f,\"pinnedTables\":%.1f,%s\"pinnedSnapshots\":%.1f,\"pinnedHostTier\":0,"
+                    "\"pinnedBuffers\":%.1f},"
+                    "\"plan\":{\"kvGib\":%.2f,\"kvAuto\":false,\"kvTokens\":%lld,\"snapshots\":%d,"
+                    "\"snapshotsAuto\":false,\"context\":%lld,\"slots\":%d%s},"
+                    "\"advice\":{\"minShareGb\":48,\"maxShareGb\":88,\"text\":\"\"}}\n",
+                    (30.0 + engine + vision) * gib, 30.0 * gib, engine * gib, vision * gib, kvPool * gib,
+                    slotsBytes * gib, drafter * gib, other * gib, (experts + snapshots + buffers) * gib,
+                    experts * gib, expertsPart, snapshots * gib, buffers * gib, kvPool, kvTokens, snapshotCount,
+                    context, options.slots, poolPart);
+        return 0;
+    }
     if (nano() && plan) {
         // As the real one: no memory plan, said in the plan's shape.
         std::printf("{\"format\":1,\"ok\":false,\"error\":\"no memory plan for Mistral 5 Nano: the engine fits "
@@ -1136,6 +1356,9 @@ int run(int argc, wchar_t** argv)
             std::snprintf(ngramCache, sizeof(ngramCache), ",\"hostNgramCache\":%.1f",
                           memory.ngramSsd ? memory.ngramCacheMib * 1048576.0 : 0.0);
         const double tokensPerGib = 49344.0 * (memory.kv8 ? 2.0 : 1.0) * (memory.qsaKey16 ? 0.97 : 1.0);
+        // The host tier: as set, or the 2 GiB kept conversations are read
+        // back through.
+        const double hostTier = memory.hostCacheGib > 0 ? memory.hostCacheGib : memory.kvDisk ? 2.0 : 0.0;
         // A "running" stand-in on the plan's --port, as servers from 0.4.6
         // name it: counted as stopped, or (":uncounted", as on Linux) found
         // but not counted.
@@ -1162,8 +1385,8 @@ int run(int argc, wchar_t** argv)
                     "\"slots\":%d},\"advice\":{\"minShareGb\":32,\"maxShareGb\":88,\"text\":\"\"}}\n",
                     running, (weights + onDevice + rest + kv + vision) * gib, (weights + onDevice) * gib,
                     deviceTables,
-                    (rest + kv) * gib, vision * gib, (pinnedTables + snapshots + buffers + memory.hostCacheGib) * gib,
-                    pinnedTables * gib, snapshots * gib, memory.hostCacheGib * gib, buffers * gib, ngramCache, kv,
+                    (rest + kv) * gib, vision * gib, (pinnedTables + snapshots + buffers + hostTier) * gib,
+                    pinnedTables * gib, snapshots * gib, hostTier * gib, buffers * gib, ngramCache, kv,
                     memory.kvGib > 0 ? "false" : "true", static_cast<long long>(kv * tokensPerGib), snapshotCount,
                     memory.snapshots >= 0 ? "false" : "true", options.ctx, options.slots);
         return 0;
@@ -1178,6 +1401,7 @@ int run(int argc, wchar_t** argv)
     std::printf("fake: arguments: %s\n", arguments.c_str());
     if (const char* k8 = std::getenv("NIBBLER_PROMPT_K8"))
         std::printf("fake: NIBBLER_PROMPT_K8=%s\n", k8);
+    armCleanStop();
 
     if (const char* failure = std::getenv("FAKE_NIBBLER_FAIL"); failure && *failure) {
         std::fprintf(stderr, "nibbler: %s\n", failure);

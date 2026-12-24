@@ -1,5 +1,7 @@
 #include "NativeAppIconWin.h"
 
+#include "IconBadge.h"
+
 #include <windows.h>
 
 #include <algorithm>
@@ -68,22 +70,28 @@ IconPixels applicationIcon(int pixelSize)
 }
 
 namespace {
-void* makeIcon(unsigned rgb, int pixelSize, bool badge, unsigned badgeRgb);
+enum class Badge { None, Dot, Square };
+void* makeIcon(unsigned rgb, int pixelSize, Badge badge, unsigned badgeRgb);
 }
 
 void* applicationIconIn(unsigned rgb, int pixelSize)
 {
-    return makeIcon(rgb, pixelSize, false, 0);
+    return makeIcon(rgb, pixelSize, Badge::None, 0);
 }
 
 void* applicationIconWithBadge(unsigned rgb, unsigned badgeRgb, int pixelSize)
 {
-    return makeIcon(rgb, pixelSize, true, badgeRgb);
+    return makeIcon(rgb, pixelSize, Badge::Dot, badgeRgb);
+}
+
+void* applicationIconWithSquareBadge(unsigned rgb, unsigned badgeRgb, int pixelSize)
+{
+    return makeIcon(rgb, pixelSize, Badge::Square, badgeRgb);
 }
 
 namespace {
 
-void* makeIcon(unsigned rgb, int pixelSize, bool badge, unsigned badgeRgb)
+void* makeIcon(unsigned rgb, int pixelSize, Badge badge, unsigned badgeRgb)
 {
     const IconPixels pixels = applicationIcon(pixelSize);
     if (pixels.rgba.empty())
@@ -123,30 +131,12 @@ void* makeIcon(unsigned rgb, int pixelSize, bool badge, unsigned badgeRgb)
         out[i + 2] = red;
         out[i + 3] = pixels.rgba[i + 3];
     }
-    if (badge) {
-        // A dot of about a third of the icon at its bottom right, and a
-        // clear ring round it a twelfth of the icon wide, edges smoothed
-        // over one pixel.
-        const float r = pixelSize * 0.19f;
-        const float ring = std::max(1.0f, pixelSize / 12.0f);
-        const float cx = pixelSize - r - 0.5f, cy = pixelSize - r - 0.5f;
-        for (int y = 0; y < pixelSize; ++y) {
-            for (int x = 0; x < pixelSize; ++x) {
-                const float d = std::sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
-                unsigned char* p = out + (static_cast<size_t>(y) * pixelSize + x) * 4;
-                const float dot = std::clamp(r + 0.5f - d, 0.0f, 1.0f);
-                const float clearOut = std::clamp(d - (r + ring) + 0.5f, 0.0f, 1.0f);
-                if (dot > 0.0f) {
-                    p[0] = static_cast<unsigned char>(badgeRgb & 0xff);
-                    p[1] = static_cast<unsigned char>((badgeRgb >> 8) & 0xff);
-                    p[2] = static_cast<unsigned char>((badgeRgb >> 16) & 0xff);
-                    p[3] = static_cast<unsigned char>(std::max<float>(dot * 255.0f, p[3] * clearOut));
-                } else {
-                    p[3] = static_cast<unsigned char>(p[3] * clearOut);
-                }
-            }
-        }
-    }
+    // In the DIB's BGRA: red is the third byte.
+    if (badge != Badge::None)
+        nibbler::IconBadge::draw(out, pixelSize,
+                                 badge == Badge::Dot ? nibbler::IconBadge::Shape::Dot
+                                                     : nibbler::IconBadge::Shape::Square,
+                                 badgeRgb, 2);
     // All clear: rows of whole 16-bit words, zero.
     const std::vector<unsigned char> clear(static_cast<size_t>((pixelSize + 15) / 16) * 2 * pixelSize, 0);
     HBITMAP mask = CreateBitmap(pixelSize, pixelSize, 1, 1, clear.data());

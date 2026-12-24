@@ -67,6 +67,11 @@ inline constexpr int kAnswerRoomMax = 1048576;
 // drafts it needs: the engine widens only a copy that kept 16 or more.
 inline constexpr int kCopyWideRows = 128;
 inline constexpr int kCopyWideMinCopy = 16;
+// The copy corpus in MiB (--copy-corpus, 0 off) and the routed experts read
+// from pinned RAM in GiB (--experts-host-gib, 0 off), as the server checks
+// them.
+inline constexpr int kCopyCorpusMibMax = 4096;
+inline constexpr int kExpertsHostGibMax = 1024;
 // The longer side of a picture (--image-size) and the encoder rows' cache
 // (--image-cache-mib), as the server checks them.
 inline constexpr int kImageSizeMin = 28;
@@ -88,8 +93,10 @@ inline constexpr int kStartTimeoutSeconds = 600;
 // The Mistral 5 Nano server's start options, kept in the application's own
 // settings (the server has no settings.json): its start script's
 // (start-nano.ps1) parameters by their names. The defaults are its
-// fastest measured set, -Best, but for the 4-bit trunk, whose calibrated
-// side file is not published: off until the user gives one or turns it on.
+// fastest measured set, -Best, but for the 4-bit trunk, a little less
+// exact: off until the user turns it on (its calibrated side file,
+// MistralModel::trunk4Manifest(), is downloaded by the settings page or the
+// setup).
 struct MistralSettings {
     int port = MistralLimits::kDefaultPort;
     // Asked for; the engine takes as much of it as fits.
@@ -115,10 +122,6 @@ struct MistralSettings {
     // The prompt's 8-bit rows (--prompt-a8 N, only with trunk8): 0 off,
     // 1 a scale per row, 2 a scale per 32 values.
     int promptA8 = 2;
-    // Those rows' products at 2 on the TMA-fed tiles (off: --no-k8-tma,
-    // only with trunk8 and promptA8 2, the older tiles: the same output,
-    // reads 2-3 % slower).
-    bool k8Tma = true;
     // The prompt's routed experts on two-term FP4 rows (--prompt-moe4).
     bool promptMoe4 = true;
     // The attention caches in FP8 (--kv8).
@@ -138,9 +141,23 @@ struct MistralSettings {
     // (--copy-wide, only with copy at kCopyWideMinCopy or more): faster
     // rewrites, the same tokens. Off by default.
     bool copyWide = false;
+    // MiB of RAM that keep what earlier requests wrote, for later ones to
+    // copy drafts from (--copy-corpus, only with copy; 0 off, the default):
+    // a retried request comes faster, the same tokens, but a request's
+    // speed can show that another user's text was alike.
+    int copyCorpusMib = 0;
     // With moeSparse: the experts' block scales as 2-bit steps (off:
     // --no-expert-s2, E4M3 bytes; the same tokens, 4.6 GiB more memory).
     bool expertS2 = true;
+    // With moeSparse: GiB of the least chosen routed experts read from
+    // pinned RAM instead of the GPU share, which keeps that much more for
+    // the context (--experts-host-gib; 0 off, the default). Writing a
+    // little slower; the start refuses where the RAM cannot spare it.
+    int expertsHostGib = 0;
+    // The attention caches as one pool shared by all requests (--kv-pool):
+    // a long request may take what short ones leave, up to the context,
+    // and more requests fit. The same tokens. Off by default.
+    bool kvPool = false;
     // A context that does not fit stops the start (--ctx-strict) rather
     // than shrinking to what does.
     bool ctxStrict = false;
@@ -153,9 +170,12 @@ struct MistralSettings {
     std::optional<int> snapshots = 3;
     int snapStride = 8192;
     // Prompt rows per pass (--prompt-chunk, 0 the engine's) and per round
-    // while others write (--prompt-budget, 0 a whole chunk).
+    // while others write (--prompt-budget, 0 a whole chunk). 0 by default:
+    // each piece pays a pass's fixed cost again, so 1,024 rows made a joining
+    // 8K or 32K prompt's first token 41-59 % later and cost the writers
+    // 1.1-1.6 times the tokens of one chunk's pause (measured 2026-12-23).
     int promptChunk = 0;
-    int promptBudget = 1024;
+    int promptBudget = 0;
 
     // The model's name in the API (--alias; empty: mistral-5-nano), the
     // thinking's loop guard and answer room, the network's allowances
@@ -210,10 +230,10 @@ namespace MistralCommand {
 // always, then each option set; with `options` known (its --help), only
 // those it lists -- an option it does not know would end it. Its start
 // script's rules: --head-screen only with head8, --prompt-a8 only with
-// trunk8, --no-k8-tma only with trunk8 and --prompt-a8 2, --trunk4-file,
-// --trunk4-skip and --prompt-t4x2 only with trunk4, --mtp-hot and
-// --mtp-auto only with mtp, --copy-wide only with --copy 16 or more,
-// --no-expert-s2 only with moe-sparse, the picture options only with
+// trunk8, --trunk4-file, --trunk4-skip and --prompt-t4x2 only with
+// trunk4, --mtp-hot and --mtp-auto only with mtp, --copy-wide only with
+// --copy 16 or more, --copy-corpus only with copy,
+// --no-expert-s2 and --experts-host-gib only with moe-sparse, the picture options only with
 // pictures on (--image-fetch-private only with fetching on). `forLog`
 // puts "(hidden)" in the key's place.
 std::vector<std::string> arguments(const MistralSettings& settings, const std::string& modelFolder,
@@ -327,6 +347,19 @@ inline constexpr const char* kLicenseUrl =
     "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md";
 // The files, as a manifest of format 1.
 ModelManifest manifest();
+
+// The 4-bit trunk's calibrated side file (--trunk4-file), in a repository
+// of its own at a fixed commit: one file, downloaded as the checkpoint is,
+// into models\<kTrunk4Dir> under the Mistral server's own folder -- never
+// into a folder of the user's.
+inline constexpr const char* kTrunk4Repo = "HelgeKeck/Mistral-5-Nano-95B-A7B-Nibbler";
+inline constexpr const char* kTrunk4Commit = "3512efeb65d5dd9aaec680a41f62044f3a192280";
+inline constexpr const char* kTrunk4Dir = "trunk4";
+inline constexpr const char* kTrunk4Name = "trunk-nvfp4.safetensors";
+inline constexpr int64_t kTrunk4Size = 1870458664LL;
+inline constexpr const char* kTrunk4Sha256 = "a3a8325b7ee36ed1e6844ad022fcad57618de66b81c79e5e8b7ce1a3d0ea1a5d";
+// The side file, as a manifest of format 1.
+ModelManifest trunk4Manifest();
 } // namespace MistralModel
 
 } // namespace nibbler

@@ -105,6 +105,7 @@ set(NIBBLER_SOURCES
     "${NIBBLER_SOURCE_ROOT}/src/platform/DisplayScale.h"
     "${NIBBLER_SOURCE_ROOT}/src/platform/DisplayScaleWin.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/platform/FolderDialog.h"
+    "${NIBBLER_SOURCE_ROOT}/src/platform/IconBadge.h"
     "${NIBBLER_SOURCE_ROOT}/src/platform/NativeWindow.h"
     "${NIBBLER_SOURCE_ROOT}/src/platform/Renderer.h"
     "${NIBBLER_SOURCE_ROOT}/src/platform/ShellOpen.h"

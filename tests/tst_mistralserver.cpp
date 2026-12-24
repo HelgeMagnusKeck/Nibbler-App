@@ -140,14 +140,13 @@ NIBBLER_TEST_CASE(theDefaultsAreTheFastestMeasuredSet)
     NIBBLER_VERIFY(s.trunk8 && s.head8 && s.headScreen);
     NIBBLER_VERIFY(!s.trunk4);
     NIBBLER_COMPARE(s.promptA8, 2);
-    NIBBLER_VERIFY(s.k8Tma);
     NIBBLER_VERIFY(s.promptMoe4 && s.kv8 && s.moeSparse);
     NIBBLER_COMPARE(s.mtp, 1);
     NIBBLER_COMPARE(s.mtpHot, 32768);
     NIBBLER_COMPARE(s.copy, 32);
     NIBBLER_COMPARE(s.snapStride, 8192);
     NIBBLER_COMPARE(s.snapshots, std::optional<int>(3));
-    NIBBLER_COMPARE(s.promptBudget, 1024);
+    NIBBLER_COMPARE(s.promptBudget, 0);
     // Kept as nothing at all.
     NIBBLER_COMPARE(s.toJson(), std::string("{}"));
     NIBBLER_VERIFY(mistralProblems(s, 8085).empty());
@@ -166,7 +165,6 @@ NIBBLER_TEST_CASE(theSettingsGoThereAndBack)
     s.trunk4 = true;
     s.trunk4Groups = "gdp,dsa";
     s.promptA8 = 1;
-    s.k8Tma = false;
     s.kv8 = false;
     s.mtp = 0;
     s.copy = 0;
@@ -189,19 +187,32 @@ NIBBLER_TEST_CASE(theSettingsGoThereAndBack)
     s.imageFetchPrivate = true;
     s.imageSize = 1024;
     s.imageCacheMib = 64;
+    s.copyCorpusMib = 64;
+    s.expertsHostGib = 12;
+    s.kvPool = true;
     std::string warning;
     const MistralSettings back = MistralSettings::fromJson(s.toJson(), &warning);
     NIBBLER_COMPARE(back, s);
     NIBBLER_COMPARE(warning, std::string());
     // The server's own snapshots, said so.
     NIBBLER_VERIFY(contains(s.toJson(), "\"snapshots\":\"auto\""));
-    // An inverted switch kept only where off, as the cache.
-    NIBBLER_VERIFY(contains(s.toJson(), "\"k8Tma\":false"));
-    NIBBLER_VERIFY(!contains(MistralSettings().toJson(), "k8Tma"));
-    NIBBLER_VERIFY(!MistralSettings::fromJson(R"({"k8Tma": false})").k8Tma);
-    std::string wrong;
-    NIBBLER_VERIFY(MistralSettings::fromJson(R"({"k8Tma": "off"})", &wrong).k8Tma);
-    NIBBLER_VERIFY(contains(wrong, "k8Tma"));
+}
+
+// The TMA tiles' switch of 2026-12-21 is retired: an older App's key is
+// read without a word, whatever it holds, and not written again.
+NIBBLER_TEST_CASE(theRetiredTmaKeyIsIgnoredAndDropped)
+{
+    for (const char* text : { R"({"k8Tma": false, "slots": 2})", R"({"k8Tma": "off", "slots": 2})",
+                              R"({"k8Tma": true, "slots": 2})" }) {
+        NIBBLER_DATA_ROW(text);
+        std::string warning = "unset";
+        const MistralSettings read = MistralSettings::fromJson(text, &warning);
+        NIBBLER_COMPARE(warning, std::string());
+        MistralSettings expected;
+        expected.slots = 2;
+        NIBBLER_COMPARE(read, expected);
+        NIBBLER_COMPARE(read.toJson(), std::string("{\"slots\":2}"));
+    }
 }
 
 NIBBLER_TEST_CASE(whatCannotBeReadTakesTheDefault)
@@ -273,6 +284,49 @@ NIBBLER_TEST_CASE(theServersChecksAreTheSettingsChecks)
     NIBBLER_VERIFY(mistralProblems(s).empty());
 }
 
+// The options of 2026-12-24: off by default and then not kept; the copy
+// corpus and the experts in RAM checked as the server checks them.
+NIBBLER_TEST_CASE(theCorpusThePoolAndTheExpertsInRamAreKeptAndChecked)
+{
+    const MistralSettings d;
+    NIBBLER_COMPARE(d.copyCorpusMib, 0);
+    NIBBLER_COMPARE(d.expertsHostGib, 0);
+    NIBBLER_VERIFY(!d.kvPool);
+    for (const char* key : { "copyCorpusMib", "expertsHostGib", "kvPool" }) {
+        NIBBLER_DATA_ROW(key);
+        NIBBLER_VERIFY(!contains(d.toJson(), key));
+    }
+    MistralSettings s;
+    s.copyCorpusMib = 4096;
+    s.expertsHostGib = 1024;
+    s.kvPool = true;
+    for (const char* key : { "\"copyCorpusMib\":4096", "\"expertsHostGib\":1024", "\"kvPool\":true" }) {
+        NIBBLER_DATA_ROW(key);
+        NIBBLER_VERIFY(contains(s.toJson(), key));
+    }
+    NIBBLER_VERIFY(mistralProblems(s).empty());
+    s.copyCorpusMib = 4097;
+    s.expertsHostGib = -1;
+    std::vector<std::string> fields;
+    for (const MistralProblem& p : mistralProblems(s))
+        fields.push_back(p.field);
+    NIBBLER_COMPARE(fields, (std::vector<std::string>{ "copyCorpusMib", "expertsHostGib" }));
+    s.copyCorpusMib = -1;
+    s.expertsHostGib = 1025;
+    NIBBLER_COMPARE(mistralProblems(s).size(), size_t(2));
+    // Of the wrong kind: the default, said.
+    std::string warning;
+    const MistralSettings wrong =
+        MistralSettings::fromJson(R"({"copyCorpusMib": "lots", "expertsHostGib": true, "kvPool": 1})", &warning);
+    NIBBLER_COMPARE(wrong.copyCorpusMib, 0);
+    NIBBLER_COMPARE(wrong.expertsHostGib, 0);
+    NIBBLER_VERIFY(!wrong.kvPool);
+    for (const char* key : { "copyCorpusMib", "expertsHostGib", "kvPool" }) {
+        NIBBLER_DATA_ROW(std::string("said ") + key);
+        NIBBLER_VERIFY(contains(warning, key));
+    }
+}
+
 // ---------------------------------------------------------------------
 // The command line
 // ---------------------------------------------------------------------
@@ -283,7 +337,7 @@ NIBBLER_TEST_CASE(theDefaultsMakeTheBestCommandLine)
     NIBBLER_COMPARE(joined(MistralCommand::arguments(MistralSettings(), kModels, ServerOptions())),
                     "--port 8086 --slots 8 --host 127.0.0.1 --models " + models
                         + " --ctx 262144 --trunk8 --head8 --head-screen --mtp 1 --mtp-hot 32768 --copy 32"
-                          " --snap-stride 8192 --snapshots 3 --prompt-budget 1024 --prompt-a8 2 --prompt-moe4"
+                          " --snap-stride 8192 --snapshots 3 --prompt-a8 2 --prompt-moe4"
                           " --kv8 --moe-sparse");
 }
 
@@ -380,37 +434,90 @@ NIBBLER_TEST_CASE(theNewerOptionsGoOnlyWhereTheyAct)
         NIBBLER_VERIFY(!contains(line(s), never));
 }
 
-NIBBLER_TEST_CASE(theTmaTilesAreTurnedOffOnlyWhereTheyAct)
+// The options of 2026-12-24, each only where it acts: the copy corpus with
+// copy drafts, the experts in RAM with the sparse experts, the shared pool
+// on its own; and only to a server that lists them.
+NIBBLER_TEST_CASE(theCorpusThePoolAndTheExpertsInRamGoOnlyWhereTheyAct)
 {
-    // On (the default): nothing said; off: --no-k8-tma after the prompt
-    // rows, but only with the 8-bit trunk and rows a scale per 32 values.
+    const auto line = [](const MistralSettings& s, const ServerOptions& options = ServerOptions()) {
+        return joined(MistralCommand::arguments(s, kModels, options)) + " ";
+    };
     MistralSettings s;
-    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(s, kModels, ServerOptions())), "k8-tma"));
-    s.k8Tma = false;
-    NIBBLER_VERIFY(contains(joined(MistralCommand::arguments(s, kModels, ServerOptions())),
-                            "--prompt-a8 2 --no-k8-tma --prompt-moe4"));
-    s.promptA8 = 1;
-    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(s, kModels, ServerOptions())), "k8-tma"));
-    s.promptA8 = 0;
-    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(s, kModels, ServerOptions())), "k8-tma"));
-    s.promptA8 = 2;
-    s.trunk8 = false;
-    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(s, kModels, ServerOptions())), "k8-tma"));
-    s.trunk8 = true;
+    for (const char* never : { "--copy-corpus", "--experts-host-gib", "--kv-pool" })
+        NIBBLER_VERIFY(!contains(line(s), never));
 
-    // A server whose --help does not list it (0.4.8 and before): left
-    // out, and said so; one that lists it is given it.
-    const std::string usage = "nibbler 0.4.8 - the Nibbler server for Mistral 5 Nano\n"
+    s.copyCorpusMib = 64;
+    s.expertsHostGib = 8;
+    s.kvPool = true;
+    NIBBLER_VERIFY(contains(line(s), "--copy 32 --copy-corpus 64 "));
+    NIBBLER_VERIFY(contains(line(s), "--kv8 --kv-pool --moe-sparse --experts-host-gib 8 "));
+    // Copy drafts off: no corpus; the sparse experts off: none in RAM.
+    s.copy = 0;
+    s.moeSparse = false;
+    NIBBLER_VERIFY(!contains(line(s), "--copy-corpus"));
+    NIBBLER_VERIFY(!contains(line(s), "--experts-host-gib"));
+    NIBBLER_VERIFY(contains(line(s), "--kv-pool "));
+
+    // A server before them (0.4.13's options) is given none of them, and
+    // the start says so; one with them, all.
+    const std::string base = "nibbler 0.4.13 - the Nibbler server for Mistral 5 Nano\n"
+                             "  --host ADDR   x\n  --port N   x\n  --models DIR  x\n  --slots N  x\n"
+                             "  --ctx N  x\n  --kv8  x\n  --moe-sparse  x\n  --copy N  x\n";
+    const ServerOptions older = ServerOptions::parseHelp(base);
+    const ServerOptions newer = ServerOptions::parseHelp(base
+                                                         + "  --kv-pool  x (option, default off)\n"
+                                                           "  --experts-host-gib G  x\n"
+                                                           "  --copy-corpus N  x (0 off; --no-copy-corpus)\n");
+    s = MistralSettings();
+    s.copyCorpusMib = 64;
+    s.expertsHostGib = 8;
+    s.kvPool = true;
+    const std::vector<std::string> left = MistralCommand::leftOut(s, older);
+    const std::vector<std::string> taken = MistralCommand::leftOut(s, newer);
+    for (const char* flag : { "--copy-corpus", "--experts-host-gib", "--kv-pool" }) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(!contains(line(s, older), flag));
+        NIBBLER_VERIFY(contains(line(s, newer), flag));
+        NIBBLER_VERIFY(std::find(left.begin(), left.end(), flag) != left.end());
+        NIBBLER_VERIFY(std::find(taken.begin(), taken.end(), flag) == taken.end());
+    }
+}
+
+// The prompt budget is off by default (a whole chunk per round); one the
+// user sets is kept and given to the server.
+NIBBLER_TEST_CASE(aPromptBudgetIsGivenOnlyWhenSet)
+{
+    const auto line = [](const MistralSettings& s) {
+        return joined(MistralCommand::arguments(s, kModels, ServerOptions())) + " ";
+    };
+    MistralSettings s;
+    NIBBLER_VERIFY(!contains(line(s), "--prompt-budget"));
+    NIBBLER_VERIFY(!contains(s.toJson(), "promptBudget"));
+    s.promptBudget = 1024;
+    NIBBLER_VERIFY(contains(line(s), "--prompt-budget 1024 "));
+    NIBBLER_VERIFY(contains(s.toJson(), "\"promptBudget\":1024"));
+    NIBBLER_COMPARE(MistralSettings::fromJson(s.toJson()).promptBudget, 1024);
+    NIBBLER_VERIFY(mistralProblems(s, 8085).empty());
+}
+
+// The TMA tiles' way back is retired: --no-k8-tma is never passed, not
+// even from an older App's file to a server that lists it, and never named
+// as left out.
+NIBBLER_TEST_CASE(theTmaTilesAreNeverTurnedOff)
+{
+    const std::string usage = "nibbler 0.4.13 - the Nibbler server for Mistral 5 Nano\n"
                               "  --host ADDR   x\n  --port N   x\n  --models DIR  x\n  --slots N  x\n"
-                              "  --trunk8  x\n  --prompt-a8 [N]  x\n";
-    const ServerOptions older = ServerOptions::parseHelp(usage);
-    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(s, kModels, older)), "k8-tma"));
-    std::vector<std::string> left = MistralCommand::leftOut(s, older);
-    NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--no-k8-tma") != left.end());
-    const ServerOptions newer = ServerOptions::parseHelp(usage + "  --no-k8-tma  x\n");
-    NIBBLER_VERIFY(contains(joined(MistralCommand::arguments(s, kModels, newer)), "--prompt-a8 2 --no-k8-tma"));
-    left = MistralCommand::leftOut(s, newer);
-    NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--no-k8-tma") == left.end());
+                              "  --trunk8  x\n  --prompt-a8 [N]  x\n  --no-k8-tma  x\n";
+    const ServerOptions takesIt = ServerOptions::parseHelp(usage);
+    NIBBLER_VERIFY(takesIt.supports("--no-k8-tma"));
+    const MistralSettings fromOld = MistralSettings::fromJson(R"({"k8Tma": false})");
+    for (const ServerOptions& options : { ServerOptions(), takesIt }) {
+        NIBBLER_DATA_ROW(options.known ? "lists it" : "options unknown");
+        NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(fromOld, kModels, options)), "k8-tma"));
+        const std::vector<std::string> left = MistralCommand::leftOut(fromOld, options);
+        NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--no-k8-tma") == left.end());
+    }
+    NIBBLER_VERIFY(contains(joined(MistralCommand::arguments(fromOld, kModels, takesIt)), "--prompt-a8 2"));
 }
 
 NIBBLER_TEST_CASE(aServerIsGivenOnlyWhatItTakes)
@@ -495,6 +602,29 @@ NIBBLER_TEST_CASE(theCheckpointIsCheckedWhereItIs)
     // A params.json that is no JSON object.
     writeText(root + "/params.json", "[1, 2]");
     NIBBLER_VERIFY(!MistralCheck::checkModel(root).ok);
+}
+
+// The 4-bit trunk's calibrated side file: one file of its own repository,
+// pinned to a commit with its size and SHA-256, in a folder of its own
+// beside the checkpoint's and not in the checkpoint's manifest.
+NIBBLER_TEST_CASE(theSideFileIsPinnedToItsCommit)
+{
+    const ModelManifest side = MistralModel::trunk4Manifest();
+    NIBBLER_COMPARE(side.files.size(), size_t(1));
+    const ModelFile& file = side.files.front();
+    NIBBLER_COMPARE(file.dir, std::string("trunk4"));
+    NIBBLER_COMPARE(file.name, std::string("trunk-nvfp4.safetensors"));
+    NIBBLER_COMPARE(file.size, int64_t(1870458664));
+    const std::string sha = "a3a8325b7ee36ed1e6844ad022fcad57618de66b81c79e5e8b7ce1a3d0ea1a5d";
+    NIBBLER_COMPARE(file.sha256, sha);
+    NIBBLER_VERIFY(file.accepts(sha));
+    NIBBLER_VERIFY(!file.accepts(std::string(64, 'a')));
+    NIBBLER_COMPARE(file.url(), std::string("https://huggingface.co/HelgeKeck/Mistral-5-Nano-95B-A7B-Nibbler/resolve/"
+                                            "3512efeb65d5dd9aaec680a41f62044f3a192280/trunk-nvfp4.safetensors"));
+    for (const ModelFile& model : MistralModel::manifest().files) {
+        NIBBLER_VERIFY(model.key() != file.key());
+        NIBBLER_VERIFY(model.dir != file.dir);
+    }
 }
 
 NIBBLER_TEST_CASE(theServerSaysWhatItIs)
@@ -655,35 +785,35 @@ NIBBLER_TEST_CASE(aSwitchStopsOneServerAndStartsTheOther)
     NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
 }
 
-// The TMA tiles off with the stand-in: an older server (fake-nano empty)
-// is not given --no-k8-tma, which would end it; the newer one (fake-nano
-// says k8tma) is, and runs with it.
-NIBBLER_TEST_CASE(theTmaSwitchGoesOnlyToAServerThatTakesIt)
+// An older App's "k8Tma": false in the Mistral options: the stand-in as
+// the build that lists --no-k8-tma (fake-nano says k8tma) runs without it,
+// and the next save drops the key.
+NIBBLER_TEST_CASE(anOldTmaKeyGoesToNoServer)
 {
-    for (const bool newer : { false, true }) {
-        TwoServers two;
-        NIBBLER_VERIFY(two.ready);
-        two.setUpMistral();
-        if (newer)
-            writeText(two.nanoFolder + "/bin/fake-nano", "k8tma");
-        two.settings.server()->setServerKind("mistral");
-        ServerController controller(two.settings.server());
-        MistralSettings s = controller.mistralSettings();
-        s.k8Tma = false;
-        NIBBLER_VERIFY(controller.saveMistralSettings(s));
-        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
-        NIBBLER_COMPARE(controller.serverOptions().supports("--no-k8-tma"), newer);
-        // The stand-in ends with 2 at an option it does not know: running
-        // is the proof it was given only what it takes.
-        controller.start();
-        NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
-        two.track(controller);
-        const std::string log = two.logOfMistral();
-        NIBBLER_VERIFY(contains(log, "--prompt-a8 [2] --prompt-moe4") != newer);
-        NIBBLER_COMPARE(contains(log, "--prompt-a8 [2] --no-k8-tma --prompt-moe4"), newer);
-        controller.stop();
-        NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
-    }
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    writeText(two.nanoFolder + "/bin/fake-nano", "k8tma");
+    two.settings.server()->setServerKind("mistral");
+    const std::string kept = two.settings.server()->mistralOptions();
+    two.settings.server()->setMistralOptions("{\"k8Tma\":false," + kept.substr(1));
+    ServerController controller(two.settings.server());
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_VERIFY(controller.serverOptions().supports("--no-k8-tma"));
+    controller.start();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    const std::string log = two.logOfMistral();
+    NIBBLER_VERIFY(contains(log, "--prompt-a8 [2] --prompt-moe4"));
+    NIBBLER_VERIFY(!contains(log, "k8-tma"));
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+
+    MistralSettings s = controller.mistralSettings();
+    s.mtp = 2;
+    NIBBLER_VERIFY(controller.saveMistralSettings(s));
+    NIBBLER_VERIFY(!contains(two.settings.server()->mistralOptions(), "k8Tma"));
+    NIBBLER_VERIFY(contains(two.settings.server()->mistralOptions(), "\"mtp\":2"));
 }
 
 // The options of 2026-12-23 go to a server that lists them (the stand-in

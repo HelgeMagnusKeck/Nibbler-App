@@ -101,9 +101,8 @@ std::string* textOf(SettingsForm& form, SettingsField field)
     case SettingsField::KvGib: return &form.kvGib;
     case SettingsField::Snapshots: return &form.snapshots;
     case SettingsField::HostCacheGib: return &form.hostCacheGib;
+    case SettingsField::KvDiskGib: return &form.kvDiskGib;
     case SettingsField::CopyCorpusMib: return &form.copyCorpusMib;
-    case SettingsField::UltraAccept: return &form.ultraAccept;
-    case SettingsField::UltraAcceptSampled: return &form.ultraAcceptSampled;
     case SettingsField::NgramCacheMib: return &form.ngramCacheMib;
     case SettingsField::W4File: return &form.w4File;
     case SettingsField::ImageMaxPixels: return &form.imageMaxPixels;
@@ -118,6 +117,8 @@ std::string* textOf(SettingsForm& form, SettingsField field)
 // The switch a toggle stands for, in the form.
 bool* flagOf(SettingsForm& form, SettingsField field)
 {
+    if (const std::optional<UltraPart> part = SettingsForm::ultraPartOf(field))
+        return &form.ultraParts[static_cast<size_t>(*part)];
     switch (field) {
     case SettingsField::Lan: return &form.lan;
     case SettingsField::Images: return &form.images;
@@ -126,6 +127,8 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::UnknownCallsAsText: return &form.unknownCallsAsText;
     case SettingsField::PromptChunk: return &form.largePromptChunks;
     case SettingsField::Kv8: return &form.kv8;
+    case SettingsField::KvOnDemand: return &form.kvOnDemand;
+    case SettingsField::KvDisk: return &form.kvDisk;
     case SettingsField::PromptK8Min: return &form.shortPromptsK8;
     case SettingsField::CopyWide: return &form.copyWide;
     case SettingsField::SnapStride: return &form.snapStride;
@@ -136,11 +139,35 @@ bool* flagOf(SettingsForm& form, SettingsField field)
     case SettingsField::PromptSliceMs: return &form.promptSlices;
     case SettingsField::AgentSliceMs: return &form.agentSlices;
     case SettingsField::Ultra: return &form.ultra;
-    case SettingsField::K8Tma: return &form.k8Tma;
-    case SettingsField::Qfuse: return &form.qfuse;
-    case SettingsField::PickParts: return &form.pickParts;
     default: return nullptr;
     }
+}
+
+// Ultra mode's parts' switches, in kUltraParts' order: each on by default,
+// shown only while Ultra mode is on (refreshRows()). A later part is one
+// more line here.
+struct UltraToggle {
+    UltraPart part;
+    const char* name;
+    const char* note;
+};
+constexpr UltraToggle kUltraToggles[] = {
+    { UltraPart::GreedyAcceptance, "Lossy acceptance for greedy requests",
+      "Keeps likely drafted tokens that the exact check turns down, in requests with temperature 0." },
+    { UltraPart::SampledAcceptance, "Lossy acceptance for sampled requests",
+      "The same for requests with a temperature above 0." },
+    { UltraPart::State16, "16-bit linear-attention state",
+      "Keeps the linear-attention state in 16 bits instead of 32: 31.5 MB less memory per request and resume "
+      "point." },
+};
+static_assert(std::size(kUltraToggles) == kUltraPartCount);
+
+// The note of the conversations kept across a restart, with the folder
+// they go to.
+std::string kvDiskText(const std::string& folder)
+{
+    return "Saves cached conversations when the server stops, so after a restart they go on without reading the "
+           "whole prompt again; same answers. The files, in " + folder + ", hold what users wrote. Default: off.";
 }
 
 } // namespace
@@ -157,12 +184,12 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
 
-    // The heading, which stays as the rows scroll: the section's name.
+    // The heading, which stays as the rows scroll: the page's name.
     const NavigationStyle page = navigationStyle();
     Widget* header = PageKit::column(this, controls.spacingMedium);
     header->layout()->setContentsMargins(page.pageLeft, page.pageTop, page.pageMargin, 16);
     m_header = header;
-    m_title = PageKit::label(header, "", TextStyle::Title);
+    m_title = PageKit::label(header, kTitle, TextStyle::Title);
     header->layout()->addWidget(m_title);
     m_where = PageKit::label(header, "", TextStyle::Body, TextRole::Secondary, true);
     header->layout()->addWidget(m_where);
@@ -194,9 +221,10 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     m_scroll->setContent(m_content);
     layout->addWidget(m_scroll, 1);
 
-    // Two cards: what the server holds, then the options that change only
-    // its speed.
-    Widget* memory = group(m_content, "Model", ":/nibbler/icons/model.svg");
+    // The cards, as far apart as the Home page's: what the server holds
+    // first, the options that change only its speed last.
+    Widget* memory = PageKit::column(m_content, kCardGap);
+    rows->addWidget(memory);
     // What the settings take of this PC's memory, above them.
     addMemoryCard(memory);
     Widget* model = card(memory, "Configuration");
@@ -206,6 +234,10 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                "The GPU memory for conversations, in GiB. Empty: the server sizes it from the "
                "memory that is free.",
                kNumberWidth, "Automatic");
+    addSwitchRow(model, SettingsField::KvOnDemand, "Conversation cache on demand",
+                 "Takes GPU memory for conversations as they need it instead of the whole cache at start (16 GiB "
+                 "less with the automatic cache); same answers. A program that fills the GPU later can leave "
+                 "conversations short of room. Default: off.");
     addTextRow(model, SettingsField::Snapshots, "Resume points (snapshots)",
                "Saved states of conversations, from which a later turn goes on in about 0.06 s instead of "
                "reading the whole conversation again: what resumes a cached conversation. Each takes 74.4 MiB "
@@ -274,9 +306,98 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
             formChanged();
         });
     }
-    // Between what the server holds and its speed: pictures, thinking and
-    // the API's compatibility, once sections of their own.
-    Widget* pictures = card(memory, "Pictures and videos");
+    {
+        // The W4 side file, and the prompt options that act only with it
+        // (the 8-bit prompt path, which the server runs only with the side
+        // file's matrices, and the options on that path): Configuration's
+        // last part, closed until asked for as Home's Network part is. Its
+        // chevron on the card header's line, its text on the rows'.
+        m_w4Head = m_builderOf.at(model)->expander(
+            Margins { cards.padding.left, cards.padding.top, CardBuilder::kSide - 8, cards.padding.bottom });
+        m_w4Head->setMinimumSize(0, cards.minHeight);
+        Widget* texts = PageKit::column(m_w4Head, 0);
+        texts->layout()->addWidget(PageKit::label(texts, "W4 side file", TextStyle::Body));
+        texts->layout()->addWidget(PageKit::label(texts, "The 4-bit side file and the prompt options that need it",
+                                                  TextStyle::Caption, TextRole::Secondary, true));
+        m_w4Head->layout()->addWidget(texts, 1, AlignVCenter);
+        m_w4Head->setOpen(false);
+    }
+    // The rows after the header are its body: off while the file is off or
+    // not there.
+    addSwitchRow(model, SettingsField::W4, "Use the 4-bit side file",
+                 "The model's dense layers in 4-bit, from a side file next to the model's: the server reads "
+                 "fewer bytes for each token. Without it, writing is about 13-20 % slower (measured 2026-12-09) "
+                 "and long prompts read more slowly (the prompt options need it). Off, the file is not "
+                 "downloaded or needed; a file already there stays. Default: on.");
+    {
+        // Whether the file is there, and the way to the setup that
+        // downloads it.
+        m_sideFileSetup = new PushButton("Open the setup", PushButton::Kind::Standard);
+        addPart(model, "Side file", "", m_sideFileSetup, &m_sideFileState, nullptr);
+        m_sideFileSetup->clicked.connect(this, [this] { sideFileRequested.emit(); });
+    }
+    {
+        // The W4 file: its path, and the folder picker that finds the side
+        // file in a folder (useW4Folder()).
+        Widget* pick = PageKit::row(nullptr, controls.spacingSmall);
+        auto* path = new TextField(pick);
+        path->setPlaceholder("The models folder's");
+        path->setFixedSize(kPathWidth, controls.controlHeight);
+        pick->layout()->addWidget(path, 0, AlignVCenter);
+        m_browse = new PushButton("Browse", PushButton::Kind::Standard, pick);
+        m_browse->setIcon(":/nibbler/icons/folder.svg");
+        pick->layout()->addWidget(m_browse, 0, AlignVCenter);
+        Row& row = addRow(model, SettingsField::W4File, "W4 file",
+                          "A dense_w4 side file to use instead of the one in the models folder: Browse "
+                          "picks the folder that holds it, and the side file in it is taken. A path typed "
+                          "may be the file's or its folder's.",
+                          pick);
+        connectText(row, path, SettingsField::W4File);
+        // A path can be longer than a name.
+        path->setMaxLength(1024);
+        m_browse->clicked.connect(this, [this] { browseW4File(); });
+    }
+    {
+        // The 8-bit prompt path: on unless the file says "off". On is the
+        // server's own default, so switching it on leaves the key out of
+        // settings.json; a file's "on" stays until the switch is touched.
+        auto* toggle = new ToggleSwitch;
+        Row& row = addRow(model, SettingsField::PromptK8, "8-bit prompt path",
+                          "Reads prompts of 4,096 tokens or more about 5-8 % faster, with 8-bit "
+                          "weights on the GPU's fast 8-bit arithmetic, and takes no extra memory; "
+                          "shorter prompts always take the 4-bit path. It passed Nibbler's quality "
+                          "checks, but an answer after a long prompt can differ a little from one "
+                          "with it off. Default: on.",
+                          toggle);
+        row.toggle = toggle;
+        toggle->toggled.connect(this, [this](bool on) {
+            if (m_loading)
+                return;
+            m_form.promptK8 = on ? std::string() : std::string("off");
+            m_justSaved = false;
+            m_saveError.clear();
+            formChanged();
+        });
+    }
+    addSwitchRow(model, SettingsField::PromptK8Min, "8-bit reading for short prompts",
+                 "Reads every prompt on the 8-bit path, not only those of 4,096 tokens or more: "
+                 "prompts of 1,000-3,000 tokens are read 10-20 % faster. For testing. Default: off.");
+
+    // Between what the server holds and its speed: thinking, pictures and
+    // the API's compatibility, once sections of their own -- in the order
+    // the Mistral server's page has them too.
+    Widget* thinking = card(memory, "Thinking");
+    addTextRow(thinking, SettingsField::ThinkingLoop, "Thinking loop",
+               "This many equal tokens in a row end the thinking; 0 never. Empty: 256.",
+               kNumberWidth, "256");
+    addTextRow(thinking, SettingsField::AnswerRoom, "Answer room",
+               "The tokens of a thinking request's limit kept for its answer; 0 none. Empty, or "
+               "-1: a quarter of the limit, at least 512 and at most half.",
+               kNumberWidth, "-1");
+
+    // "Pictures", as the Mistral server's page names it (that server takes
+    // no videos); the switch says that this one does.
+    Widget* pictures = card(memory, "Pictures");
     addSwitchRow(pictures, SettingsField::Images, "Pictures and videos",
                  "Lets requests carry pictures and videos. Off leaves the vision model out of the "
                  "GPU's memory.");
@@ -290,15 +411,6 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                kNumberWidth, "4194304");
     addTextRow(pictures, SettingsField::ImageCacheMib, "Picture cache",
                "The memory for pictures already read, in MiB. Empty: 512.", kNumberWidth, "512");
-
-    Widget* thinking = card(memory, "Thinking");
-    addTextRow(thinking, SettingsField::ThinkingLoop, "Thinking loop",
-               "This many equal tokens in a row end the thinking; 0 never. Empty: 256.",
-               kNumberWidth, "256");
-    addTextRow(thinking, SettingsField::AnswerRoom, "Answer room",
-               "The tokens of a thinking request's limit kept for its answer; 0 none. Empty, or "
-               "-1: a quarter of the limit, at least 512 and at most half.",
-               kNumberWidth, "-1");
 
     Widget* compatibility = card(memory, "Compatibility");
     addTextRow(compatibility, SettingsField::Alias, "Model name",
@@ -379,6 +491,14 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                "18 s), with the same answers. 1 GiB holds about 92K tokens with the 8-bit cache. "
                "In GiB, up to 32; 8 is a good start. Empty or 0: off.",
                kNumberWidth, "Off");
+    // No preset's: off by default, since the files keep what users wrote.
+    // The note names the folder (formChanged()).
+    addSwitchRow(speed, SettingsField::KvDisk, "Keep conversations across restarts",
+                 kvDiskText(Paths::toNative(ServerLayout::defaultKvDiskDir())).c_str());
+    // Shown only with the switch on (refreshRows()).
+    addTextRow(speed, SettingsField::KvDiskGib, "Disk space for kept conversations",
+               "The most the folder holds, in GiB; the newest conversations stay. Empty: 8.", kNumberWidth,
+               ServerCommand::numberText(ServerLimits::kKvDiskGibDefault));
     // An amount of RAM as well. No preset's: off by default, since a
     // request's speed can tell one user something of another's text.
     addTextRow(speed, SettingsField::CopyCorpusMib, "Drafts from earlier requests",
@@ -408,122 +528,13 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "whole, so a chat's answer never pauses. Recommended for PCs that serve coding agents. "
                  "Default: off.");
     // Ultra mode: no preset turns it on, since it changes the written text;
-    // the user's own choice. The 16-bit state and the acceptances are parts
-    // of it, shown only while it is on (refreshRows()): the state to keep
-    // the rest of it with the 32-bit state, the acceptances to tune it.
+    // the user's own choice. Its parts follow it, a switch each.
     addSwitchRow(speed, SettingsField::Ultra, "Ultra mode",
-                 "Writes faster by keeping more of the drafted tokens: a drafted token among the model's three most "
-                 "likely, with at least a tenth of the best one's probability, is kept even where the exact check "
-                 "would turn it down (never for the tokens that end an answer, mark thinking or start a tool "
-                 "call), and the linear-attention state is kept in 16 bits. In Nibbler's tests new code was written "
-                 "about 6 % faster with one request and 11-13 % faster with four or eight at once. The written text "
-                 "changes a little: answers are no longer exactly what the model writes without it. Default: off.");
-    addSwitchRow(speed, SettingsField::Gdn16, "16-bit linear-attention state",
-                 "Part of Ultra mode: keeps the state of the model's linear-attention layers in 16 bits instead of "
-                 "32, 31.5 MB less memory for each request at once and each resume point; the text changes "
-                 "slightly. Off keeps the 32-bit state while the rest of Ultra mode stays on. Default: on with "
-                 "Ultra mode.");
-    addTextRow(speed, SettingsField::UltraAccept, "Ultra mode: acceptance for greedy requests",
-               "K,A keeps a drafted token among the model's K most likely with at least A times the best one's "
-               "probability; 0 turns it off. Empty: 3,0.1.",
-               kNumberWidth, "3,0.1");
-    addTextRow(speed, SettingsField::UltraAcceptSampled, "Ultra mode: acceptance for sampled requests",
-               "The same for requests with a temperature above 0. Empty: 3,0.1.", kNumberWidth, "3,0.1");
-    {
-        // The kernel forms of 2026-12-21, under a header of their own in
-        // the card, closed at first: each switch is a way back to the
-        // kernel before a newer one, for a PC where it misbehaves, not a
-        // speed to choose (no preset touches them). Its parts are the
-        // last of the card: those after a header are its body.
-        CardBuilder* builder = m_builderOf.at(speed);
-        m_kernelsHead = builder->expander(Margins { CardBuilder::kSide, 10, 8, 10 });
-        m_kernelsHead->setMinimumSize(0, CardBuilder::kTallRowHeight);
-        Widget* texts = PageKit::column(m_kernelsHead, 2);
-        texts->layout()->addWidget(PageKit::label(texts, "Advanced: new kernels", TextStyle::Body));
-        texts->layout()->addWidget(PageKit::label(texts,
-                                                  "Each switch falls back to the older kernel if the new one "
-                                                  "misbehaves on this PC: the same output, slightly slower. "
-                                                  "Default: all on.",
-                                                  TextStyle::Caption, TextRole::Secondary, true));
-        m_kernelsHead->layout()->addWidget(texts, 1, AlignVCenter);
-        m_kernelsHead->setOpen(false);
-    }
-    addSwitchRow(speed, SettingsField::K8Tma, "TMA-fed 8-bit tiles for long prompts",
-                 "Off: falls back to the older 8-bit tiles if this kernel misbehaves; the same output, "
-                 "long prompts read about 1 % slower. Default: on.");
-    addSwitchRow(speed, SettingsField::Qfuse, "Fused 8-bit rows for long prompts",
-                 "Off: falls back to a separate pass that makes the 8-bit rows if this kernel misbehaves; "
-                 "the same output, long prompts read about 2 % slower. Default: on.");
-    addSwitchRow(speed, SettingsField::PickParts, "Split attention picks beyond 256K tokens",
-                 "Off: falls back to one block per row when writing beyond 256K tokens of context, if this "
-                 "kernel misbehaves; the same output, attention there 3-7 % slower. Default: on.");
-
-    // The W4 side file, and the prompt options that act only with it (the
-    // 8-bit prompt path, which the server runs only with the side file's
-    // matrices, and the options on that path), in a section of their own:
-    // off while it is off or not there.
-    Widget* sideFile = group(m_content, "W4 side file", ":/nibbler/icons/download.svg");
-    m_sideFileSection = sectionCount() - 1;
-    Widget* file = card(sideFile, "Side file");
-    addSwitchRow(file, SettingsField::W4, "Use the 4-bit side file",
-                 "The model's dense layers in 4-bit, from a side file next to the model's: the server reads "
-                 "fewer bytes for each token. Without it, writing is about 13-20 % slower (measured 2026-12-09) "
-                 "and long prompts read more slowly (the prompt options need it). Off, the file is not "
-                 "downloaded or needed; a file already there stays. Default: on.");
-    {
-        // Whether the file is there, and the way to the setup that
-        // downloads it.
-        m_sideFileSetup = new PushButton("Open the setup", PushButton::Kind::Standard);
-        addPart(file, "Side file", "", m_sideFileSetup, &m_sideFileState, nullptr);
-        m_sideFileSetup->clicked.connect(this, [this] { sideFileRequested.emit(); });
-    }
-    {
-        // The W4 file: its path, and the folder picker that finds the side
-        // file in a folder (useW4Folder()).
-        Widget* pick = PageKit::row(nullptr, controls.spacingSmall);
-        auto* path = new TextField(pick);
-        path->setPlaceholder("The models folder's");
-        path->setFixedSize(kPathWidth, controls.controlHeight);
-        pick->layout()->addWidget(path, 0, AlignVCenter);
-        m_browse = new PushButton("Browse", PushButton::Kind::Standard, pick);
-        m_browse->setIcon(":/nibbler/icons/folder.svg");
-        pick->layout()->addWidget(m_browse, 0, AlignVCenter);
-        Row& row = addRow(file, SettingsField::W4File, "W4 file",
-                          "A dense_w4 side file to use instead of the one in the models folder: Browse "
-                          "picks the folder that holds it, and the side file in it is taken. A path typed "
-                          "may be the file's or its folder's.",
-                          pick);
-        connectText(row, path, SettingsField::W4File);
-        // A path can be longer than a name.
-        path->setMaxLength(1024);
-        m_browse->clicked.connect(this, [this] { browseW4File(); });
-    }
-    Widget* prompts = card(sideFile, "Prompt options that need it");
-    {
-        // The 8-bit prompt path: on unless the file says "off". On is the
-        // server's own default, so switching it on leaves the key out of
-        // settings.json; a file's "on" stays until the switch is touched.
-        auto* toggle = new ToggleSwitch;
-        Row& row = addRow(prompts, SettingsField::PromptK8, "8-bit prompt path",
-                          "Reads prompts of 4,096 tokens or more about 5-8 % faster, with 8-bit "
-                          "weights on the GPU's fast 8-bit arithmetic, and takes no extra memory; "
-                          "shorter prompts always take the 4-bit path. It passed Nibbler's quality "
-                          "checks, but an answer after a long prompt can differ a little from one "
-                          "with it off. Default: on.",
-                          toggle);
-        row.toggle = toggle;
-        toggle->toggled.connect(this, [this](bool on) {
-            if (m_loading)
-                return;
-            m_form.promptK8 = on ? std::string() : std::string("off");
-            m_justSaved = false;
-            m_saveError.clear();
-            formChanged();
-        });
-    }
-    addSwitchRow(prompts, SettingsField::PromptK8Min, "8-bit reading for short prompts",
-                 "Reads every prompt on the 8-bit path, not only those of 4,096 tokens or more: "
-                 "prompts of 1,000-3,000 tokens are read 10-20 % faster. For testing. Default: off.");
+                 "Writes new code about 6-13 % faster, but does not pass Nibbler's own quality gate. Answers can "
+                 "differ a little from the model's own, and rare slips, such as a word in the wrong language, are "
+                 "possible.");
+    for (const UltraToggle& toggle : kUltraToggles)
+        addSwitchRow(speed, SettingsForm::fieldOf(toggle.part), toggle.name, toggle.note);
 
     rows->addWidget(PageKit::stretch(m_content), 1);
     // Every card's outer corners rounded, now that its parts are all in.
@@ -581,17 +592,6 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     });
 
     reload();
-    setSection(0);
-}
-
-Widget* SettingsPage::group(Widget* content, const char* title, const char* icon)
-{
-    // No heading of its own: shown one at a time, a section has the
-    // page's title. Its cards as far apart as the Home page's.
-    Widget* column = PageKit::column(content, kCardGap);
-    content->layout()->addWidget(column);
-    m_groups.push_back(Group { column, title, icon });
-    return column;
 }
 
 Widget* SettingsPage::card(Widget* section, const char* title, const std::vector<Widget*>& trailing,
@@ -633,28 +633,22 @@ Widget* SettingsPage::card(const std::string& title) const
     return nullptr;
 }
 
-std::string SettingsPage::sectionTitle(int index) const
+void SettingsPage::showW4File()
 {
-    return index >= 0 && index < sectionCount() ? m_groups[static_cast<size_t>(index)].title
-                                                : std::string();
-}
-
-std::string SettingsPage::sectionIcon(int index) const
-{
-    return index >= 0 && index < sectionCount() ? m_groups[static_cast<size_t>(index)].icon
-                                                : std::string();
-}
-
-void SettingsPage::setSection(int index)
-{
-    if (index < 0 || index >= sectionCount())
-        return;
-    m_section = index;
-    for (int i = 0; i < sectionCount(); ++i)
-        m_groups[static_cast<size_t>(i)].column->setVisible(i == index);
-    m_title->setText(m_groups[static_cast<size_t>(index)].title);
-    m_scroll->setScrollPosition(0);
-    updateGeometry();
+    // Open, and every header it is in: a closed Configuration card would
+    // hide it all the same.
+    for (ExpanderHeader* head = m_w4Head; head; head = head->owner())
+        head->setOpen(true);
+    // Laid out now, from the window down: the page may have only just
+    // been shown, its place not given yet, and the header's place is
+    // needed before the frame gets to it.
+    Widget* top = this;
+    while (top->parentWidget() && !top->isWindow())
+        top = top->parentWidget();
+    top->activateLayout();
+    // Its header at the top of the rows, the parts under it as far as
+    // there is room.
+    m_scroll->setScrollPosition(m_w4Head->mapTo(m_content, Point(0, 0)).y);
 }
 
 SettingsPage::Row& SettingsPage::addRow(Widget* group, SettingsField field, const char* name,
@@ -662,17 +656,21 @@ SettingsPage::Row& SettingsPage::addRow(Widget* group, SettingsField field, cons
 {
     Label* noteLabel = nullptr;
     Label* message = nullptr;
-    CardPart* card = addPart(group, name, note, control, &noteLabel, &message);
+    Label* cost = nullptr;
+    CardPart* card = addPart(group, name, note, control, &noteLabel, &message, &cost);
     Row& row = m_rows[field];
     row.card = card;
     row.message = message;
+    row.cost = cost;
     if (field == SettingsField::Port)
         m_portNote = noteLabel;
+    if (field == SettingsField::KvDisk)
+        m_kvDiskNote = noteLabel;
     return row;
 }
 
 CardPart* SettingsPage::addPart(Widget* group, const char* name, const char* note, Widget* control,
-                                Label** noteOut, Label** messageOut)
+                                Label** noteOut, Label** messageOut, Label** costOut)
 {
     const SettingsCardStyle cards = settingsCardStyle();
     // A part of the card: the control as far in from its right edge as it
@@ -690,6 +688,13 @@ CardPart* SettingsPage::addPart(Widget* group, const char* name, const char* not
     Label* noteLabel = PageKit::label(texts, note, TextStyle::Caption, TextRole::Secondary, true);
     noteLabel->setVisible(note && *note);
     texts->layout()->addWidget(noteLabel);
+    // What the setting takes of the memory, where the plan says (hidden
+    // until it does).
+    if (costOut) {
+        *costOut = PageKit::label(texts, "", TextStyle::Caption, TextRole::Secondary);
+        (*costOut)->hide();
+        texts->layout()->addWidget(*costOut);
+    }
     line->layout()->addWidget(texts, 1, AlignVCenter);
 
     // The control at the row's right edge; the footer's Reset to defaults
@@ -756,10 +761,6 @@ ToggleSwitch* SettingsPage::addSwitchRow(Widget* group, SettingsField field, con
             // the server's defaults do (SettingsForm::setTablesGpu).
             m_form.setTablesGpu(on);
             showForm();
-        } else if (field == SettingsField::Gdn16) {
-            // On is the server's own under Ultra mode: the key left out,
-            // so the state goes back to 32 bits with Ultra mode off.
-            m_form.gdn16 = on ? std::nullopt : std::optional<bool>(false);
         } else if (bool* target = flagOf(m_form, field)) {
             *target = on;
         }
@@ -914,8 +915,6 @@ void SettingsPage::showForm()
                 row.toggle->setOn(*value);
             else if (field == SettingsField::PromptK8)
                 row.toggle->setOn(m_form.promptK8 != "off");
-            else if (field == SettingsField::Gdn16)
-                row.toggle->setOn(m_form.gdn16.value_or(true));
         }
     }
     showContext();
@@ -950,6 +949,8 @@ void SettingsPage::formChanged()
         m_portNote->setText("The server answers on http://127.0.0.1:" + std::to_string(port)
                             + (m_form.lan ? ", and on this PC's address on the network." : "."));
     }
+    if (m_kvDiskNote)
+        m_kvDiskNote->setText(kvDiskText(m_form.kvDiskFolder()));
     if (m_preset) {
         const auto& presets = SettingsForm::performancePresets();
         const auto at = std::find(presets.begin(), presets.end(), m_form.performancePreset());
@@ -966,7 +967,7 @@ void SettingsPage::refreshRows()
     const SideFileCheck w4 = w4Check();
     const std::string block = sideFileBlock();
     {
-        // The section's line on the file, and the Performance card's note.
+        // The W4 part's line on the file, and the Performance card's note.
         const ServerController::Installation& installed = m_controller->installation();
         const bool present = sideFilePresent();
         const bool wrong = m_form.w4 && !w4FileWrong().empty();
@@ -1014,9 +1015,7 @@ void SettingsPage::refreshRows()
         // The prompt options act on the 8-bit prompt path, which needs the
         // side file's 4-bit matrices: off, their values kept, while it is
         // off or not there.
-        const bool promptOption = field == SettingsField::PromptK8 || field == SettingsField::PromptK8Min
-                               // The kernel forms on that path.
-                               || field == SettingsField::K8Tma || field == SettingsField::Qfuse;
+        const bool promptOption = field == SettingsField::PromptK8 || field == SettingsField::PromptK8Min;
         const bool noEffect = promptOption && !block.empty();
         row.card->setEnabled(supported && !picturesOff && !fetchOff && !noEffect);
 
@@ -1053,12 +1052,18 @@ void SettingsPage::refreshRows()
         if (ExpanderHeader* head = part->owner())
             head->setPartShown(part, m_form.ngramSsd && options.supports("--ngram-ssd"));
     }
-    for (const SettingsField field :
-         { SettingsField::Gdn16, SettingsField::UltraAccept, SettingsField::UltraAcceptSampled }) {
-        // The 16-bit state and the acceptances are parts of Ultra mode:
-        // their rows only with it on, and only for a server that has it (a
-        // file's word is kept either way, as the page cache's size is).
-        const auto it = m_rows.find(field);
+    if (const auto it = m_rows.find(SettingsField::KvDiskGib); it != m_rows.end()) {
+        // The folder's size, the same way: only with the folder on, and only
+        // for a server that keeps conversations there.
+        CardPart* part = it->second.card;
+        if (ExpanderHeader* head = part->owner())
+            head->setPartShown(part, m_form.kvDisk && options.supports("--kv-disk-dir"));
+    }
+    for (const UltraToggle& toggle : kUltraToggles) {
+        // Ultra mode's parts: their rows only with it on, and only for a
+        // server that has it (a file's word is kept either way, as the page
+        // cache's size is).
+        const auto it = m_rows.find(SettingsForm::fieldOf(toggle.part));
         if (it == m_rows.end())
             continue;
         CardPart* part = it->second.card;
@@ -1086,6 +1091,10 @@ void SettingsPage::refreshRows()
 
 void SettingsPage::refreshInfo()
 {
+    // A save is news only while no server runs: one that runs or starts
+    // has taken it up, or the restart bar says it has not.
+    if (m_controller->serverActive())
+        m_justSaved = false;
     if (!m_saveError.empty()) {
         m_info->setSeverity(InfoBar::Severity::Error);
         m_info->setTitle("Not saved");
@@ -1104,12 +1113,11 @@ void SettingsPage::refreshInfo()
         m_info->setMessage("It goes on with the settings it was started with until then.");
         m_info->setAction("Restart now");
         m_info->show();
-    } else if (m_justSaved) {
+    } else if (m_justSaved && !m_controller->serverActive()) {
+        // With the model loaded on what was saved there is nothing to say.
         m_info->setSeverity(InfoBar::Severity::Success);
         m_info->setTitle("Saved");
-        m_info->setMessage(m_controller->serverActive()
-                               ? "The server runs with these settings."
-                               : "The server starts with these settings.");
+        m_info->setMessage("The server starts with these settings.");
         m_info->setAction("");
         m_info->show();
     } else if (m_controller->installation().serverPresent() && !m_controller->serverOptions().known) {
@@ -1376,16 +1384,14 @@ void SettingsPage::addMemoryCard(Widget* section)
     m_memoryNote->hide();
     verdict->layout()->addWidget(m_memoryNote);
 
+    // The bars, the card's last part: as the Mistral server's page has it
+    // (the resume points' number is on their own row).
     m_barsPart = builder->add(false, margins, CardBuilder::kRowHeight);
     m_barsPart->layout()->setSpacing(16);
     for (MemoryBar*& bar : m_bars) {
         bar = new MemoryBar(m_barsPart);
         m_barsPart->layout()->addWidget(bar);
     }
-
-    m_resumePart = builder->add(false, margins, CardBuilder::kRowHeight);
-    m_resume = PageKit::label(m_resumePart, "", TextStyle::Caption, TextRole::Secondary, true);
-    m_resumePart->layout()->addWidget(m_resume, 0, AlignVCenter);
 
     Widget* column = builder->finish();
     section->layout()->addWidget(column);
@@ -1535,7 +1541,20 @@ void SettingsPage::refreshMemory()
     TextRole verdictRole = TextRole::Primary;
     bool showBars = false;
     std::string note;
-    std::string resume;
+    // The settings whose part of the plan is named, and the part.
+    static constexpr std::pair<SettingsField, MemoryView::MemoryCost> kCosts[] = {
+        { SettingsField::Ctx, MemoryView::MemoryCost::Context },
+        { SettingsField::Slots, MemoryView::MemoryCost::Slots },
+        { SettingsField::KvGib, MemoryView::MemoryCost::ConversationCache },
+        { SettingsField::Snapshots, MemoryView::MemoryCost::Snapshots },
+        { SettingsField::TablesGpu, MemoryView::MemoryCost::Tables },
+        { SettingsField::NgramSsd, MemoryView::MemoryCost::NgramCache },
+        { SettingsField::Images, MemoryView::MemoryCost::Pictures },
+        { SettingsField::QsaKey16, MemoryView::MemoryCost::Key16 },
+        { SettingsField::HostCacheGib, MemoryView::MemoryCost::HostTier },
+        { SettingsField::KvDisk, MemoryView::MemoryCost::HostTier },
+    };
+    std::map<SettingsField, std::string> costs;
 
     if (!m_planRunner && !installed.serverPresent()) {
         verdict = "The memory figures appear once the server is installed.";
@@ -1561,9 +1580,24 @@ void SettingsPage::refreshMemory()
         // The resume points of a plan made with the model loaded are
         // estimated by the installed server's rule.
         const bool perSlot = ServerMemory::snapshotsPerSlot(options);
-        const MemoryPicture now =
-            MemoryView::picture(*plan, m_planLoaded, { perSlot, m_form.toSettings(installed.settings).snapStride });
+        const MemoryView::SnapshotRule rule { perSlot, m_form.toSettings(installed.settings).snapStride };
+        const MemoryPicture now = MemoryView::picture(*plan, m_planLoaded, rule);
         showBars = true;
+        // Each setting's part, of the plan as the bars show it (estimated
+        // as with the model not loaded where they are).
+        const MemoryPlan shown = now.loaded ? MemoryView::asIfUnloaded(*plan, rule) : *plan;
+        for (const auto& [field, part] : kCosts)
+            costs[field] = MemoryView::costText(shown, part);
+        // How many resume points the server chose, where it chose: on
+        // their row, beside what they take.
+        if (plan->snapshotsAuto && now.snapshots > 0 && !costs[SettingsField::Snapshots].empty())
+            costs[SettingsField::Snapshots] += format(" for %d resume points, chosen by the server", now.snapshots);
+        // The RAM for evicted conversations is the amount set; without
+        // one, the kept conversations take the server's own little tier to
+        // be read back through: said on one row of the two.
+        const ServerSettings asked = m_form.toSettings(installed.settings);
+        costs[asked.hostCacheGib > 0 || asked.kvDiskDir.empty() ? SettingsField::KvDisk : SettingsField::HostCacheGib]
+            .clear();
         verdict = now.verdict;
         // With the model loaded the dry run's verdict is no verdict: the
         // needs against the whole memory, said plainly -- unless the server
@@ -1600,11 +1634,6 @@ void SettingsPage::refreshMemory()
         }
         if (m_preview.busy() || !m_preview.formCurrent())
             status = "Checking";
-        if (now.snapshots > 0 || now.snapshotsBytes > 0)
-            resume = format("Resume points: %d%s, %s. Resume points let a conversation continue without "
-                            "reading it again.",
-                            now.snapshots, plan->snapshotsAuto ? " (chosen by the server)" : "",
-                            MemoryView::gb(now.snapshotsBytes).c_str());
         if (!plan->hasParts)
             note += std::string(note.empty() ? "" : " ")
                   + "A newer server names the parts of each figure.";
@@ -1621,8 +1650,14 @@ void SettingsPage::refreshMemory()
     m_memoryNote->setVisible(!note.empty());
     // Through the header, which rounds the last part shown.
     m_memoryHeader->setPartShown(m_barsPart, showBars);
-    m_resume->setText(resume);
-    m_memoryHeader->setPartShown(m_resumePart, !resume.empty());
+    for (const auto& [field, part] : kCosts) {
+        const auto row = m_rows.find(field);
+        if (row == m_rows.end() || !row->second.cost)
+            continue;
+        const std::string& text = costs[field];
+        row->second.cost->setText(text);
+        row->second.cost->setVisible(!text.empty());
+    }
 
     // The bars under the heading: the card's, smaller; their line says
     // what the card's header says. While new plans come the line keeps
@@ -1645,16 +1680,17 @@ void SettingsPage::updateMemoryStrip()
 {
     if (!m_memoryStrip)
         return;
-    // Out of sight: the card closed, or the top of its first bar scrolled
-    // above the rows' top -- from the first cut on, so a bar is never
-    // half seen. Shown, the strip makes the rows' area shorter from the
-    // top, so what was out of sight stays so: no back and forth.
-    // Put away again only once the card's header is back in sight: the
-    // card's parts change height as plans come (a figure, a note), and
-    // the strip coming and going with them would move the rows under a
-    // slider being dragged; the header's place does not change.
-    bool away = !m_memoryHeader->isOpen();
-    if (!away && m_barsPart && !m_barsPart->isHidden()) {
+    // Out of sight: the top of the open card's first bar scrolled above
+    // the rows' top -- from the first cut on, so a bar is never half seen.
+    // A card closed by the user shows none, here either. Shown, the strip
+    // makes the rows' area shorter from the top, so what was out of sight
+    // stays so: no back and forth. Put away again only once the card's
+    // header is back in sight: the card's parts change height as plans
+    // come (a figure, a note), and the strip coming and going with them
+    // would move the rows under a slider being dragged; the header's place
+    // does not change.
+    bool away = false;
+    if (m_memoryHeader->isOpen() && m_barsPart && !m_barsPart->isHidden()) {
         const int position = m_scroll->scrollPosition();
         if (m_memoryStrip->isHidden())
             away = m_bars[0]->mapTo(m_content, Point(0, 0)).y < position;
@@ -1705,9 +1741,17 @@ std::string SettingsPage::memoryNote() const
     return m_memoryNote && !m_memoryNote->isHidden() ? m_memoryNote->text() : std::string();
 }
 
-std::string SettingsPage::resumePoints() const
+
+std::string SettingsPage::kvDiskNote() const
 {
-    return m_resumePart && !m_resumePart->isHidden() ? m_resume->text() : std::string();
+    return m_kvDiskNote ? m_kvDiskNote->text() : std::string();
+}
+
+std::string SettingsPage::memoryCost(SettingsField field) const
+{
+    const auto row = m_rows.find(field);
+    return row != m_rows.end() && row->second.cost && !row->second.cost->isHidden() ? row->second.cost->text()
+                                                                                     : std::string();
 }
 
 MemoryBar* SettingsPage::memoryBar(int index) const

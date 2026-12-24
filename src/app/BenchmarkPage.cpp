@@ -202,7 +202,7 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
                                    "as agents' read tools show one; prompts of 4K tokens up to the context "
                                    "length set read; how soon the first token comes; a coding agent's "
                                    "session, request by request; and up to as many requests at the same "
-                                   "moment as the server takes at once.",
+                                   "moment as the server takes at once, the same one or different ones.",
                                    TextStyle::Body, TextRole::Secondary, true));
 
     // Its port follows the settings, so refresh() writes it.
@@ -373,7 +373,16 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
     for (size_t g = 0; g < m_groups.size(); ++g)
         m_groups[g].button->clicked.connect(this, [press, g] { press(static_cast<int>(g)); });
     m_info->actionClicked.connect(this, [this] { m_controller->start(); });
-    m_controller->statusChanged.connect(this, [this](const ServerStatus&) { refresh(); });
+    m_ownRunning = m_controller->status().state == ServerState::Running;
+    m_controller->statusChanged.connect(this, [this](const ServerStatus& status) {
+        // The own server up or down: the probe at once, not at its next
+        // tick, for the context it took (or to drop it).
+        if ((status.state == ServerState::Running) != m_ownRunning) {
+            m_ownRunning = !m_ownRunning;
+            probe();
+        }
+        refresh();
+    });
     m_controller->installationChanged.connect(this, [this] { refresh(); });
     m_probeTimer.setInterval(3000);
     m_probeTimer.timeout.connect(this, [this] { probe(); });
@@ -448,7 +457,9 @@ void BenchmarkPage::poll()
         m_console->append(out.text, toneOf(out.kind));
     for (const auto& [index, result] : u.results) {
         const size_t i = static_cast<size_t>(index);
-        markStart(index, result.started);
+        // A test skipped never ran: no marker on its chart.
+        if (result.status != BenchmarkResult::Status::Skipped)
+            markStart(index, result.started);
         m_results[i] = result;
         ++m_done;
         showResult(index);
@@ -553,7 +564,12 @@ void BenchmarkPage::markStart(int index, double at)
 bool BenchmarkPage::offered(size_t index) const
 {
     const ServerSettings& s = m_controller->installation().settings;
-    return benchmarkShown(benchmarkTests()[index], s.slots, s.ctx);
+    // The context asked for, or less where the own server took less (the
+    // Mistral server takes what fits the GPU's memory).
+    int ctx = s.ctx;
+    if (m_reportedContext > 0)
+        ctx = ctx > 0 ? std::min(ctx, m_reportedContext) : m_reportedContext;
+    return benchmarkShown(benchmarkTests()[index], s.slots, ctx);
 }
 
 bool BenchmarkPage::inRun(int group) const
@@ -644,6 +660,12 @@ void BenchmarkPage::showResult(int index)
     if (r.status == BenchmarkResult::Status::Error) {
         row.figure->setTextRole(TextRole::Critical);
         row.figure->setText("Failed");
+        row.detail->setText(r.error);
+        return;
+    }
+    if (r.status == BenchmarkResult::Status::Skipped) {
+        row.figure->setTextRole(TextRole::Tertiary);
+        row.figure->setText("Skipped");
         row.detail->setText(r.error);
         return;
     }
@@ -784,13 +806,18 @@ void BenchmarkPage::updateSummary()
     std::array<int, kGroups> counts {};
     std::array<double, kGroups> peaks;
     peaks.fill(-1.0);
+    // At once, the average is the same request's alone, as in runs before the
+    // different requests came: those rows show their own figures.
+    const auto averaged = [](const BenchmarkTest& t) {
+        return t.group != BenchmarkGroup::AtOnce || t.prompts.empty();
+    };
     for (size_t i = 0; i < tests.size(); ++i) {
         if (!m_results[i] || m_results[i]->status != BenchmarkResult::Status::Ok)
             continue;
         const size_t g = static_cast<size_t>(groupIndex(tests[i].group));
         peaks[g] = std::max(peaks[g], m_results[i]->peak);
         const double metric = benchmarkMetric(tests[i], *m_results[i]);
-        if (metric < 0)
+        if (metric < 0 || !averaged(tests[i]))
             continue;
         sums[g] += metric;
         ++counts[g];
@@ -800,7 +827,7 @@ void BenchmarkPage::updateSummary()
         const size_t g = static_cast<size_t>(groupIndex(group));
         peaks[g] = std::max(peaks[g], m_live.peak);
         const double live = liveMetric(group, m_live);
-        if (live > 0) {
+        if (live > 0 && averaged(tests[static_cast<size_t>(m_liveIndex)])) {
             sums[g] += live;
             ++counts[g];
         }
@@ -868,24 +895,50 @@ std::string benchmarkOtherServerHint(int port)
 
 void BenchmarkPage::probe()
 {
-    // The application's own server needs no probe; a run keeps what was
-    // found when it began.
-    if (m_controller->status().state == ServerState::Running) {
+    // The application's own server is not looked for, but asked once a
+    // start for the context it took (its /props): the Mistral server takes
+    // less than asked where the GPU's memory has no room for more. A run
+    // keeps what was found when it began.
+    const bool own = m_controller->status().state == ServerState::Running;
+    if (own) {
         m_otherServer = false;
-    } else if (!m_run && !m_probing) {
-        if (m_probe.joinable())
-            m_probe.join();
-        m_probing = true;
-        m_probe = std::thread([this, port = m_controller->servingPort(), key = m_controller->servingApiKey()] {
-            m_otherServer = benchmarkServerAnswers(port, key);
-            m_probing = false;
-        });
+        if (!m_contextAsked && !m_probing) {
+            if (m_probe.joinable())
+                m_probe.join();
+            m_contextAsked = true;
+            m_serverContext = 0;
+            m_probing = true;
+            m_probe = std::thread([this, port = m_controller->servingPort(), key = m_controller->servingApiKey()] {
+                m_serverContext = benchmarkServerContext(port, key);
+                m_probing = false;
+                // Shown at once, not at the next tick.
+                postSelf([this] { probe(); });
+            });
+        }
+    } else {
+        m_contextAsked = false;
+        if (!m_run && !m_probing) {
+            if (m_probe.joinable())
+                m_probe.join();
+            m_probing = true;
+            m_probe = std::thread([this, port = m_controller->servingPort(), key = m_controller->servingApiKey()] {
+                m_otherServer = benchmarkServerAnswers(port, key);
+                m_probing = false;
+            });
+        }
     }
+    // The context the own server reported this start, once it answered;
+    // none while it does not run.
+    const int reported = own && m_contextAsked && !m_probing ? m_serverContext.load() : 0;
+    bool changed = reported != m_reportedContext;
+    m_reportedContext = reported;
     // What the last probe found, shown at the next tick.
     if (m_otherServer != m_otherShown) {
         m_otherShown = m_otherServer;
-        refresh();
+        changed = true;
     }
+    if (changed)
+        refresh();
 }
 
 void BenchmarkPage::refresh()

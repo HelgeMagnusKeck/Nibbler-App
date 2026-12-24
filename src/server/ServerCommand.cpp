@@ -187,37 +187,35 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         if (s.ngramCacheMib && *s.ngramCacheMib != ServerLimits::kNgramCacheMibDefault)
             add("--ngram-cache-mib", std::to_string(*s.ngramCacheMib));
     }
-    // The kernel forms of 2026-12-21, on by default: only a way back to
-    // the form before one is said, to a server that takes it.
-    if (!s.k8Tma)
-        flag("--no-k8-tma");
-    if (!s.qfuse)
-        flag("--no-qfuse");
-    if (!s.pickParts)
-        flag("--no-pick-parts");
-    // Ultra mode and the 16-bit state, as the start scripts pass them:
-    // each only where settings.json sets it and the server takes it (its
-    // master of 2026-12-22, after 0.4.11). The state is said either way
-    // with or without Ultra mode, as the scripts say it: a file then
-    // starts the same server from either.
-    if (s.gdn16)
-        flag(*s.gdn16 ? "--gdn16" : "--no-gdn16");
-    // Its acceptances only with it: alone the server ignores them, and
-    // says so in its log.
+    // Ultra mode where the server takes it (its master of 2026-12-22,
+    // after 0.4.11), and after it each of its parts turned off; the parts
+    // only with it, which alone they belong to.
     if (s.ultra) {
         flag("--ultra");
-        if (!s.ultraAccept.empty())
-            add("--ultra-accept", s.ultraAccept);
-        if (!s.ultraAcceptSampled.empty())
-            add("--ultra-accept-sampled", s.ultraAcceptSampled);
+        for (size_t i = 0; i < kUltraPartCount; ++i) {
+            const UltraPartInfo& part = kUltraParts[i];
+            if (s.ultraParts[i])
+                continue;
+            if (part.offValue)
+                add(part.offOption, part.offValue);
+            else
+                flag(part.offOption);
+        }
     }
-    // The copy corpus and the scale codes (after Ultra mode, the same
-    // day), as the start scripts pass them: the corpus only above 0, the
-    // codes only off, where the server takes it.
+    // The copy corpus (after Ultra mode, the same day), as the start
+    // scripts pass it: only above 0, where the server takes it.
     if (s.copyCorpusMib > 0)
         add("--copy-corpus", std::to_string(s.copyCorpusMib));
-    if (!s.sc5)
-        flag("--no-sc5");
+    // The cache on demand, and the conversations kept across a restart: the
+    // folder only where set, its size only with it, as the start scripts
+    // pass them. The server makes the folder, readable by the user alone.
+    if (s.kvOnDemand)
+        flag("--kv-on-demand");
+    if (!s.kvDiskDir.empty()) {
+        add("--kv-disk-dir", Paths::toNative(s.kvDiskDir), true);
+        if (s.kvDiskGib > 0 && options.supports("--kv-disk-dir"))
+            add("--kv-disk-gib", ServerCommand::numberText(s.kvDiskGib));
+    }
     return out;
 }
 
@@ -361,11 +359,12 @@ std::vector<std::string> leftOut(const ServerSettings& settings, const ServerOpt
            "--host-cache-gib", "--image-cache-mib", "--image-max-pixels", "--kv-gib", "--kv8", "--model-dir",
            "--models", "--ngram-cache-mib", "--ngram-ssd", "--no-image-fetch", "--no-vision", "--no-w4", "--port",
            "--prompt-chunk", "--prompt-k8-min", "--prompt-slice-ms", "--qsa-key16", "--slots", "--snap-stride",
-           "--snapshots", "--tables-gpu", "--thinking-loop", "--trusted-origin", "--w4-file", "--no-k8-tma",
-           "--no-qfuse", "--no-pick-parts", "--gdn16", "--no-gdn16", "--ultra", "--copy-corpus", "--no-sc5",
-           "--image-fetch-private", "--unknown-calls-as-text", "--agent-slice-ms", "--ultra-accept",
-           "--ultra-accept-sampled" })
+           "--snapshots", "--tables-gpu", "--thinking-loop", "--trusted-origin", "--w4-file", "--ultra",
+           "--copy-corpus", "--image-fetch-private", "--unknown-calls-as-text", "--agent-slice-ms",
+           "--kv-on-demand", "--kv-disk-dir", "--kv-disk-gib" })
         everything.flags.push_back(flag);
+    for (const UltraPartInfo& part : kUltraParts)
+        everything.flags.push_back(part.offOption);
     std::sort(everything.flags.begin(), everything.flags.end());
 
     std::vector<std::string> out;

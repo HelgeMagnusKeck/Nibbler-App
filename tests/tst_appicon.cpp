@@ -300,6 +300,56 @@ NIBBLER_TEST_CASE(windows_theMarkInAnotherColour)
     }
 }
 
+// The tray icon's two marks at its bottom right, cut clear of the mark: the
+// update's orange dot and the error's red square, its corners rounded, its
+// sides whole pixels flush with the icon's edges. Neither reaches the
+// top-left cell.
+NIBBLER_TEST_CASE(windows_theMarksForAnUpdateAndAnError)
+{
+    for (int size : { 16, 24, 32 }) {
+        NIBBLER_DATA_ROW(std::to_string(size) + " px");
+        void* squareHandle = NibblerWin::applicationIconWithSquareBadge(0xffffffu, 0xE81123u, size);
+        void* dotHandle = NibblerWin::applicationIconWithBadge(0xffffffu, 0xF7630Cu, size);
+        NIBBLER_VERIFY(squareHandle != nullptr);
+        NIBBLER_VERIFY(dotHandle != nullptr);
+        const NibblerWin::IconPixels square = NibblerWin::iconPixels(squareHandle, size);
+        const NibblerWin::IconPixels dot = NibblerWin::iconPixels(dotHandle, size);
+        DestroyIcon(static_cast<HICON>(squareHandle));
+        DestroyIcon(static_cast<HICON>(dotHandle));
+        NIBBLER_COMPARE(square.width, size);
+
+        const int side = std::max(3, static_cast<int>(std::lround(size * 0.38)));
+        const int first = size - side;
+        const int middle = first + side / 2;
+        // Its middle row and column red and opaque from its edge to the
+        // icon's, the row and column before it clear.
+        int wrong = 0;
+        for (int i = first; i < size; ++i) {
+            wrong += alphaAt(square, i, middle) != 255 || rgbAt(square, i, middle) != 0xE81123u;
+            wrong += alphaAt(square, middle, i) != 255 || rgbAt(square, middle, i) != 0xE81123u;
+        }
+        NIBBLER_COMPARE(wrong, 0);
+        NIBBLER_COMPARE(alphaAt(square, first - 1, middle), 0);
+        NIBBLER_COMPARE(alphaAt(square, middle, first - 1), 0);
+        // Square, not round: solid next to its top-left corner, the
+        // corner itself rounded off.
+        NIBBLER_COMPARE(alphaAt(square, first + 1, first + 1), 255);
+        NIBBLER_VERIFY(alphaAt(square, size - 1, size - 1) < 255);
+
+        // The dot orange at its middle; nothing in the icon's corner.
+        const int centre = size - static_cast<int>(size * 0.19f) - 1;
+        NIBBLER_COMPARE(rgbAt(dot, centre, centre), 0xF7630Cu);
+        NIBBLER_COMPARE(alphaAt(dot, centre, centre), 255);
+        NIBBLER_COMPARE(alphaAt(dot, size - 1, size - 1), 0);
+
+        // The top-left cell as the mark has it.
+        const int cell = size * 28 / 100;
+        NIBBLER_COMPARE(alphaAt(square, cell, cell), 255);
+        NIBBLER_COMPARE(rgbAt(square, cell, cell), 0xffffffu);
+        NIBBLER_COMPARE(alphaAt(dot, cell, cell), 255);
+    }
+}
+
 // Where the application draws the mark -- the pages -- it is tinted to the
 // theme: white on the dark one, dark on the light one, never the white
 // glyph on a light page. The title bar draws none (its left end is the

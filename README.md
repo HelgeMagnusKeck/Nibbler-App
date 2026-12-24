@@ -12,9 +12,9 @@ runs, and lets you change every setting without ever opening a config file.
 The app runs no AI itself. The servers do the work, entirely on your own computer: an RTX Spark laptop under
 Windows or a DGX Spark under Linux.
 
-Nibbler is made for coding agents. On the Surface Laptop Ultra, Qwen4-35B-A3B writes new code at up to about 250
-tokens a second (a token is a piece of a word) and rewrites a file at up to 1,305; Mistral 5 Nano, a larger model
-(95B weights, 7B active per token, a preview), writes new code at about 80 and rewrites a file at up to 318
+Nibbler is made for coding agents. On the Surface Laptop Ultra, Qwen4-35B-A3B writes new code at up to about 270
+tokens a second (a token is a piece of a word) and rewrites a file at up to 1,382; Mistral 5 Nano, a larger model
+(95B weights, 7B active per token, a preview), writes new code at up to about 135 and rewrites a file at up to 452
 ([Speed](#speed)). The app itself is light: the Windows installer is under 5 MB, the Linux archive about 3 MB, and there is no browser inside.
 
 **To start,** check [What you need](#what-you-need), then follow [Getting started](#getting-started).
@@ -23,12 +23,12 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,30
      stats-mistral.svg, of Nibbler for Mistral 5 Nano (its stats.py). Copy them again when they change. -->
 <p align="center"><b>Qwen4-35B-A3B</b> · <a href="https://github.com/HelgeMagnusKeck/Nibbler">Nibbler</a></p>
 <p align="center">
-  <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,379 tok/s rewriting a C++ file, 589 tok/s editing a file, 268 tok/s writing new code, 1,037 tok/s with 32 requests at once (620 with 8), 9,170 tok/s prefill at its peak, 436 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
+  <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,382 tok/s rewriting a C++ file, 692 tok/s editing a file, 268 tok/s writing new code, 1,089 tok/s with 32 requests at once (620 with 8), 9,170 tok/s prefill at its peak, 446 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
 </p>
 
 <p align="center"><b>Mistral 5 Nano</b> (preview) · <a href="https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano">Nibbler for Mistral 5 Nano</a></p>
 <p align="center">
-  <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, work in progress, the best of server 0.4.8 with its fastest options and servers 0.4.11 and 0.4.13 with the Nibbler App's options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 391 tok/s, editing a file 208, new code with one request 107, 32 requests at once 531 in total (332 with 8), prefill 5,832 tok/s at 8K tokens (4,992 at 128K), mean of 15 writing tests 143 (prose 119). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 200,704 tokens for each of 8 slots." width="100%">
+  <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, work in progress, the best of server 0.4.8 with its fastest options, server 0.4.11, server 0.4.13 with the Nibbler App's options and its fastest options, and 0.4.14 with the App's fastest options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 452 tok/s, editing a file 245, new code with one request 134, 32 requests at once 531 in total (332 with 8), prefill 6,281 tok/s at 8K tokens (5,102 at 128K), mean of 15 writing tests 186 (prose 145). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 221,184 tokens for each of 8 slots." width="100%">
   <br><sub>All figures with Ultra mode off (quality gate on).</sub>
 </p>
 
@@ -81,19 +81,16 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,30
   there for Qwen4-35B-A3B only.
 - **Puts every setting in a plain form.** Port, access from your local network, an API key, how
   long a conversation can be (Qwen4-35B-A3B: up to 1M tokens, 192K by default; Mistral 5 Nano: as
-  much as fits its GPU memory, about 143K tokens in a 64 GB share), how many requests run at once,
+  much as fits its GPU memory, about 200K tokens with 8 requests at once in a 64 GB share), how many requests run at once,
   pictures and videos, thinking and the server's speed options: each with a short explanation.
   Mistakes are pointed out as you type, and *Reset to defaults* puts every setting back to its
-  default. Each model has its own settings page with the options its server knows. For
-  Qwen4-35B-A3B, *Advanced: new kernels* at the end of the *Performance* card has three switches,
-  all on: turn one off to fall back to the older kernel if a newer one misbehaves on your PC (the
-  same answers, slightly slower; for servers that have them). For Mistral 5 Nano, *TMA prompt tiles*
-  in its *Performance* card is the same kind of switch for its 8-bit prompt rows. Qwen4-35B-A3B's
-  *Performance* card also has *Ultra mode*, off by default and in no preset: it writes new code about
-  6 % faster alone and 11-13 % faster with four or eight requests at once by keeping some drafted
-  tokens the exact check would turn down, so answers change a little. Ultra mode also keeps the
-  linear-attention state in 16 bits; a switch under it, shown while it is on, turns that part off
-  again (32 bits). It needs a server that has it.
+  default. Each model has its own settings page with the options its server knows.
+  Qwen4-35B-A3B's *Performance* card also has *Ultra mode*, off by default and in no preset: it
+  writes new code about 6 % faster alone and 11-13 % faster with four or eight requests at once,
+  but does not pass Nibbler's own quality gate, so answers can differ a little from the model's
+  own. While it is on, a switch for each of its parts (lossy acceptance for greedy requests, for
+  sampled requests, and the 16-bit linear-attention state) turns that part off again. It needs a
+  server that has it.
 - **Has a built-in benchmark.** Run real coding tasks (new code, rewriting and editing files,
   writing tests, in C++, C# and JavaScript), prose (a story, an essay, a letter, a rewrite, a
   translation), files with line numbers as agents' read tools show them, long prompts of up to
@@ -131,7 +128,7 @@ Linux on the DGX Spark.
 - For the tray icon: GNOME's AppIndicator extension, which Ubuntu's desktop has on; without it the
   app works as a normal window
 
-**For Mistral 5 Nano** (tested on Windows only so far): the server holds 55-61 GB of GPU memory, so
+**For Mistral 5 Nano** (we test it on Windows; a user runs it on a DGX Spark): the server holds 55-61 GB of GPU memory, so
 it needs a **64 GB GPU share** on a 128 GB RTX Spark PC; a 64 GB PC is too small for it. There is no
 memory check in its setup yet.
 
@@ -218,19 +215,20 @@ If the model still does not load, Home shows the server's own reason. The detail
 
 The same coding tests, the same 4-bit model and the same laptop (the Surface Laptop Ultra), in tokens per second.
 Nibbler RTX Spark's figures are the best of the user's runs of server 0.4.2 (with its speed options), 0.4.3 (with
-`--prompt-hc2` on as well) and 0.4.11 (two runs;
-faster prompt kernels, the server defaults, which hold those options since 0.4.9). The prose row is a second
+`--prompt-hc2` on as well), 0.4.11 (two runs;
+faster prompt kernels, the server defaults, which hold those options since 0.4.9), 0.4.12, 0.4.13 and 0.4.14's development
+build (2026-12-24). The prose row is a second
 test by script: a short story, an essay, an explanation and a letter, and a passage translated into German.
 
 | Test (C++ / C# / JS) | Nibbler RTX Spark | Nibbler DGX Spark | Basalt 0.8.0 | llama.cpp b13358 |
 | --- | ---: | ---: | ---: | ---: |
-| Write new code | 238-257 | 198-228 | 149-166 | 57-58 |
-| Rewrite a whole file | 596-1,305 | 440-754 | 291-358 | 74-81 |
-| Edit a file as an agent does | 562-589 | 457-499 | 284-314 | 77-81 |
-| Write tests | 257-301 | 202-260 | 161-206 | 51-66 |
-| Think, then code | 181-205 | 148-163 | 99-119 | 46-51 |
-| Write prose: story, essay, letter, translation | 138-169 | 152 (mean) | 77-91 | 40-48 |
-| Prefill: read a 32K-token prompt | 9,090 | 6,473 | 7,198 | 2,547 |
+| Write new code | 238-268 | 198-228 | 149-166 | 57-58 |
+| Rewrite a whole file | 596-1,382 | 440-754 | 291-358 | 74-81 |
+| Edit a file as an agent does | 585-692 | 457-499 | 284-314 | 77-81 |
+| Write tests | 264-311 | 202-260 | 161-206 | 51-66 |
+| Think, then code | 205-228 | 148-163 | 99-119 | 46-51 |
+| Write prose: story, essay, letter, translation | 144-179 | 152 (mean) | 77-91 | 40-48 |
+| Prefill: read a 32K-token prompt | 9,114 | 6,473 | 7,198 | 2,547 |
 | Prefill: read a 1M-token prompt | 6,214 | 4,946 | 4,051 | out of GPU memory |
 | 8 requests at once, all together | 620 | 525 | 481 | 134 |
 
@@ -242,22 +240,24 @@ are on the server's [Benchmarks](https://github.com/HelgeMagnusKeck/Nibbler/blob
 
 ### Mistral 5 Nano
 
-The same tests on the same laptop with a 64 GB GPU share, in tokens per second: server 0.4.11 with the options the app
-sets, and the best of that run and the server's fastest options (`start-nano.ps1 -Best` of server 0.4.8, whose 4-bit
-trunk needs a side file that is not published, so the app cannot set it up). No other engine has been measured with
-this model yet.
+The same tests on the same laptop with a 64 GB GPU share, in tokens per second: server 0.4.13 with the options the app
+sets by default, and with its fastest options (the 4-bit trunk, a little less exact, whose calibrated side file the app
+downloads where the 4-bit trunk is chosen, in the setup or on the Model page; 3 MTP drafts as they pay; wide copy
+rounds); and 0.4.14 with the fastest options and the shared KV pool, 7 requests at once. No
+other engine has been measured with this model yet.
 
-| Test (C++ / C# / JS) | Server 0.4.11, the app's options | Best of both |
-| --- | ---: | ---: |
-| Write new code | 79-81 | 100-107 |
-| Rewrite a whole file | 180-318 | 318 (C++) |
-| Edit a file as an agent does | 103-177 | 180 |
-| Mean of the 15 writing tests | 123 | 138 |
-| Write prose, mean of 6 | 95 | 119 |
-| Prefill: read a 4K to 128K-token prompt | 4,274-4,815 | 5,587 (8K) |
-| 1 / 2 / 4 / 8 requests at once, all together | 81 / 138 / 224 / 332 | 332 with 8 |
+| Test (C++ / C# / JS) | The app's default options | Its fastest options | Development build |
+| --- | ---: | ---: | ---: |
+| Write new code | 87-90 | 117-122 | 129-134 |
+| Rewrite a whole file | 212-391 | 233-407 | 282-452 |
+| Edit a file as an agent does | 116-208 | 149-224 | 172-245 |
+| Mean of the 15 writing tests | 143 | 167 | 186 |
+| Write prose, mean of 6 | 107 | 145 | 145 |
+| Prefill: read a 4K to 128K-token prompt | 4,992-5,832 | 5,038-6,281 | 5,005-6,168 |
+| 1 / 2 / 4 / 8 requests at once, all together | 90 / 146 / 228 / 327 | 118 / 139 / 251 / 330 | 117 / 149 / 261 / 250 (7 slots) |
 
-In a 64 GB GPU share the server fits the context to about 143K tokens, so longer prompts are refused. Mistral 5 Nano
+The server fits the context to its GPU memory: in a 64 GB share about 200K tokens per request with 8 requests at once
+(221K with the 4-bit trunk), the whole 256K with 6 and the fastest options. Longer prompts are refused. Mistral 5 Nano
 is a preview model and its server a preview too; the details are in
 [its README](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano).
 

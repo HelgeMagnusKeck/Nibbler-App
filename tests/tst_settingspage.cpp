@@ -24,6 +24,7 @@
 #include "ui/Painter.h"
 #include "widgets/ComboBox.h"
 #include "widgets/InfoBar.h"
+#include "widgets/Label.h"
 #include "widgets/PushButton.h"
 #include "widgets/ScrollArea.h"
 #include "widgets/Slider.h"
@@ -122,10 +123,10 @@ void setSlots(SettingsPage& page, int slots)
     page.slider(SettingsField::Slots)->setValue(slots - 1);
 }
 
-// The Model section shown and laid out, so its slider has its width.
+// The page at its top and laid out, so its slider has its width.
 void showModelSection(SettingsPage& page)
 {
-    page.setSection(0);
+    page.scrollArea()->setScrollPosition(0);
     page.activateLayout();
 }
 
@@ -137,33 +138,25 @@ bool isNetworkField(SettingsField field)
         || field == SettingsField::AllowedHosts || field == SettingsField::TrustedOrigins;
 }
 
-// The kernel forms' switches (2026-12-21), which only a server with them
-// takes (the fake's FAKE_NIBBLER_HELP=kernelforms).
-const std::vector<SettingsField>& kernelForms()
+// Ultra mode's parts' switches, in their order: their rows only while it
+// is on.
+const std::vector<SettingsField>& ultraParts()
 {
-    static const std::vector<SettingsField> fields = { SettingsField::K8Tma, SettingsField::Qfuse,
-                                                       SettingsField::PickParts };
+    static const std::vector<SettingsField> fields = { SettingsField::UltraAccept, SettingsField::UltraAcceptSampled,
+                                                       SettingsField::Gdn16 };
     return fields;
 }
 
-bool isKernelForm(SettingsField field)
-{
-    return std::find(kernelForms().begin(), kernelForms().end(), field) != kernelForms().end();
-}
-
-// Ultra mode, its 16-bit state and its acceptances (2026-12-22), which
-// only a server with them takes (FAKE_NIBBLER_HELP=ultra, corpus or
-// agents).
-bool isUltraOption(SettingsField field)
-{
-    return field == SettingsField::Ultra || field == SettingsField::Gdn16 || field == SettingsField::UltraAccept
-        || field == SettingsField::UltraAcceptSampled;
-}
-
-// Ultra mode's parts: their rows only while it is on.
 bool isUltraPart(SettingsField field)
 {
-    return isUltraOption(field) && field != SettingsField::Ultra;
+    return std::find(ultraParts().begin(), ultraParts().end(), field) != ultraParts().end();
+}
+
+// Ultra mode and its parts (2026-12-22), which only a server with them
+// takes (FAKE_NIBBLER_HELP=ultra, corpus or agents).
+bool isUltraOption(SettingsField field)
+{
+    return field == SettingsField::Ultra || isUltraPart(field);
 }
 
 // The copy corpus (FAKE_NIBBLER_HELP=corpus or agents) and the options of
@@ -174,11 +167,18 @@ bool isCorpusOrLater(SettingsField field)
         || field == SettingsField::ImageFetchPrivate || field == SettingsField::UnknownCallsAsText;
 }
 
+// The conversations kept across a restart and the cache on demand
+// (FAKE_NIBBLER_HELP=kvdisk).
+bool isKvDiskOption(SettingsField field)
+{
+    return field == SettingsField::KvOnDemand || field == SettingsField::KvDisk || field == SettingsField::KvDiskGib;
+}
+
 // Whether the newest released server's options (the fake unset, 0.4.8's)
 // leave the row's setting out.
 bool takenOnlyByNewer(SettingsField field)
 {
-    return isKernelForm(field) || isUltraOption(field) || isCorpusOrLater(field);
+    return isUltraOption(field) || isCorpusOrLater(field) || isKvDiskOption(field);
 }
 
 // The fields this page has a row for, in its order.
@@ -415,9 +415,8 @@ NIBBLER_TEST_CASE(untilTheServerHasAnswered_itsOwnRowsWait)
     MainThread::drain();
     for (const SettingsField field : pageFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
-        // All on, nothing said under any row -- but the kernel forms', Ultra
-        // mode's and the later ones', which this server (0.4.8's options)
-        // does not take.
+        // All on, nothing said under any row -- but Ultra mode's and the
+        // later ones', which this server (0.4.8's options) does not take.
         NIBBLER_COMPARE(page.row(field)->isEnabled(), !takenOnlyByNewer(field));
         NIBBLER_COMPARE(page.rowMessage(field),
                         takenOnlyByNewer(field)
@@ -443,11 +442,11 @@ NIBBLER_TEST_CASE(anOldServersMissingSettingsAreOff)
                                        SettingsField::HostCacheGib, SettingsField::QsaKey16,
                                        SettingsField::PromptSliceMs,
                                        SettingsField::Snapshots, SettingsField::TablesGpu,
-                                       SettingsField::NgramSsd, SettingsField::K8Tma, SettingsField::Qfuse,
-                                       SettingsField::PickParts, SettingsField::Ultra, SettingsField::Gdn16,
-                                       SettingsField::UltraAccept, SettingsField::UltraAcceptSampled,
+                                       SettingsField::NgramSsd, SettingsField::Ultra, SettingsField::UltraAccept,
+                                       SettingsField::UltraAcceptSampled, SettingsField::Gdn16,
                                        SettingsField::CopyCorpusMib, SettingsField::AgentSliceMs,
-                                       SettingsField::ImageFetchPrivate, SettingsField::UnknownCallsAsText }) {
+                                       SettingsField::ImageFetchPrivate, SettingsField::UnknownCallsAsText,
+                                       SettingsField::KvOnDemand, SettingsField::KvDisk, SettingsField::KvDiskGib }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field), newer);
@@ -524,14 +523,11 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
 {
     Fixture f;
     SettingsPage& page = *f.page;
-    // Two sections, Model (the network's settings are on Home) and the W4
-    // side file with the options that need it.
-    NIBBLER_COMPARE(page.sectionCount(), 2);
-    NIBBLER_COMPARE(page.sectionTitle(0), std::string("Model"));
-    NIBBLER_COMPARE(page.sectionTitle(1), std::string("W4 side file"));
-    // With their icons in the navigation, embedded.
-    NIBBLER_VERIFY(!Resources::data(page.sectionIcon(0)).empty());
-    NIBBLER_VERIFY(!Resources::data(page.sectionIcon(1)).empty());
+    // One page, Model (the network's settings are on Home, the W4 side
+    // file is a part of its Configuration card), with its icon in the
+    // navigation, embedded.
+    NIBBLER_COMPARE(std::string(SettingsPage::kTitle), std::string("Model"));
+    NIBBLER_VERIFY(!Resources::data(SettingsPage::kIcon).empty());
     // No Tuning section, and no icon for one.
     NIBBLER_VERIFY(Resources::data(":/nibbler/icons/tuning.svg").empty());
 
@@ -542,6 +538,10 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
     // card, rounded all round, its rows hidden.
     NIBBLER_VERIFY(page.card("Tuning") == nullptr);
     NIBBLER_VERIFY(page.card("Network") == nullptr);
+    // The W4 side file's cards of before: parts of Configuration now.
+    NIBBLER_VERIFY(page.card("Side file") == nullptr);
+    NIBBLER_VERIFY(page.card("Prompt options that need it") == nullptr);
+    NIBBLER_VERIFY(page.card("W4 side file") == nullptr);
     const auto headerOf = [&](const char* title) -> ExpanderHeader* {
         const Widget* column = page.card(title);
         if (!column || column->children().empty())
@@ -567,52 +567,63 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
         }
     };
     // The options that act without the side file; those that need it are
-    // in its section.
+    // in its part.
     const std::vector<SettingsField> performance = {
         SettingsField::PromptChunk,   SettingsField::Kv8,          SettingsField::CopyWide,
-        SettingsField::SnapStride,    SettingsField::HostCacheGib, SettingsField::CopyCorpusMib,
+        SettingsField::SnapStride,    SettingsField::HostCacheGib, SettingsField::KvDisk,
+        SettingsField::KvDiskGib,     SettingsField::CopyCorpusMib,
         SettingsField::QsaKey16,      SettingsField::PromptSliceMs, SettingsField::AgentSliceMs,
-        SettingsField::Ultra,         SettingsField::Gdn16,        SettingsField::UltraAccept,
-        SettingsField::UltraAcceptSampled,
+        SettingsField::Ultra,         SettingsField::UltraAccept,  SettingsField::UltraAcceptSampled,
+        SettingsField::Gdn16,
     };
-    const std::vector<SettingsField> prompts = { SettingsField::PromptK8, SettingsField::PromptK8Min };
+    // The W4 side file's rows: its switch and its file, and the prompt
+    // options that need it.
+    const std::vector<SettingsField> w4Rows = { SettingsField::W4, SettingsField::W4File, SettingsField::PromptK8,
+                                                SettingsField::PromptK8Min };
     // Configuration: its rows, then the settings for 64 GB machines, a
-    // part with a button rather than a setting of its own, last.
+    // part with a button rather than a setting of its own, then the W4
+    // side file's part, last (theW4SideFileIsAPartOfTheConfigurationCard).
     {
         const Widget* column = page.card("Configuration");
         NIBBLER_VERIFY(column != nullptr);
         const std::vector<SettingsField> fields = { SettingsField::Ctx,           SettingsField::Slots,
-                                                    SettingsField::KvGib,         SettingsField::Snapshots,
+                                                    SettingsField::KvGib,         SettingsField::KvOnDemand,
+                                                    SettingsField::Snapshots,
                                                     SettingsField::TablesGpu,     SettingsField::NgramSsd,
                                                     SettingsField::NgramCacheMib };
         if (column) {
             const std::vector<Widget*>& parts = column->children();
-            NIBBLER_COMPARE(parts.size(), fields.size() + 2);
+            // The header, the rows, the 64 GB part, the W4 header and its
+            // five parts.
+            NIBBLER_COMPARE(parts.size(), fields.size() + 8);
             for (size_t i = 0; i < fields.size() && i + 1 < parts.size(); ++i) {
                 NIBBLER_DATA_ROW("Configuration " + std::to_string(i));
                 NIBBLER_VERIFY(parts[i + 1] == page.row(fields[i]));
                 NIBBLER_COMPARE(page.row(fields[i])->corners(), 0);
             }
-            const auto* last = parts.empty() ? nullptr : dynamic_cast<const CardPart*>(parts.back());
-            NIBBLER_VERIFY(last != nullptr);
-            if (last) {
-                NIBBLER_COMPARE(last->corners(), static_cast<int>(RoundBottom));
+            const auto* apply =
+                parts.size() > fields.size() + 1 ? dynamic_cast<const CardPart*>(parts[fields.size() + 1]) : nullptr;
+            NIBBLER_VERIFY(apply != nullptr);
+            if (apply) {
+                NIBBLER_COMPARE(apply->corners(), 0);
                 bool holdsButton = false;
                 for (const Widget* w = page.apply64GbButton(); w; w = w->parentWidget())
-                    holdsButton = holdsButton || w == last;
+                    holdsButton = holdsButton || w == apply;
                 NIBBLER_VERIFY(holdsButton);
             }
+            if (parts.size() > fields.size() + 2)
+                NIBBLER_VERIFY(parts[fields.size() + 2] == page.w4Header());
         }
     }
-    checkCard("Pictures and videos", { SettingsField::Images, SettingsField::ImageFetch,
-                                       SettingsField::ImageFetchPrivate, SettingsField::ImageMaxPixels,
-                                       SettingsField::ImageCacheMib });
     checkCard("Thinking", { SettingsField::ThinkingLoop, SettingsField::AnswerRoom });
+    checkCard("Pictures", { SettingsField::Images, SettingsField::ImageFetch, SettingsField::ImageFetchPrivate,
+                            SettingsField::ImageMaxPixels, SettingsField::ImageCacheMib });
     checkCard("Compatibility", { SettingsField::Alias, SettingsField::UnknownCallsAsText });
-    // The cards in that order, Performance last.
+    // The cards in that order, the Mistral server's page's too: Memory
+    // first, Performance last.
     {
         std::vector<const Widget*> columns;
-        for (const char* title : { "Configuration", "Pictures and videos", "Thinking", "Compatibility",
+        for (const char* title : { "Memory", "Configuration", "Thinking", "Pictures", "Compatibility",
                                    "Performance" })
             columns.push_back(page.card(title));
         const Widget* section = columns.front() ? columns.front()->parentWidget() : nullptr;
@@ -647,60 +658,34 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
     // file; left out while neither is so -- then the rows.
     speedHead->setOpen(true);
     {
-        // Last, under a header of their own in the card, closed: the
-        // kernel forms' switches.
+        // Ultra mode's parts last, after it, hidden while it is off: Ultra
+        // mode's row the last one shown, rounded at the bottom; the kept
+        // conversations' disk space hidden while they are off. No other
+        // header in the card.
         const std::vector<Widget*>& parts = page.card("Performance")->children();
-        NIBBLER_COMPARE(parts.size(), performance.size() + 3 + 1 + kernelForms().size());
+        NIBBLER_COMPARE(parts.size(), performance.size() + 3);
         for (size_t i = 0; i < performance.size() && i + 3 < parts.size(); ++i) {
             NIBBLER_DATA_ROW("Performance " + std::to_string(i));
             NIBBLER_VERIFY(parts[i + 3] == page.row(performance[i]));
+            NIBBLER_COMPARE(page.row(performance[i])->isHidden(),
+                            isUltraPart(performance[i]) || performance[i] == SettingsField::KvDiskGib);
         }
-        const size_t head = performance.size() + 3;
-        NIBBLER_VERIFY(page.kernelsHeader() != nullptr);
-        NIBBLER_VERIFY(head < parts.size() && parts[head] == page.kernelsHeader());
-        NIBBLER_VERIFY(page.kernelsHeader()->owner() == speedHead);
-        NIBBLER_VERIFY(!page.kernelsHeader()->isOpen());
-        NIBBLER_COMPARE(page.kernelsHeader()->corners(), static_cast<int>(RoundBottom));
-        for (size_t i = 0; i < kernelForms().size() && head + 1 + i < parts.size(); ++i) {
-            NIBBLER_DATA_ROW("kernels " + std::to_string(i));
-            NIBBLER_VERIFY(parts[head + 1 + i] == page.row(kernelForms()[i]));
-            NIBBLER_VERIFY(page.row(kernelForms()[i])->owner() == page.kernelsHeader());
-            NIBBLER_VERIFY(page.row(kernelForms()[i])->isHidden());
-        }
+        for (size_t i = 1; i < parts.size(); ++i)
+            NIBBLER_VERIFY(dynamic_cast<const ExpanderHeader*>(parts[i]) == nullptr);
+        NIBBLER_COMPARE(page.row(SettingsField::Ultra)->corners(), static_cast<int>(RoundBottom));
         NIBBLER_VERIFY(!page.sideFileOffShown());
         NIBBLER_VERIFY(!page.w4FileWrongShown());
         NIBBLER_COMPARE(page.performanceStatus(), std::string());
     }
-    // The side file's section: its card -- the switch, the file's state
-    // with the way to the setup, the W4 file -- and the options that need
-    // it.
-    {
-        const Widget* column = page.card("Side file");
-        NIBBLER_VERIFY(column != nullptr);
-        if (column) {
-            const std::vector<Widget*>& parts = column->children();
-            NIBBLER_COMPARE(parts.size(), static_cast<size_t>(4));
-            if (parts.size() == 4) {
-                NIBBLER_VERIFY(parts[1] == page.row(SettingsField::W4));
-                NIBBLER_VERIFY(parts[3] == page.row(SettingsField::W4File));
-            }
-        }
-    }
-    checkCard("Prompt options that need it", prompts);
-    NIBBLER_VERIFY(page.card("Side file")->parentWidget() == page.card("Prompt options that need it")->parentWidget());
-    NIBBLER_VERIFY(page.card("Side file")->parentWidget() != page.card("Performance")->parentWidget());
-
-    page.setSection(0);
-    NIBBLER_COMPARE(page.section(), 0);
     NIBBLER_VERIFY(f.optionsKnown());
     MainThread::drain();
     for (const SettingsField field : performance) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         // Ultra mode's rows and the later ones are off, as this server
         // (0.4.8's options) does not take them; Ultra mode's parts are
-        // hidden while it is off.
+        // hidden while it is off, the kept conversations' size as well.
         if (takenOnlyByNewer(field)) {
-            NIBBLER_COMPARE(shown(page.row(field)), !isUltraPart(field));
+            NIBBLER_COMPARE(shown(page.row(field)), !isUltraPart(field) && field != SettingsField::KvDiskGib);
             NIBBLER_VERIFY(!page.row(field)->isEnabled());
             continue;
         }
@@ -708,20 +693,21 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
         NIBBLER_VERIFY(page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field), std::string());
     }
-    for (const SettingsField field : prompts) {
-        NIBBLER_DATA_ROW("not in Model " + std::to_string(static_cast<int>(field)));
+    // The W4 side file's rows: hidden in its closed part; opened, on and
+    // saying nothing.
+    for (const SettingsField field : w4Rows) {
+        NIBBLER_DATA_ROW("W4 closed " + std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!shown(page.row(field)));
     }
-    page.setSection(1);
-    for (const SettingsField field : { SettingsField::W4, SettingsField::W4File, SettingsField::PromptK8,
-                                       SettingsField::PromptK8Min }) {
+    page.w4Header()->setOpen(true);
+    for (const SettingsField field : w4Rows) {
         NIBBLER_DATA_ROW("W4 " + std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(shown(page.row(field)));
         NIBBLER_VERIFY(page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field), std::string());
     }
+    page.w4Header()->setOpen(false);
     // Closed again: hidden with the card.
-    page.setSection(0);
     speedHead->setOpen(false);
     NIBBLER_VERIFY(!shown(page.row(SettingsField::PromptChunk)));
     NIBBLER_VERIFY(!shown(page.row(SettingsField::QsaKey16)));
@@ -1791,10 +1777,10 @@ void planFromTheFake(Fixture& f)
 
 } // namespace
 
-// The Memory card at the top of the Model section: the bars, the verdict
-// and the resume points; a change shows the bars after Save with the
-// difference from what is saved, and Save keeps working. The rows carry no
-// memory lines of their own: the bars are the one place.
+// The Memory card at the top of the Model section: the verdict and the
+// bars, as the Mistral server's page has them (the resume points' number
+// on their own row); a change shows the bars after Save with the
+// difference from what is saved, and Save keeps working.
 NIBBLER_TEST_CASE(theMemoryCardShowsWhatTheSettingsTake)
 {
     Fixture f;
@@ -1815,12 +1801,12 @@ NIBBLER_TEST_CASE(theMemoryCardShowsWhatTheSettingsTake)
     NIBBLER_COMPARE(gpu->model().title, std::string("GPU memory"));
     NIBBLER_VERIFY(gpu->figure().rfind("31.5 of 64.0 GB", 0) == 0);
     const std::vector<std::string> legend = gpu->legend();
-    NIBBLER_VERIFY(std::find(legend.begin(), legend.end(), "Pictures and videos 1.6 GB") != legend.end());
+    NIBBLER_VERIFY(std::find(legend.begin(), legend.end(), "Pictures 1.6 GB") != legend.end());
     NIBBLER_VERIFY(std::find(legend.begin(), legend.end(), "Conversation cache 8.0 GB") != legend.end());
     NIBBLER_COMPARE(ram->model().title, std::string("Windows memory, pinned"));
     NIBBLER_COMPARE(gpu->marker(), -1.0);
-    NIBBLER_VERIFY(startsWith(page.resumePoints(), "Resume points: 32"));
-    NIBBLER_VERIFY(has(page.resumePoints(), "Resume points let a conversation continue without reading it again"));
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::Snapshots),
+                    std::string("Takes 2.3 GB of RAM for 32 resume points, chosen by the server"));
     // At the top, the card's bars in sight: none under the heading.
     NIBBLER_VERIFY(!page.memoryStripShown());
 
@@ -1847,6 +1833,72 @@ NIBBLER_TEST_CASE(theMemoryCardShowsWhatTheSettingsTake)
     NIBBLER_COMPARE(page.memoryStripLine(), std::string("Memory \xc2\xb7 Fits"));
     NIBBLER_COMPARE(f.saved().hostCacheGib, 8.0);
     NIBBLER_VERIFY(!f.saved().images);
+}
+
+// Under each row whose part the plan names, what that part takes, from the
+// form's plan as the bars show it: live as the form changes; a part that
+// takes nothing, or that the plan does not name, has no line.
+NIBBLER_TEST_CASE(theRowsSayWhatTheirPartOfThePlanTakes)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    showModelSection(page);
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::Ctx), std::string());
+    // The stand-in's plans with the finer parts a newer server names: the
+    // cache's own figure, 0.25 GiB a request, the index copy's 0.4 GiB.
+    const ServerLayout layout(f.root);
+    const ServerOptions options = f.controller->serverOptions();
+    page.setPlanRunner([layout, options](const ServerSettings& settings, const std::vector<std::string>& extra,
+                                         std::string* error, const std::function<bool()>& cancelled) {
+        std::optional<MemoryPlan> plan = ServerMemory::runPlan(layout, settings, options, error, cancelled, extra);
+        if (plan) {
+            plan->engineKvPoolBytes = plan->kvGib * MemoryView::kGiB;
+            plan->engineSlotsBytes = 0.25 * settings.slots * MemoryView::kGiB;
+            plan->engineKey16Bytes = settings.qsaKey16 ? 0.4 * MemoryView::kGiB : 0.0;
+        }
+        return plan;
+    });
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "Fits"; }));
+    // The defaults: 8 requests of 1 GiB of cache each.
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::Ctx), std::string("Takes 10.0 GB of GPU memory"));
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::Slots), std::string("Takes 2.0 GB of GPU memory"));
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::KvGib), std::string("Takes 8.0 GB of GPU memory"));
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::Snapshots),
+                    std::string("Takes 2.3 GB of RAM for 32 resume points, chosen by the server"));
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::TablesGpu), std::string("Takes 20.0 GB of RAM"));
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::Images), std::string("Takes 1.6 GB of GPU memory"));
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::NgramSsd), std::string());
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::QsaKey16), std::string());
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::HostCacheGib), std::string());
+    // Rows the plan has no part for: none.
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::Kv8), std::string());
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::ThinkingLoop), std::string());
+
+    // Changed: the lines follow the form's plan.
+    setSlots(page, 2);
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        return page.memoryCost(SettingsField::Slots) == "Takes 0.5 GB of GPU memory";
+    }));
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::Ctx), std::string("Takes 2.5 GB of GPU memory"));
+    page.toggleSwitch(SettingsField::QsaKey16)->setOn(true);
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        return page.memoryCost(SettingsField::QsaKey16) == "Takes 0.4 GB of GPU memory";
+    }));
+    typeInto(page, SettingsField::HostCacheGib, "8");
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        return page.memoryCost(SettingsField::HostCacheGib) == "Takes 8.0 GB of RAM";
+    }));
+    page.toggleSwitch(SettingsField::TablesGpu)->setOn(true);
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        return page.memoryCost(SettingsField::TablesGpu) == "Takes 20.0 GB of GPU memory";
+    }));
+    page.toggleSwitch(SettingsField::Images)->setOn(false);
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryCost(SettingsField::Images).empty(); }));
+    page.discardChanges();
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        return page.memoryCost(SettingsField::Slots) == "Takes 2.0 GB of GPU memory";
+    }));
 }
 
 // The n-gram table on the SSD reaches the dry run: its 19.07 GiB leave the
@@ -1889,10 +1941,13 @@ NIBBLER_TEST_CASE(theMemoryCardFollowsTheResumePointsAndTheTables)
     showModelSection(page);
     planFromTheFake(f);
     NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "Fits"; }));
-    NIBBLER_VERIFY(startsWith(page.resumePoints(), "Resume points: 32 (chosen by the server)"));
+    NIBBLER_VERIFY(has(page.memoryCost(SettingsField::Snapshots), "for 32 resume points, chosen by the server"));
 
+    // A number typed: the plan's, no word of the server's choice.
     typeInto(page, SettingsField::Snapshots, "8");
-    NIBBLER_VERIFY(waitWithTimers([&] { return startsWith(page.resumePoints(), "Resume points: 8, 0.6 GB."); }));
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        return page.memoryCost(SettingsField::Snapshots) == std::string("Takes 0.6 GB of RAM");
+    }));
     NIBBLER_VERIFY(waitWithTimers([&] { return has(page.memoryStatus(), "1.7 GB RAM"); }));
 
     page.toggleSwitch(SettingsField::TablesGpu)->setOn(true);
@@ -2059,9 +2114,10 @@ NIBBLER_TEST_CASE(withTheModelLoadedTheStandInsGoOnceTheServerCountsItself)
     waitWithTimers([&] { return f.controller->status().state == ServerState::Stopped; }, 10000);
 }
 
-// The bars stay in sight: scrolled down past the card, or with it closed,
-// smaller copies stand under the page's heading; dragging the context's
-// slider moves them while it is held, before it is let go.
+// The bars stay in sight: scrolled down past the open card, smaller
+// copies stand under the page's heading; dragging the context's slider
+// moves them while it is held, before it is let go. A card closed by the
+// user shows none, scrolled or not.
 NIBBLER_TEST_CASE(theBarsFollowADragBelowTheCard)
 {
     Fixture f;
@@ -2117,7 +2173,7 @@ NIBBLER_TEST_CASE(theBarsFollowADragBelowTheCard)
     // Back at the top the card's own bars are in sight again.
     scroll->setScrollPosition(0);
     NIBBLER_VERIFY(!page.memoryStripShown());
-    // The card closed by its header: the strip is the bars there are.
+    // The card closed by its header: no strip, at the top or scrolled.
     ExpanderHeader* header = page.memoryCardHeader();
     const auto clickHeader = [&] {
         MouseEvent click;
@@ -2130,7 +2186,12 @@ NIBBLER_TEST_CASE(theBarsFollowADragBelowTheCard)
     };
     clickHeader();
     NIBBLER_VERIFY(!header->isOpen());
-    NIBBLER_VERIFY(page.memoryStripShown());
+    NIBBLER_VERIFY(!page.memoryStripShown());
+    page.activateLayout();
+    scroll->setScrollPosition(scroll->maximumScroll());
+    NIBBLER_VERIFY(scroll->scrollPosition() > 0);
+    NIBBLER_VERIFY(!page.memoryStripShown());
+    scroll->setScrollPosition(0);
     clickHeader();
     NIBBLER_VERIFY(header->isOpen());
     NIBBLER_VERIFY(!page.memoryStripShown());
@@ -2173,7 +2234,12 @@ NIBBLER_TEST_CASE(theMemoryCardNeedsAServerWithTheDryRun)
     MainThread::drain();
     NIBBLER_COMPARE(page.memoryVerdict(), std::string("The memory figures need server 0.4.3 or newer"));
     NIBBLER_VERIFY(page.memoryBar(0) == nullptr);
-    NIBBLER_COMPARE(page.resumePoints(), std::string());
+    // No plan: no line under any row on what it takes.
+    for (const SettingsField field : { SettingsField::Ctx, SettingsField::Slots, SettingsField::KvGib,
+                                       SettingsField::Snapshots, SettingsField::TablesGpu, SettingsField::Images }) {
+        NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+        NIBBLER_COMPARE(page.memoryCost(field), std::string());
+    }
     NIBBLER_VERIFY(!page.memoryStripShown());
     // The form works as ever.
     setSlots(page, 2);
@@ -2182,7 +2248,7 @@ NIBBLER_TEST_CASE(theMemoryCardNeedsAServerWithTheDryRun)
 }
 
 // ---------------------------------------------------------------------
-// The W4 side file's section
+// The W4 side file's part
 // ---------------------------------------------------------------------
 
 namespace {
@@ -2220,7 +2286,122 @@ bool contains(const std::string& text, const std::string& part)
     return text.find(part) != std::string::npos;
 }
 
+// Whether a label under `root` says `text`.
+bool says(const Widget* root, const std::string& text)
+{
+    for (const Widget* child : root->children()) {
+        if (const auto* label = dynamic_cast<const Label*>(child); label && label->text() == text)
+            return true;
+        if (says(child, text))
+            return true;
+    }
+    return false;
+}
+
+// A click on a card's header, as the window delivers it.
+void click(ExpanderHeader* header)
+{
+    MouseEvent e;
+    e.pos = Point(header->width() / 2, header->height() / 2);
+    e.button = MouseButton::Left;
+    e.buttons = static_cast<int>(MouseButton::Left);
+    header->dispatchMousePress(e);
+    e.buttons = 0;
+    header->dispatchMouseRelease(e);
+}
+
 } // namespace
+
+// The W4 side file is the Configuration card's last part, as the Network
+// part is Home's Server card's: a header with its name and a line, closed
+// at first and then the card's bottom; a click shows the side file's rows
+// -- its switch, its state, the W4 file -- and the prompt options that
+// need it, another hides them. showW4File(), where "Show the W4 file" and
+// Home's "Open the W4 settings" lead, opens it and the card it is in and
+// brings its header to the top of the rows.
+NIBBLER_TEST_CASE(theW4SideFileIsAPartOfTheConfigurationCard)
+{
+    Fixture f;
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    // Listed, not there: the state says so, with the way to the setup.
+    listSideFile(f);
+    showModelSection(page);
+    ExpanderHeader* head = page.w4Header();
+    Widget* configuration = page.card("Configuration");
+    NIBBLER_VERIFY(head != nullptr && configuration != nullptr);
+    if (!head || !configuration)
+        return;
+    auto* cardHead = dynamic_cast<ExpanderHeader*>(configuration->children().front());
+    NIBBLER_VERIFY(cardHead != nullptr);
+    if (!cardHead)
+        return;
+    // A part of the card, in its header's body, after the 64 GB part.
+    NIBBLER_VERIFY(head->parentWidget() == configuration);
+    NIBBLER_VERIFY(head->owner() == cardHead);
+    NIBBLER_VERIFY(configuration->children().back() == page.row(SettingsField::PromptK8Min));
+    NIBBLER_VERIFY(says(head, "W4 side file"));
+    NIBBLER_VERIFY(says(head, "The 4-bit side file and the prompt options that need it"));
+    // Closed: the card's last part, rounded at the bottom, its rows hidden.
+    const std::vector<SettingsField> rows = { SettingsField::W4, SettingsField::W4File, SettingsField::PromptK8,
+                                              SettingsField::PromptK8Min };
+    NIBBLER_VERIFY(!head->isOpen());
+    NIBBLER_VERIFY(shown(head));
+    NIBBLER_COMPARE(head->corners(), static_cast<int>(RoundBottom));
+    for (const SettingsField field : rows) {
+        NIBBLER_DATA_ROW("closed " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(page.row(field)->owner() == head);
+        NIBBLER_VERIFY(!shown(page.row(field)));
+    }
+    NIBBLER_VERIFY(!page.sideFileSetupShown());
+
+    // A click opens it: every row shown, the last one now the card's bottom.
+    click(head);
+    NIBBLER_VERIFY(head->isOpen());
+    NIBBLER_COMPARE(head->corners(), 0);
+    for (const SettingsField field : rows) {
+        NIBBLER_DATA_ROW("open " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(shown(page.row(field)));
+    }
+    NIBBLER_COMPARE(page.row(SettingsField::PromptK8Min)->corners(), static_cast<int>(RoundBottom));
+    NIBBLER_VERIFY(contains(page.sideFileState(), "Side file not downloaded"));
+    NIBBLER_VERIFY(page.sideFileSetupShown());
+    // Greyed while the file is not there, saying why.
+    for (const SettingsField field : needingSideFile()) {
+        NIBBLER_DATA_ROW("greyed " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!page.row(field)->isEnabled());
+        NIBBLER_VERIFY(contains(page.rowMessage(field), "No effect until the 4-bit side file is downloaded"));
+    }
+    // Another click closes it again.
+    click(head);
+    NIBBLER_VERIFY(!head->isOpen());
+    NIBBLER_COMPARE(head->corners(), static_cast<int>(RoundBottom));
+    for (const SettingsField field : rows) {
+        NIBBLER_DATA_ROW("closed again " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(!shown(page.row(field)));
+    }
+
+    // The card closed and the page at its top: showW4File() opens both and
+    // brings the part's header to the top of the rows, the W4 file's row
+    // in sight under it.
+    cardHead->setOpen(false);
+    NIBBLER_VERIFY(!shown(head));
+    page.activateLayout();
+    ScrollArea* scroll = page.scrollArea();
+    NIBBLER_COMPARE(scroll->scrollPosition(), 0);
+    page.showW4File();
+    NIBBLER_VERIFY(cardHead->isOpen());
+    NIBBLER_VERIFY(head->isOpen());
+    for (const SettingsField field : rows) {
+        NIBBLER_DATA_ROW("shown " + std::to_string(static_cast<int>(field)));
+        NIBBLER_VERIFY(shown(page.row(field)));
+    }
+    NIBBLER_VERIFY(scroll->scrollPosition() > 0);
+    NIBBLER_COMPARE(head->mapTo(scroll, Point(0, 0)).y, 0);
+    CardPart* file = page.row(SettingsField::W4File);
+    NIBBLER_VERIFY(file->mapTo(scroll, Point(0, file->height())).y <= scroll->height());
+}
 
 // The options that act on the 8-bit prompt path, which needs the side
 // file: off -- their switches as saved, greyed -- and saying why while the
@@ -2233,7 +2414,7 @@ NIBBLER_TEST_CASE(theOptionsThatNeedTheSideFileAreOffWithoutIt)
     SettingsPage& page = *f.page;
     NIBBLER_VERIFY(f.optionsKnown());
     MainThread::drain();
-    page.setSection(1);
+    page.showW4File();
     // No side file in models.json: nothing to say, everything on.
     for (const SettingsField field : needingSideFile()) {
         NIBBLER_DATA_ROW("unlisted " + std::to_string(static_cast<int>(field)));
@@ -2378,8 +2559,8 @@ NIBBLER_TEST_CASE(browsingPicksAFolderAndTakesTheSideFileInIt)
     NIBBLER_VERIFY(f.optionsKnown());
     MainThread::drain();
     listSideFile(f);
-    page.setSection(page.sideFileSection());
-    NIBBLER_COMPARE(page.sectionTitle(page.sideFileSection()), std::string("W4 side file"));
+    page.showW4File();
+    NIBBLER_VERIFY(shown(page.row(SettingsField::W4File)));
     // Nothing chosen, no models\w4 yet: the models folder.
     NIBBLER_COMPARE(Paths::toNative(page.w4StartFolder()), Paths::toNative(f.root + "/models"));
 
@@ -2474,7 +2655,7 @@ NIBBLER_TEST_CASE(aCheckpointShardAsTheW4FileIsAWrongW4File)
     settings.replace(settings.find('{'), 1, "{\n  \"w4File\": \"" + shard + "\",");
     writeFile(f.settingsFile(), settings);
     listSideFile(f);
-    page.setSection(page.sideFileSection());
+    page.showW4File();
     NIBBLER_COMPARE(Paths::toNative(page.form().w4File), Paths::toNative(shard));
 
     const std::string problem = "This is not the W4 side file: it has 100 bytes; dense-nvfp4.safetensors has "
@@ -2597,109 +2778,8 @@ NIBBLER_TEST_CASE(aServerWithTheNewerDefaultsShowsThemOn)
 }
 
 // ---------------------------------------------------------------------
-// The kernel forms of 2026-12-21
+// The kernel forms of 2026-12-21, retired 2026-12-23
 // ---------------------------------------------------------------------
-
-// A server with them: three switches on, under the Performance card's own
-// header "Advanced: new kernels", closed until opened. Each off is saved
-// as its key's way back ("k8Tma": false, ...), on takes the key out again;
-// the presets neither set nor look at them.
-NIBBLER_TEST_CASE(theKernelFormsAreSwitchesUnderTheirOwnHeader)
-{
-    Fixture f(R"({"mine": "kept"})", "kernelforms");
-    SettingsPage& page = *f.page;
-    NIBBLER_VERIFY(f.optionsKnown());
-    NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
-    MainThread::drain();
-    showModelSection(page);
-    ExpanderHeader* head = page.kernelsHeader();
-    NIBBLER_VERIFY(head != nullptr);
-    if (!head)
-        return;
-    // Hidden with the card, and with their own header closed.
-    for (const SettingsField field : kernelForms()) {
-        NIBBLER_DATA_ROW("closed " + std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(!shown(page.row(field)));
-    }
-    const auto* speedHead = dynamic_cast<ExpanderHeader*>(page.card("Performance")->children().front());
-    NIBBLER_VERIFY(speedHead != nullptr);
-    if (!speedHead)
-        return;
-    const_cast<ExpanderHeader*>(speedHead)->setOpen(true);
-    NIBBLER_VERIFY(shown(head));
-    for (const SettingsField field : kernelForms()) {
-        NIBBLER_DATA_ROW("card open " + std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(!shown(page.row(field)));
-    }
-    head->setOpen(true);
-    for (const SettingsField field : kernelForms()) {
-        NIBBLER_DATA_ROW("open " + std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(shown(page.row(field)));
-        NIBBLER_VERIFY(page.row(field)->isEnabled());
-        NIBBLER_COMPARE(page.rowMessage(field), std::string());
-        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
-        NIBBLER_VERIFY(page.form().isDefault(field));
-    }
-    // The last row rounds the card's bottom.
-    NIBBLER_COMPARE(page.row(SettingsField::PickParts)->corners(), static_cast<int>(RoundBottom));
-    NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
-    NIBBLER_VERIFY(!page.resetAllButton()->isEnabled());
-
-    // Every one off: saved as the start scripts read it, the preset still
-    // the switches' own.
-    for (const SettingsField field : kernelForms())
-        page.toggleSwitch(field)->setOn(false);
-    NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
-    NIBBLER_VERIFY(page.resetAllButton()->isEnabled());
-    NIBBLER_VERIFY(page.saveButton()->isEnabled());
-    NIBBLER_VERIFY(page.save());
-    const std::string file = readFile(f.settingsFile());
-    for (const char* key : { "\"k8Tma\": false", "\"qfuse\": false", "\"pickParts\": false", "\"mine\": \"kept\"" }) {
-        NIBBLER_DATA_ROW(key);
-        NIBBLER_VERIFY(contains(file, key));
-    }
-    {
-        const ServerSettings& saved = f.controller->installation().settings;
-        NIBBLER_VERIFY(!saved.k8Tma && !saved.qfuse && !saved.pickParts);
-    }
-    // What the server is started with (ServerCommand::arguments).
-    {
-        const std::vector<std::string> args = ServerCommand::arguments(
-            f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
-        for (const char* flag : { "--no-k8-tma", "--no-qfuse", "--no-pick-parts" }) {
-            NIBBLER_DATA_ROW(std::string("passed ") + flag);
-            NIBBLER_COMPARE(std::count(args.begin(), args.end(), std::string(flag)), std::ptrdiff_t(1));
-        }
-    }
-    // A preset picked leaves them off.
-    page.presetBox()->activated.emit(4);
-    for (const SettingsField field : kernelForms()) {
-        NIBBLER_DATA_ROW("preset " + std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(!page.toggleSwitch(field)->isOn());
-    }
-    page.discardChanges();
-
-    // Reset to defaults: all on, saved, the keys out of the file.
-    page.resetToDefaults();
-    for (const SettingsField field : kernelForms()) {
-        NIBBLER_DATA_ROW("reset " + std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
-    }
-    NIBBLER_VERIFY(page.save());
-    for (const char* key : { "k8Tma", "qfuse", "pickParts" }) {
-        NIBBLER_DATA_ROW(std::string("on again ") + key);
-        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), key));
-    }
-    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"mine\": \"kept\""));
-
-    // A file's ways back show off.
-    writeFile(f.settingsFile(), R"({"qfuse": false, "pickParts": false})");
-    f.controller->reinspect();
-    MainThread::drain();
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Qfuse)->isOn());
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::PickParts)->isOn());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::K8Tma)->isOn());
-}
 
 namespace {
 
@@ -2718,13 +2798,99 @@ void openPerformance(SettingsPage& page)
         head->setOpen(true);
 }
 
+// What the server would be started with now.
+std::vector<std::string> startArguments(const Fixture& f)
+{
+    return ServerCommand::arguments(f.controller->layout(), f.controller->installation().settings,
+                                    f.controller->serverOptions());
+}
+
 } // namespace
 
-// Ultra mode is a switch in the Performance card, off by default; the
-// 16-bit state's row shows only under Ultra mode, on there, and off writes
-// "gdn16": false. Saved as the start scripts read the keys, passed to a
-// server that takes them, and Reset to defaults turns them off and takes
-// the keys out. No preset touches them.
+// The new kernels need no way back: their switches are gone. An older
+// App's keys for them (and the scale codes') show nowhere, change nothing,
+// are dropped by the next save without a word, and are never passed, even
+// to a server that takes them.
+NIBBLER_TEST_CASE(theRetiredKernelKeysAreDroppedAndNeverPassed)
+{
+    Fixture f(R"({"k8Tma": false, "qfuse": false, "pickParts": false, "sc5": false, "mine": "kept"})", "corpus");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+    MainThread::drain();
+    showModelSection(page);
+    openPerformance(page);
+    const char* const flags[] = { "--no-k8-tma", "--no-qfuse", "--no-pick-parts", "--no-sc5" };
+    for (const char* flag : flags) {
+        NIBBLER_DATA_ROW(std::string("taken ") + flag);
+        NIBBLER_VERIFY(f.controller->serverOptions().supports(flag));
+        NIBBLER_COMPARE(countOf(startArguments(f), flag), std::ptrdiff_t(0));
+    }
+    // Nothing on the page differs from its defaults.
+    NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
+    NIBBLER_VERIFY(!page.resetAllButton()->isEnabled());
+    NIBBLER_VERIFY(!page.saveButton()->isEnabled());
+
+    // A save of another setting drops them.
+    page.toggleSwitch(SettingsField::Kv8)->setOn(false);
+    NIBBLER_VERIFY(page.save());
+    const std::string file = readFile(f.settingsFile());
+    for (const char* key : { "k8Tma", "qfuse", "pickParts", "sc5" }) {
+        NIBBLER_DATA_ROW(std::string("dropped ") + key);
+        NIBBLER_VERIFY(!contains(file, key));
+    }
+    for (const char* key : { "\"kv8\": false", "\"mine\": \"kept\"" }) {
+        NIBBLER_DATA_ROW(key);
+        NIBBLER_VERIFY(contains(file, key));
+    }
+    const std::vector<std::string> args = startArguments(f);
+    for (const char* flag : flags) {
+        NIBBLER_DATA_ROW(std::string("not passed ") + flag);
+        NIBBLER_COMPARE(countOf(args, flag), std::ptrdiff_t(0));
+    }
+    NIBBLER_COMPARE(countOf(args, "--no-kv8"), std::ptrdiff_t(1));
+}
+
+// ---------------------------------------------------------------------
+// Ultra mode and its parts
+// ---------------------------------------------------------------------
+
+namespace {
+
+// A part of Ultra mode's: its row, its key in settings.json, what is
+// written there when it is off, and its way off on the command line.
+struct UltraPartRow {
+    SettingsField field;
+    const char* key;
+    const char* written;
+    const char* flag;
+    const char* value;
+};
+
+const UltraPartRow kUltraPartRows[] = {
+    { SettingsField::UltraAccept, "\"ultraAccept\"", "\"ultraAccept\": \"0\"", "--ultra-accept", "0" },
+    { SettingsField::UltraAcceptSampled, "\"ultraAcceptSampled\"", "\"ultraAcceptSampled\": \"0\"",
+      "--ultra-accept-sampled", "0" },
+    { SettingsField::Gdn16, "\"gdn16\"", "\"gdn16\": false", "--no-gdn16", nullptr },
+};
+
+// Whether `flag` is in `args`, followed by `value` when there is one.
+bool passed(const std::vector<std::string>& args, const char* flag, const char* value)
+{
+    const auto at = std::find(args.begin(), args.end(), std::string(flag));
+    if (at == args.end())
+        return false;
+    return !value || (at + 1 != args.end() && *(at + 1) == value);
+}
+
+} // namespace
+
+// Ultra mode is a switch in the Performance card, off by default; its
+// parts' switches show only under it, each on there. A part off is saved
+// as the start scripts read it and passed as its way off after --ultra; on
+// takes its key out again. Ultra off passes none of them. Reset to
+// defaults turns Ultra off and its parts on and takes the keys out. No
+// preset touches them.
 NIBBLER_TEST_CASE(ultraModeIsASwitchOffByDefault)
 {
     Fixture f(R"({"mine": "kept"})", "ultra");
@@ -2739,69 +2905,136 @@ NIBBLER_TEST_CASE(ultraModeIsASwitchOffByDefault)
     NIBBLER_COMPARE(page.rowMessage(SettingsField::Ultra), std::string());
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Ultra)->isOn());
     NIBBLER_VERIFY(page.form().isDefault(SettingsField::Ultra));
-    NIBBLER_VERIFY(!shown(page.row(SettingsField::Gdn16)));
-    NIBBLER_VERIFY(page.form().isDefault(SettingsField::Gdn16));
+    for (const UltraPartRow& part : kUltraPartRows) {
+        NIBBLER_DATA_ROW(std::string("off ") + part.key);
+        NIBBLER_VERIFY(page.toggleSwitch(part.field) != nullptr);
+        NIBBLER_VERIFY(page.textField(part.field) == nullptr);
+        NIBBLER_VERIFY(!shown(page.row(part.field)));
+        NIBBLER_VERIFY(page.toggleSwitch(part.field)->isOn());
+        NIBBLER_VERIFY(page.form().isDefault(part.field));
+    }
     NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
     NIBBLER_VERIFY(!page.resetAllButton()->isEnabled());
 
-    // Ultra on: its 16-bit state shows, on, at its default.
+    // Ultra on: its parts show, each on, at its default; only --ultra passed.
     page.toggleSwitch(SettingsField::Ultra)->setOn(true);
     NIBBLER_VERIFY(page.form().ultra);
     NIBBLER_VERIFY(!page.form().isDefault(SettingsField::Ultra));
-    NIBBLER_VERIFY(shown(page.row(SettingsField::Gdn16)));
-    NIBBLER_VERIFY(page.row(SettingsField::Gdn16)->isEnabled());
-    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Gdn16)->isOn());
-    NIBBLER_VERIFY(page.form().isDefault(SettingsField::Gdn16));
+    for (const UltraPartRow& part : kUltraPartRows) {
+        NIBBLER_DATA_ROW(std::string("on ") + part.key);
+        NIBBLER_VERIFY(shown(page.row(part.field)));
+        NIBBLER_VERIFY(page.row(part.field)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(part.field), std::string());
+        NIBBLER_VERIFY(page.toggleSwitch(part.field)->isOn());
+        NIBBLER_VERIFY(page.form().isDefault(part.field));
+    }
     // Not a preset's switch: the box still says Default.
     NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
     NIBBLER_VERIFY(page.resetAllButton()->isEnabled());
     NIBBLER_VERIFY(page.saveButton()->isEnabled());
-    // The 32-bit state kept under Ultra.
-    page.toggleSwitch(SettingsField::Gdn16)->setOn(false);
-    NIBBLER_VERIFY(page.form().gdn16 == std::optional<bool>(false));
-    NIBBLER_VERIFY(!page.form().isDefault(SettingsField::Gdn16));
     NIBBLER_VERIFY(page.save());
     {
         const std::string file = readFile(f.settingsFile());
-        for (const char* key : { "\"ultra\": true", "\"gdn16\": false", "\"mine\": \"kept\"" }) {
-            NIBBLER_DATA_ROW(key);
-            NIBBLER_VERIFY(contains(file, key));
+        NIBBLER_VERIFY(contains(file, "\"ultra\": true"));
+        NIBBLER_VERIFY(contains(file, "\"mine\": \"kept\""));
+        const std::vector<std::string> args = startArguments(f);
+        NIBBLER_COMPARE(countOf(args, "--ultra"), std::ptrdiff_t(1));
+        for (const UltraPartRow& part : kUltraPartRows) {
+            NIBBLER_DATA_ROW(std::string("all on ") + part.key);
+            NIBBLER_VERIFY(!contains(file, part.key));
+            NIBBLER_COMPARE(countOf(args, part.flag), std::ptrdiff_t(0));
         }
+    }
+
+    // Each part off on its own: its key written, its way off passed, the
+    // others' not; on again, its key out.
+    for (const UltraPartRow& part : kUltraPartRows) {
+        NIBBLER_DATA_ROW(std::string("one off ") + part.key);
+        page.toggleSwitch(part.field)->setOn(false);
+        NIBBLER_VERIFY(!page.form().isDefault(part.field));
+        NIBBLER_VERIFY(page.save());
+        const std::string file = readFile(f.settingsFile());
+        NIBBLER_VERIFY(contains(file, part.written));
+        const std::vector<std::string> args = startArguments(f);
+        NIBBLER_VERIFY(passed(args, part.flag, part.value));
+        for (const UltraPartRow& other : kUltraPartRows) {
+            const bool same = &other == &part;
+            NIBBLER_COMPARE(countOf(args, other.flag), std::ptrdiff_t(same ? 1 : 0));
+            NIBBLER_COMPARE(contains(file, other.key), same);
+        }
+        page.toggleSwitch(part.field)->setOn(true);
+        NIBBLER_VERIFY(page.form().isDefault(part.field));
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), part.key));
+        NIBBLER_COMPARE(countOf(startArguments(f), part.flag), std::ptrdiff_t(0));
+    }
+
+    // All off: each way off once, after --ultra.
+    for (const UltraPartRow& part : kUltraPartRows)
+        page.toggleSwitch(part.field)->setOn(false);
+    NIBBLER_VERIFY(page.save());
+    {
         const ServerSettings& saved = f.controller->installation().settings;
         NIBBLER_VERIFY(saved.ultra);
-        NIBBLER_VERIFY(saved.gdn16 == std::optional<bool>(false));
-        const std::vector<std::string> args =
-            ServerCommand::arguments(f.controller->layout(), saved, f.controller->serverOptions());
-        NIBBLER_COMPARE(countOf(args, "--ultra"), std::ptrdiff_t(1));
-        NIBBLER_COMPARE(countOf(args, "--no-gdn16"), std::ptrdiff_t(1));
-        NIBBLER_COMPARE(countOf(args, "--gdn16"), std::ptrdiff_t(0));
+        for (size_t i = 0; i < kUltraPartCount; ++i) {
+            NIBBLER_DATA_ROW("saved part " + std::to_string(i));
+            NIBBLER_VERIFY(!saved.ultraPart(static_cast<UltraPart>(i)));
+        }
+        const std::vector<std::string> args = startArguments(f);
+        const auto ultraAt = std::find(args.begin(), args.end(), std::string("--ultra"));
+        NIBBLER_VERIFY(ultraAt != args.end());
+        for (const UltraPartRow& part : kUltraPartRows) {
+            NIBBLER_DATA_ROW(std::string("all off ") + part.flag);
+            NIBBLER_COMPARE(countOf(args, part.flag), std::ptrdiff_t(1));
+            NIBBLER_VERIFY(passed(args, part.flag, part.value));
+            NIBBLER_VERIFY(std::find(args.begin(), args.end(), std::string(part.flag)) > ultraAt);
+        }
     }
     // A preset picked leaves them as they are.
     page.presetBox()->activated.emit(4);
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Ultra)->isOn());
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Gdn16)->isOn());
+    for (const UltraPartRow& part : kUltraPartRows) {
+        NIBBLER_DATA_ROW(std::string("preset ") + part.key);
+        NIBBLER_VERIFY(!page.toggleSwitch(part.field)->isOn());
+    }
     page.discardChanges();
 
-    // The 16-bit state on again: the server's own under Ultra, the key out.
-    page.toggleSwitch(SettingsField::Gdn16)->setOn(true);
-    NIBBLER_VERIFY(!page.form().gdn16);
-    NIBBLER_VERIFY(page.save());
-    NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "gdn16"));
-    NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"ultra\": true"));
-    // Ultra off: its state's row goes with it.
+    // Ultra off: its parts' rows go with it, their keys stay in the file,
+    // and nothing of Ultra mode's is passed.
     page.toggleSwitch(SettingsField::Ultra)->setOn(false);
-    NIBBLER_VERIFY(!shown(page.row(SettingsField::Gdn16)));
-    page.discardChanges();
-    NIBBLER_VERIFY(shown(page.row(SettingsField::Gdn16)));
+    for (const UltraPartRow& part : kUltraPartRows) {
+        NIBBLER_DATA_ROW(std::string("ultra off ") + part.key);
+        NIBBLER_VERIFY(!shown(page.row(part.field)));
+    }
+    NIBBLER_VERIFY(page.save());
+    {
+        const std::string file = readFile(f.settingsFile());
+        NIBBLER_VERIFY(!contains(file, "\"ultra\": true"));
+        const std::vector<std::string> args = startArguments(f);
+        NIBBLER_COMPARE(countOf(args, "--ultra"), std::ptrdiff_t(0));
+        for (const UltraPartRow& part : kUltraPartRows) {
+            NIBBLER_DATA_ROW(std::string("kept ") + part.key);
+            NIBBLER_VERIFY(contains(file, part.written));
+            NIBBLER_COMPARE(countOf(args, part.flag), std::ptrdiff_t(0));
+        }
+    }
+    // On again: the rows back, as they were.
+    page.toggleSwitch(SettingsField::Ultra)->setOn(true);
+    for (const UltraPartRow& part : kUltraPartRows) {
+        NIBBLER_DATA_ROW(std::string("back ") + part.key);
+        NIBBLER_VERIFY(shown(page.row(part.field)));
+        NIBBLER_VERIFY(!page.toggleSwitch(part.field)->isOn());
+    }
 
-    // Reset to defaults: all off, saved, the keys out of the file.
-    page.toggleSwitch(SettingsField::Gdn16)->setOn(false);
+    // Reset to defaults: Ultra off, its parts on, the keys out.
     page.resetToDefaults();
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Ultra)->isOn());
-    NIBBLER_VERIFY(!shown(page.row(SettingsField::Gdn16)));
-    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16 }) {
-        NIBBLER_DATA_ROW("reset " + std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(page.form().isDefault(field));
+    NIBBLER_VERIFY(page.form().isDefault(SettingsField::Ultra));
+    for (const UltraPartRow& part : kUltraPartRows) {
+        NIBBLER_DATA_ROW(std::string("reset ") + part.key);
+        NIBBLER_VERIFY(!shown(page.row(part.field)));
+        NIBBLER_VERIFY(page.toggleSwitch(part.field)->isOn());
+        NIBBLER_VERIFY(page.form().isDefault(part.field));
     }
     NIBBLER_VERIFY(page.save());
     {
@@ -2811,11 +3044,11 @@ NIBBLER_TEST_CASE(ultraModeIsASwitchOffByDefault)
             NIBBLER_VERIFY(!contains(file, key));
         }
         NIBBLER_VERIFY(contains(file, "\"mine\": \"kept\""));
-        const std::vector<std::string> args = ServerCommand::arguments(
-            f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
-        for (const char* flag : { "--ultra", "--gdn16", "--no-gdn16" }) {
-            NIBBLER_DATA_ROW(std::string("not passed ") + flag);
-            NIBBLER_COMPARE(countOf(args, flag), std::ptrdiff_t(0));
+        const std::vector<std::string> args = startArguments(f);
+        NIBBLER_COMPARE(countOf(args, "--ultra"), std::ptrdiff_t(0));
+        for (const UltraPartRow& part : kUltraPartRows) {
+            NIBBLER_DATA_ROW(std::string("reset not passed ") + part.flag);
+            NIBBLER_COMPARE(countOf(args, part.flag), std::ptrdiff_t(0));
         }
     }
 }
@@ -2826,7 +3059,8 @@ NIBBLER_TEST_CASE(ultraModeIsASwitchOffByDefault)
 // not passed.
 NIBBLER_TEST_CASE(aSaveKeepsUltraModeAndTheServerGetsIt)
 {
-    Fixture f(R"({"ultra": true, "blockVerify": true, "gdn16": false, "mine": "kept"})", "ultra");
+    Fixture f(R"({"ultra": true, "blockVerify": true, "gdn16": false, "ultraAcceptSampled": "0", "mine": "kept"})",
+              "ultra");
     SettingsPage& page = *f.page;
     NIBBLER_VERIFY(f.optionsKnown());
     NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
@@ -2836,58 +3070,71 @@ NIBBLER_TEST_CASE(aSaveKeepsUltraModeAndTheServerGetsIt)
     {
         const ServerSettings& read = f.controller->installation().settings;
         NIBBLER_VERIFY(read.ultra);
-        NIBBLER_VERIFY(read.gdn16 == std::optional<bool>(false));
+        NIBBLER_VERIFY(read.ultraPart(UltraPart::GreedyAcceptance));
+        NIBBLER_VERIFY(!read.ultraPart(UltraPart::SampledAcceptance));
+        NIBBLER_VERIFY(!read.ultraPart(UltraPart::State16));
     }
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Ultra)->isOn());
-    NIBBLER_VERIFY(shown(page.row(SettingsField::Gdn16)));
-    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Gdn16)->isOn());
-    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16 }) {
+    for (const UltraPartRow& part : kUltraPartRows) {
+        NIBBLER_DATA_ROW(std::string("shown ") + part.key);
+        NIBBLER_VERIFY(shown(page.row(part.field)));
+    }
+    NIBBLER_VERIFY(page.toggleSwitch(SettingsField::UltraAccept)->isOn());
+    NIBBLER_VERIFY(page.form().isDefault(SettingsField::UltraAccept));
+    for (const SettingsField field :
+         { SettingsField::Ultra, SettingsField::UltraAcceptSampled, SettingsField::Gdn16 }) {
         NIBBLER_DATA_ROW("changed " + std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.form().isDefault(field));
     }
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::UltraAcceptSampled)->isOn());
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Gdn16)->isOn());
     // A change of another setting, saved.
-    page.toggleSwitch(SettingsField::PickParts)->setOn(false);
+    page.toggleSwitch(SettingsField::Kv8)->setOn(false);
     NIBBLER_VERIFY(page.save());
     const std::string file = readFile(f.settingsFile());
-    for (const char* key : { "\"ultra\": true", "\"blockVerify\": true", "\"gdn16\": false", "\"pickParts\": false",
-                             "\"mine\": \"kept\"" }) {
+    for (const char* key : { "\"ultra\": true", "\"blockVerify\": true", "\"gdn16\": false",
+                             "\"ultraAcceptSampled\": \"0\"", "\"kv8\": false", "\"mine\": \"kept\"" }) {
         NIBBLER_DATA_ROW(key);
         NIBBLER_VERIFY(contains(file, key));
     }
+    NIBBLER_VERIFY(!contains(file, "\"ultraAccept\""));
     const ServerSettings& saved = f.controller->installation().settings;
     NIBBLER_VERIFY(saved.ultra);
-    NIBBLER_VERIFY(!saved.pickParts);
-    const std::vector<std::string> args =
-        ServerCommand::arguments(f.controller->layout(), saved, f.controller->serverOptions());
-    for (const char* flag : { "--ultra", "--no-gdn16", "--no-pick-parts" }) {
+    NIBBLER_VERIFY(!saved.kv8);
+    const std::vector<std::string> args = startArguments(f);
+    for (const char* flag : { "--ultra", "--no-gdn16", "--ultra-accept-sampled", "--no-kv8" }) {
         NIBBLER_DATA_ROW(std::string("passed ") + flag);
         NIBBLER_COMPARE(countOf(args, flag), std::ptrdiff_t(1));
     }
+    NIBBLER_COMPARE(countOf(args, "--ultra-accept"), std::ptrdiff_t(0));
     NIBBLER_COMPARE(countOf(args, "--gdn16"), std::ptrdiff_t(0));
     // The server takes it, but the App no longer passes it.
     NIBBLER_VERIFY(f.controller->serverOptions().supports("--block-verify"));
     NIBBLER_COMPARE(countOf(args, "--block-verify"), std::ptrdiff_t(0));
-    // The way back written by hand shows off and is kept too.
+    // A part off written by hand without Ultra mode: shown off once Ultra is
+    // on, kept, and not passed while Ultra is off.
     writeFile(f.settingsFile(), R"({"gdn16": false, "mine": "kept"})");
     f.controller->reinspect();
     MainThread::drain();
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Ultra)->isOn());
     NIBBLER_VERIFY(!shown(page.row(SettingsField::Gdn16)));
     NIBBLER_VERIFY(!page.form().isDefault(SettingsField::Gdn16));
-    page.toggleSwitch(SettingsField::PickParts)->setOn(false);
+    NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Gdn16)->isOn());
+    page.toggleSwitch(SettingsField::Kv8)->setOn(false);
     NIBBLER_VERIFY(page.save());
     for (const char* key : { "\"gdn16\": false", "\"mine\": \"kept\"" }) {
-        NIBBLER_DATA_ROW(std::string("ways back ") + key);
+        NIBBLER_DATA_ROW(std::string("by hand ") + key);
         NIBBLER_VERIFY(contains(readFile(f.settingsFile()), key));
     }
+    NIBBLER_COMPARE(countOf(startArguments(f), "--no-gdn16"), std::ptrdiff_t(0));
 }
 
 // A server without Ultra mode (the kernel forms' of 2026-12-21): the rows
-// are off with the note every such row has, the 16-bit state's hidden
-// even with Ultra on in the file, the keys kept on a save but not passed.
+// are off with the note every such row has, the parts' hidden even with
+// Ultra on in the file, the keys kept on a save but not passed.
 NIBBLER_TEST_CASE(aServerWithoutUltraModeTurnsItsRowsOff)
 {
-    Fixture f(R"({"ultra": true, "gdn16": false})", "kernelforms");
+    Fixture f(R"({"ultra": true, "gdn16": false, "ultraAccept": "0"})", "kernelforms");
     SettingsPage& page = *f.page;
     NIBBLER_VERIFY(f.optionsKnown());
     NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
@@ -2895,28 +3142,27 @@ NIBBLER_TEST_CASE(aServerWithoutUltraModeTurnsItsRowsOff)
     showModelSection(page);
     openPerformance(page);
     NIBBLER_VERIFY(!f.controller->serverOptions().supports("--ultra"));
-    for (const SettingsField field : { SettingsField::Ultra, SettingsField::Gdn16 }) {
+    for (const SettingsField field : { SettingsField::Ultra, SettingsField::UltraAccept,
+                                       SettingsField::UltraAcceptSampled, SettingsField::Gdn16 }) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         NIBBLER_VERIFY(!page.row(field)->isEnabled());
         NIBBLER_COMPARE(page.rowMessage(field),
                         std::string("The server installed does not take this setting; a newer one does."));
+        NIBBLER_COMPARE(shown(page.row(field)), field == SettingsField::Ultra);
     }
-    NIBBLER_VERIFY(shown(page.row(SettingsField::Ultra)));
-    NIBBLER_VERIFY(!shown(page.row(SettingsField::Gdn16)));
-    page.toggleSwitch(SettingsField::PickParts)->setOn(false);
+    page.toggleSwitch(SettingsField::Kv8)->setOn(false);
     NIBBLER_VERIFY(page.save());
     const std::string file = readFile(f.settingsFile());
-    for (const char* key : { "\"ultra\": true", "\"gdn16\": false" }) {
+    for (const char* key : { "\"ultra\": true", "\"gdn16\": false", "\"ultraAccept\": \"0\"" }) {
         NIBBLER_DATA_ROW(key);
         NIBBLER_VERIFY(contains(file, key));
     }
-    const std::vector<std::string> args = ServerCommand::arguments(
-        f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
-    for (const char* flag : { "--ultra", "--gdn16", "--no-gdn16" }) {
+    const std::vector<std::string> args = startArguments(f);
+    for (const char* flag : { "--ultra", "--gdn16", "--no-gdn16", "--ultra-accept", "--ultra-accept-sampled" }) {
         NIBBLER_DATA_ROW(std::string("not passed ") + flag);
         NIBBLER_COMPARE(countOf(args, flag), std::ptrdiff_t(0));
     }
-    NIBBLER_COMPARE(countOf(args, "--no-pick-parts"), std::ptrdiff_t(1));
+    NIBBLER_COMPARE(countOf(args, "--no-kv8"), std::ptrdiff_t(1));
 }
 
 // The memory bars' plans are asked with Ultra mode and its state as the
@@ -2931,7 +3177,7 @@ NIBBLER_TEST_CASE(theMemoryPlansFollowUltraModesState)
     showModelSection(page);
     struct Asked {
         bool ultra = false;
-        std::optional<bool> gdn16;
+        bool state16 = true;
     };
     auto asked = std::make_shared<std::vector<Asked>>();
     auto lock = std::make_shared<std::mutex>();
@@ -2942,32 +3188,30 @@ NIBBLER_TEST_CASE(theMemoryPlansFollowUltraModesState)
                                                       const std::function<bool()>& cancelled) {
         {
             std::lock_guard<std::mutex> guard(*lock);
-            asked->push_back({ settings.ultra, settings.gdn16 });
+            asked->push_back({ settings.ultra, settings.ultraPart(UltraPart::State16) });
         }
         return ServerMemory::runPlan(layout, settings, options, error, cancelled, extra);
     });
-    const auto askedFor = [&](bool ultra, std::optional<bool> gdn16) {
+    const auto askedFor = [&](bool ultra, bool state16) {
         std::lock_guard<std::mutex> guard(*lock);
         return std::any_of(asked->begin(), asked->end(),
-                           [&](const Asked& a) { return a.ultra == ultra && a.gdn16 == gdn16; });
+                           [&](const Asked& a) { return a.ultra == ultra && a.state16 == state16; });
     };
-    NIBBLER_VERIFY(waitWithTimers([&] { return askedFor(false, std::nullopt); }));
+    NIBBLER_VERIFY(waitWithTimers([&] { return askedFor(false, true); }));
     openPerformance(page);
     page.toggleSwitch(SettingsField::Ultra)->setOn(true);
-    NIBBLER_VERIFY(waitWithTimers([&] { return askedFor(true, std::nullopt); }));
+    NIBBLER_VERIFY(waitWithTimers([&] { return askedFor(true, true); }));
     page.toggleSwitch(SettingsField::Gdn16)->setOn(false);
     NIBBLER_VERIFY(waitWithTimers([&] { return askedFor(true, false); }));
     NIBBLER_VERIFY(waitWithTimers([&] { return !page.memoryPreview().busy(); }));
 }
 
 // The copy corpus is a row of the page's, a number of MiB: typed, checked,
-// saved and passed; Reset to defaults empties it and takes the key out. The
-// scale codes have no switch on the page: a save keeps the file's key, a
-// reset too, and a server that takes it is started with it.
-NIBBLER_TEST_CASE(theCopyCorpusIsTyped_andTheScaleCodesAreKept)
+// saved and passed; Reset to defaults empties it and takes the key out.
+NIBBLER_TEST_CASE(theCopyCorpusIsTyped)
 {
     {
-        Fixture f(R"({"copyCorpusMib": 64, "sc5": false, "mine": "kept"})", "corpus");
+        Fixture f(R"({"copyCorpusMib": 64, "mine": "kept"})", "corpus");
         SettingsPage& page = *f.page;
         NIBBLER_VERIFY(f.optionsKnown());
         NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
@@ -2977,7 +3221,6 @@ NIBBLER_TEST_CASE(theCopyCorpusIsTyped_andTheScaleCodesAreKept)
         {
             const ServerSettings& read = f.controller->installation().settings;
             NIBBLER_COMPARE(read.copyCorpusMib, 64);
-            NIBBLER_VERIFY(!read.sc5);
         }
         TextField* box = page.textField(SettingsField::CopyCorpusMib);
         NIBBLER_VERIFY(box != nullptr);
@@ -2999,29 +3242,25 @@ NIBBLER_TEST_CASE(theCopyCorpusIsTyped_andTheScaleCodesAreKept)
         NIBBLER_VERIFY(!page.saveButton()->isEnabled());
         NIBBLER_VERIFY(!page.save());
 
-        // Another number, with another setting: both saved, the scale codes'
-        // key kept, all passed.
+        // Another number, with another setting: both saved, both passed.
         typeInto(page, SettingsField::CopyCorpusMib, "128");
         NIBBLER_COMPARE(page.rowMessage(SettingsField::CopyCorpusMib), std::string());
-        page.toggleSwitch(SettingsField::PickParts)->setOn(false);
+        page.toggleSwitch(SettingsField::Kv8)->setOn(false);
         NIBBLER_VERIFY(page.save());
         const std::string file = readFile(f.settingsFile());
-        for (const char* key : { "\"copyCorpusMib\": 128", "\"sc5\": false", "\"pickParts\": false",
-                                 "\"mine\": \"kept\"" }) {
+        for (const char* key : { "\"copyCorpusMib\": 128", "\"kv8\": false", "\"mine\": \"kept\"" }) {
             NIBBLER_DATA_ROW(key);
             NIBBLER_VERIFY(contains(file, key));
         }
         const ServerSettings& saved = f.controller->installation().settings;
-        NIBBLER_VERIFY(saved.copyCorpusMib == 128 && !saved.sc5 && !saved.pickParts);
+        NIBBLER_VERIFY(saved.copyCorpusMib == 128 && !saved.kv8);
         const std::vector<std::string> args =
             ServerCommand::arguments(f.controller->layout(), saved, f.controller->serverOptions());
-        for (const char* flag : { "--copy-corpus", "--no-sc5", "--no-pick-parts" }) {
+        for (const char* flag : { "--copy-corpus", "--no-kv8" }) {
             NIBBLER_DATA_ROW(std::string("passed ") + flag);
             NIBBLER_COMPARE(countOf(args, flag), std::ptrdiff_t(1));
         }
-        const auto at = std::find(args.begin(), args.end(), std::string("--copy-corpus"));
-        NIBBLER_VERIFY(at != args.end() && at + 1 != args.end() && *(at + 1) == "128");
-        NIBBLER_COMPARE(countOf(args, "--sc5"), std::ptrdiff_t(0));
+        NIBBLER_VERIFY(passed(args, "--copy-corpus", "128"));
 
         // 0 is off, as empty: the key out.
         typeInto(page, SettingsField::CopyCorpusMib, "0");
@@ -3033,16 +3272,15 @@ NIBBLER_TEST_CASE(theCopyCorpusIsTyped_andTheScaleCodesAreKept)
                                 "--copy-corpus"),
                         std::ptrdiff_t(0));
 
-        // Reset to defaults: the corpus empty, the key out; the scale codes as
-        // the file has them, not being the page's.
+        // Reset to defaults: the corpus empty, the key out, the other setting
+        // too.
         typeInto(page, SettingsField::CopyCorpusMib, "64");
         NIBBLER_VERIFY(page.save());
         page.resetToDefaults();
         NIBBLER_COMPARE(box->text(), std::string());
         NIBBLER_VERIFY(page.save());
         NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "copyCorpusMib"));
-        NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"sc5\": false"));
-        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "pickParts"));
+        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "kv8"));
     }
     {
         // To Ultra mode's server, from before the corpus: off, and said; the
@@ -3054,6 +3292,146 @@ NIBBLER_TEST_CASE(theCopyCorpusIsTyped_andTheScaleCodesAreKept)
         NIBBLER_COMPARE(older.page->rowMessage(SettingsField::CopyCorpusMib),
                         std::string("The server installed does not take this setting; a newer one does."));
         NIBBLER_COMPARE(older.page->textField(SettingsField::CopyCorpusMib)->text(), std::string("64"));
+    }
+}
+
+// The cache on demand: a switch in the Configuration card. The
+// conversations kept across a restart: a switch in the Performance card,
+// its note naming the folder (the default one in the profile, or the one
+// the file names), and the most the folder holds, shown only with it on.
+// Saved and passed where the server takes them (kvdisk), with the host
+// tier the server reads them back through said under the switch; off, and
+// said, with a server before them, the file's words kept.
+NIBBLER_TEST_CASE(theConversationsKeptAcrossRestartsAndTheCacheOnDemandAreSwitches)
+{
+    const std::string folder = Paths::toNative(ServerLayout::defaultKvDiskDir());
+    {
+        Fixture f(R"({"mine": "kept"})", "kvdisk");
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+        MainThread::drain();
+        // The stand-in's dry run, though no model is installed here, of the
+        // stage that takes the options (optionsKnown() let go of it; the
+        // fixture lets go of it again).
+        setVariable("FAKE_NIBBLER_HELP", "kvdisk");
+        const ServerLayout layout(f.root);
+        const ServerOptions options = f.controller->serverOptions();
+        page.setPlanRunner([layout, options](const ServerSettings& settings, const std::vector<std::string>& extra,
+                                             std::string* error, const std::function<bool()>& cancelled) {
+            return ServerMemory::runPlan(layout, settings, options, error, cancelled, extra);
+        });
+        showModelSection(page);
+        openPerformance(page);
+        for (const SettingsField field : { SettingsField::KvOnDemand, SettingsField::KvDisk }) {
+            NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
+            NIBBLER_VERIFY(shown(page.row(field)));
+            NIBBLER_VERIFY(page.row(field)->isEnabled());
+            NIBBLER_COMPARE(page.rowMessage(field), std::string());
+            NIBBLER_VERIFY(!page.toggleSwitch(field)->isOn());
+            NIBBLER_VERIFY(page.form().isDefault(field));
+        }
+        // The size only with the switch on; the note names the folder.
+        NIBBLER_VERIFY(!shown(page.row(SettingsField::KvDiskGib)));
+        NIBBLER_VERIFY(contains(page.kvDiskNote(), folder));
+        NIBBLER_VERIFY(contains(page.kvDiskNote(), "same answers"));
+        NIBBLER_COMPARE(page.memoryCost(SettingsField::KvDisk), std::string());
+
+        page.toggleSwitch(SettingsField::KvOnDemand)->setOn(true);
+        page.toggleSwitch(SettingsField::KvDisk)->setOn(true);
+        NIBBLER_VERIFY(shown(page.row(SettingsField::KvDiskGib)));
+        NIBBLER_VERIFY(page.row(SettingsField::KvDiskGib)->isEnabled());
+        NIBBLER_COMPARE(page.textField(SettingsField::KvDiskGib)->text(), std::string());
+        // Not the presets': the box still names the one the switches match.
+        NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
+        // The tier the kept conversations come back through, under the
+        // switch while no RAM for evicted ones is set.
+        NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryCost(SettingsField::KvDisk) == "Takes 2.0 GB of RAM"; }));
+        NIBBLER_COMPARE(page.memoryCost(SettingsField::HostCacheGib), std::string());
+
+        // A size the server would refuse: said, not saved.
+        typeInto(page, SettingsField::KvDiskGib, "0");
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::KvDiskGib),
+                        std::string("Enter a number of GiB above 0 and up to 1024, or leave it empty."));
+        NIBBLER_VERIFY(!page.saveButton()->isEnabled());
+        typeInto(page, SettingsField::KvDiskGib, "16");
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::KvDiskGib), std::string());
+        NIBBLER_VERIFY(page.save());
+        const ServerSettings& saved = f.controller->installation().settings;
+        NIBBLER_VERIFY(saved.kvOnDemand);
+        NIBBLER_COMPARE(saved.kvDiskDir, folder);
+        NIBBLER_COMPARE(saved.kvDiskGib, 16.0);
+        const std::string file = readFile(f.settingsFile());
+        for (const char* key : { "\"kvOnDemand\": true", "\"kvDiskGib\": 16", "\"mine\": \"kept\"" }) {
+            NIBBLER_DATA_ROW(key);
+            NIBBLER_VERIFY(contains(file, key));
+        }
+        NIBBLER_VERIFY(contains(file, "\"kvDiskDir\""));
+        const std::vector<std::string> args = startArguments(f);
+        NIBBLER_COMPARE(countOf(args, "--kv-on-demand"), std::ptrdiff_t(1));
+        NIBBLER_VERIFY(passed(args, "--kv-disk-dir", folder.c_str()));
+        NIBBLER_VERIFY(passed(args, "--kv-disk-gib", "16"));
+        // RAM for evicted conversations set: said under its own row.
+        typeInto(page, SettingsField::HostCacheGib, "4");
+        NIBBLER_VERIFY(waitWithTimers([&] {
+            return page.memoryCost(SettingsField::HostCacheGib) == "Takes 4.0 GB of RAM";
+        }));
+        NIBBLER_COMPARE(page.memoryCost(SettingsField::KvDisk), std::string());
+        page.discardChanges();
+
+        // Off: the size hidden and kept, the folder out of the file and of
+        // the start; Reset to defaults takes it all out.
+        page.toggleSwitch(SettingsField::KvDisk)->setOn(false);
+        NIBBLER_VERIFY(!shown(page.row(SettingsField::KvDiskGib)));
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), "kvDiskDir"));
+        NIBBLER_VERIFY(contains(readFile(f.settingsFile()), "\"kvDiskGib\": 16"));
+        NIBBLER_COMPARE(countOf(startArguments(f), "--kv-disk-dir"), std::ptrdiff_t(0));
+        NIBBLER_COMPARE(countOf(startArguments(f), "--kv-disk-gib"), std::ptrdiff_t(0));
+        page.resetToDefaults();
+        NIBBLER_VERIFY(page.save());
+        for (const char* key : { "kvOnDemand", "kvDiskDir", "kvDiskGib" }) {
+            NIBBLER_DATA_ROW(std::string("reset ") + key);
+            NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), key));
+        }
+    }
+    {
+        // A folder of the file's own: named in the note, kept on a save.
+#ifdef _WIN32
+        const std::string own = "E:\\Conversations";
+        const char* json = R"({"kvDiskDir": "E:\\Conversations"})";
+#else
+        const std::string own = "/data/conversations";
+        const char* json = R"({"kvDiskDir": "/data/conversations"})";
+#endif
+        Fixture f(json, "kvdisk");
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        MainThread::drain();
+        NIBBLER_VERIFY(page.toggleSwitch(SettingsField::KvDisk)->isOn());
+        NIBBLER_VERIFY(contains(page.kvDiskNote(), own));
+        page.toggleSwitch(SettingsField::KvOnDemand)->setOn(true);
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(f.controller->installation().settings.kvDiskDir, own);
+    }
+    {
+        // To the server before them: off, and said; the file's words kept.
+        Fixture older(R"({"kvOnDemand": true, "kvDiskDir": "/kv", "kvDiskGib": 4})", "agents");
+        NIBBLER_VERIFY(older.optionsKnown());
+        MainThread::drain();
+        for (const SettingsField field : { SettingsField::KvOnDemand, SettingsField::KvDisk }) {
+            NIBBLER_DATA_ROW(std::string("older ") + std::to_string(static_cast<int>(field)));
+            NIBBLER_VERIFY(!older.page->row(field)->isEnabled());
+            NIBBLER_COMPARE(older.page->rowMessage(field),
+                            std::string("The server installed does not take this setting; a newer one does."));
+            NIBBLER_VERIFY(older.page->toggleSwitch(field)->isOn());
+        }
+        // The size's row only for a server that keeps conversations.
+        NIBBLER_VERIFY(!shown(older.page->row(SettingsField::KvDiskGib)));
+        for (const char* flag : { "--kv-on-demand", "--kv-disk-dir", "--kv-disk-gib" }) {
+            NIBBLER_DATA_ROW(std::string("not passed ") + flag);
+            NIBBLER_COMPARE(countOf(startArguments(older), flag), std::ptrdiff_t(0));
+        }
     }
 }
 
@@ -3248,16 +3626,16 @@ NIBBLER_TEST_CASE(theAgentsSlicesAreSaved_andSayWhenTheyDoNothing)
     }
 }
 
-// Ultra mode's acceptances: text rows shown only while Ultra mode is on,
-// empty (the server's 3,0.1) by default; what is typed is checked, saved
-// as text without spaces and passed after --ultra; kept with Ultra mode
-// off; Reset to defaults empties them.
-NIBBLER_TEST_CASE(ultraModesAcceptancesAreTypedUnderUltraMode)
+// An older App's typed acceptances become their switches: a top K of 0 is
+// the part off, any other text on. The next save writes them as the
+// switches have them: off as "0", on with the key out.
+NIBBLER_TEST_CASE(anOlderAppsTypedAcceptancesBecomeSwitches)
 {
     const SettingsField greedy = SettingsField::UltraAccept;
     const SettingsField sampled = SettingsField::UltraAcceptSampled;
     {
-        Fixture f(R"({"mine": "kept"})", "ultra");
+        Fixture f(R"({"ultra": true, "ultraAccept": "4,0.2", "ultraAcceptSampled": "0,0.5", "mine": "kept"})",
+                  "ultra");
         SettingsPage& page = *f.page;
         NIBBLER_VERIFY(f.optionsKnown());
         NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
@@ -3266,85 +3644,36 @@ NIBBLER_TEST_CASE(ultraModesAcceptancesAreTypedUnderUltraMode)
         openPerformance(page);
         for (const SettingsField field : { greedy, sampled }) {
             NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
-            NIBBLER_VERIFY(page.textField(field) != nullptr);
-            NIBBLER_VERIFY(!shown(page.row(field)));
-            NIBBLER_VERIFY(page.form().isDefault(field));
-        }
-        if (!page.textField(greedy) || !page.textField(sampled))
-            return;
-
-        page.toggleSwitch(SettingsField::Ultra)->setOn(true);
-        for (const SettingsField field : { greedy, sampled }) {
-            NIBBLER_DATA_ROW("ultra on " + std::to_string(static_cast<int>(field)));
             NIBBLER_VERIFY(shown(page.row(field)));
             NIBBLER_VERIFY(page.row(field)->isEnabled());
             NIBBLER_COMPARE(page.rowMessage(field), std::string());
-            NIBBLER_COMPARE(page.textField(field)->text(), std::string());
         }
-
-        // Not K,A: said, not saved.
-        typeInto(page, greedy, "17,0.1");
-        NIBBLER_COMPARE(page.rowMessage(greedy),
-                        std::string("Enter K,A such as 3,0.1 (K from 0 to 16, A above 0 up to 1), 0 for off, or leave it "
-                                    "empty."));
-        NIBBLER_VERIFY(page.textField(greedy)->isInvalid());
-        NIBBLER_VERIFY(!page.saveButton()->isEnabled());
-        NIBBLER_VERIFY(!page.save());
-
-        typeInto(page, greedy, " 4 , 0.2 ");
-        typeInto(page, sampled, "0");
-        NIBBLER_COMPARE(page.rowMessage(greedy), std::string());
-        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(page.toggleSwitch(greedy)->isOn());
+        NIBBLER_VERIFY(page.form().isDefault(greedy));
+        NIBBLER_VERIFY(!page.toggleSwitch(sampled)->isOn());
+        NIBBLER_VERIFY(!page.form().isDefault(sampled));
         {
-            const std::string file = readFile(f.settingsFile());
-            for (const char* key : { "\"ultra\": true", "\"ultraAccept\": \"4,0.2\"", "\"ultraAcceptSampled\": \"0\"",
-                                     "\"mine\": \"kept\"" }) {
-                NIBBLER_DATA_ROW(key);
-                NIBBLER_VERIFY(contains(file, key));
-            }
-            const std::vector<std::string> args = ServerCommand::arguments(
-                f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
-            const auto at = std::find(args.begin(), args.end(), std::string("--ultra-accept"));
-            NIBBLER_VERIFY(at != args.end() && at + 1 != args.end() && *(at + 1) == "4,0.2");
-            const auto atSampled = std::find(args.begin(), args.end(), std::string("--ultra-accept-sampled"));
-            NIBBLER_VERIFY(atSampled != args.end() && atSampled + 1 != args.end() && *(atSampled + 1) == "0");
-        }
-        // Shown as saved.
-        NIBBLER_COMPARE(page.textField(greedy)->text(), std::string("4,0.2"));
-
-        // Ultra mode off: the rows go, their text is kept (an invalid one held
-        // nothing against Save), nothing passed.
-        typeInto(page, sampled, "lots");
-        page.toggleSwitch(SettingsField::Ultra)->setOn(false);
-        for (const SettingsField field : { greedy, sampled }) {
-            NIBBLER_DATA_ROW("ultra off " + std::to_string(static_cast<int>(field)));
-            NIBBLER_VERIFY(!shown(page.row(field)));
-        }
-        NIBBLER_VERIFY(page.saveButton()->isEnabled());
-        NIBBLER_VERIFY(page.save());
-        {
-            const std::string file = readFile(f.settingsFile());
-            NIBBLER_VERIFY(!contains(file, "\"ultra\": true"));
-            NIBBLER_VERIFY(contains(file, "\"ultraAccept\": \"4,0.2\""));
-            NIBBLER_VERIFY(contains(file, "\"ultraAcceptSampled\": \"0\""));
-            const std::vector<std::string> args = ServerCommand::arguments(
-                f.controller->layout(), f.controller->installation().settings, f.controller->serverOptions());
+            const std::vector<std::string> args = startArguments(f);
             NIBBLER_COMPARE(countOf(args, "--ultra-accept"), std::ptrdiff_t(0));
-            NIBBLER_COMPARE(countOf(args, "--ultra-accept-sampled"), std::ptrdiff_t(0));
+            NIBBLER_VERIFY(passed(args, "--ultra-accept-sampled", "0"));
         }
-
-        // Reset to defaults: empty, the keys out.
-        page.resetToDefaults();
+        // A save of another setting: written as the switches have them.
+        page.toggleSwitch(SettingsField::Kv8)->setOn(false);
         NIBBLER_VERIFY(page.save());
-        for (const char* key : { "ultraAccept", "ultraAcceptSampled" }) {
-            NIBBLER_DATA_ROW(std::string("reset ") + key);
-            NIBBLER_VERIFY(!contains(readFile(f.settingsFile()), key));
+        const std::string file = readFile(f.settingsFile());
+        for (const char* key : { "\"ultra\": true", "\"ultraAcceptSampled\": \"0\"", "\"mine\": \"kept\"" }) {
+            NIBBLER_DATA_ROW(key);
+            NIBBLER_VERIFY(contains(file, key));
         }
-        NIBBLER_COMPARE(page.textField(greedy)->text(), std::string());
+        for (const char* text : { "\"ultraAccept\"", "4,0.2", "0,0.5" }) {
+            NIBBLER_DATA_ROW(std::string("gone ") + text);
+            NIBBLER_VERIFY(!contains(file, text));
+        }
     }
     {
-        // A server without Ultra mode: hidden, as the 16-bit state's row.
-        Fixture older(R"({"ultra": true, "ultraAccept": "2,0.5"})", "kernelforms");
+        // A server without Ultra mode: hidden and off, the file's part as it
+        // is.
+        Fixture older(R"({"ultra": true, "ultraAcceptSampled": "0"})", "kernelforms");
         NIBBLER_VERIFY(older.optionsKnown());
         MainThread::drain();
         showModelSection(*older.page);
@@ -3354,41 +3683,48 @@ NIBBLER_TEST_CASE(ultraModesAcceptancesAreTypedUnderUltraMode)
             NIBBLER_VERIFY(!shown(older.page->row(field)));
             NIBBLER_VERIFY(!older.page->row(field)->isEnabled());
         }
-        NIBBLER_COMPARE(older.page->textField(greedy)->text(), std::string("2,0.5"));
+        NIBBLER_VERIFY(older.page->toggleSwitch(greedy)->isOn());
+        NIBBLER_VERIFY(!older.page->toggleSwitch(sampled)->isOn());
     }
 }
 
-// The two on the 8-bit prompt path need the side file, as the prompt
-// options do: off, saying why, while it is not there; pick partitions
-// (writing) act without it.
-NIBBLER_TEST_CASE(theKernelFormsOnThePromptPathNeedTheSideFile)
+// With the server running on the settings saved the info bar says nothing
+// (no "Saved ... runs with these settings"); a save it does not run with
+// offers "Restart now", the bar's only button; saved back to what it runs
+// with, the bar goes again, and stays away once the server has stopped
+// (the save was the running server's news, not the next start's).
+NIBBLER_TEST_CASE(aServerRunningOnTheSavedSettingsNeedsNoBar)
 {
-    Fixture f({}, "kernelforms");
+    const int port = nibbler::test::freePort();
+    NIBBLER_VERIFY(port > 0);
+    Fixture f(R"({"port": )" + std::to_string(port) + R"(, "slots": 4})");
     SettingsPage& page = *f.page;
     NIBBLER_VERIFY(f.optionsKnown());
-    NIBBLER_VERIFY(waitFor([&] { return page.form().newDefaults; }));
+    showModelSection(page);
+    Paths::makePath(f.root + "/models");
+    nibbler::test::RunningStandIn server(f.root + "/bin/nibbler.exe", port, f.root + "/models");
+    NIBBLER_VERIFY(server.pid != 0);
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        f.controller->refresh();
+        return f.controller->status().state == ServerState::Running;
+    }));
     MainThread::drain();
-    listSideFile(f);
-    const std::vector<SettingsField> promptPath = { SettingsField::K8Tma, SettingsField::Qfuse };
-    for (const SettingsField field : promptPath) {
-        NIBBLER_DATA_ROW("missing " + std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(!page.row(field)->isEnabled());
-        NIBBLER_VERIFY(contains(page.rowMessage(field), "No effect until the 4-bit side file is downloaded"));
-        NIBBLER_VERIFY(page.toggleSwitch(field)->isOn());
-    }
-    NIBBLER_VERIFY(page.row(SettingsField::PickParts)->isEnabled());
-    NIBBLER_COMPARE(page.rowMessage(SettingsField::PickParts), std::string());
-    putSideFile(f, kSideFileBody);
-    for (const SettingsField field : promptPath) {
-        NIBBLER_DATA_ROW("present " + std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(page.row(field)->isEnabled());
-        NIBBLER_COMPARE(page.rowMessage(field), std::string());
-    }
-    page.toggleSwitch(SettingsField::W4)->setOn(false);
-    for (const SettingsField field : promptPath) {
-        NIBBLER_DATA_ROW("off " + std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(!page.row(field)->isEnabled());
-        NIBBLER_VERIFY(contains(page.rowMessage(field), "No effect while the 4-bit side file is off"));
-    }
-    NIBBLER_VERIFY(page.row(SettingsField::PickParts)->isEnabled());
+    NIBBLER_VERIFY(!f.controller->restartNeeded());
+    NIBBLER_VERIFY(page.infoBar()->isHidden());
+
+    setSlots(page, 2);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(f.controller->restartNeeded());
+    NIBBLER_VERIFY(!page.infoBar()->isHidden());
+    NIBBLER_COMPARE(page.infoBar()->title(), std::string("Restart the server to use these settings"));
+    NIBBLER_COMPARE(page.infoBar()->action(), std::string("Restart now"));
+
+    setSlots(page, 4);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!f.controller->restartNeeded());
+    NIBBLER_VERIFY(page.infoBar()->isHidden());
+
+    f.controller->stop();
+    NIBBLER_VERIFY(waitWithTimers([&] { return f.controller->status().state == ServerState::Stopped; }, 10000));
+    NIBBLER_VERIFY(page.infoBar()->isHidden());
 }

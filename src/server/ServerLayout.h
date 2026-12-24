@@ -66,7 +66,47 @@ struct ServerLayout {
     // NIBBLER_SERVER_ROOT, an absolute path where the environment sets one,
     // is used instead: the tests set it to a folder of their own.
     static std::string defaultRoot();
+    // The folder the settings page keeps conversations in across a restart
+    // (ServerSettings::kvDiskDir): kv-disk under defaultRoot(), in the
+    // user's own profile wherever the server is installed. Forward slashes.
+    static std::string defaultKvDiskDir();
 };
+
+// The parts of Ultra mode the settings turn off one by one, each on with
+// it by default, in the settings page's order. A later part is one more
+// name here and one more line in kUltraParts.
+enum class UltraPart {
+    // The lossy acceptance of drafted tokens for greedy requests, and for
+    // sampled ones (temperature above 0).
+    GreedyAcceptance,
+    SampledAcceptance,
+    // The linear attention's state in 16 bits rather than 32.
+    State16,
+    Count
+};
+inline constexpr size_t kUltraPartCount = static_cast<size_t>(UltraPart::Count);
+// Which of them are on, by UltraPart.
+using UltraParts = std::array<bool, kUltraPartCount>;
+inline constexpr UltraParts kAllUltraPartsOn = [] {
+    UltraParts all {};
+    all.fill(true);
+    return all;
+}();
+
+// How a part of Ultra mode is turned off, as the start scripts map
+// settings.json: its key, written only while the part is off -- as
+// `offValue` where its option takes one, else as false -- and the option
+// the server is then given after --ultra, with `offValue` where it has one.
+struct UltraPartInfo {
+    const char* key;
+    const char* offOption;
+    const char* offValue;
+};
+inline constexpr std::array<UltraPartInfo, kUltraPartCount> kUltraParts = { {
+    { "ultraAccept", "--ultra-accept", "0" },
+    { "ultraAcceptSampled", "--ultra-accept-sampled", "0" },
+    { "gdn16", "--no-gdn16", nullptr },
+} };
 
 // The server's settings, as settings.json holds them; the defaults are
 // the server installer's own.
@@ -240,60 +280,47 @@ struct ServerSettings {
     // only with ngramSsd); empty for the server's own
     // (ServerLimits::kNgramCacheMibDefault).
     std::optional<int> ngramCacheMib;
-    // The kernel forms of 2026-12-21 (servers from that day on): newer
-    // kernels, on by default, each with a way back to the form before it
-    // -- the same tokens, reads 1-3 % slower -- for a machine where one
-    // misbehaves. Left out of settings.json while on (written only as
-    // false); passed only where off (--no-k8-tma, --no-qfuse,
-    // --no-pick-parts) and the server takes it.
-    // Long prompts' 8-bit dense products on the TMA-fed tiles (k8Tma).
-    bool k8Tma = true;
-    // Long prompts' GDN scan and attention write their 8-bit rows
-    // themselves rather than through a quantization pass (qfuse).
-    bool qfuse = true;
-    // Writing beyond 256K tokens of context picks the attended groups in
-    // several blocks per row rather than one (pickParts).
-    bool pickParts = true;
-    // Ultra mode and its 16-bit state (the server's master of 2026-12-22,
-    // after 0.4.11), mapped as the start scripts map them, so a file works
-    // the same from either; each passed only where the server takes it.
-    // Ultra mode (ultra, --ultra): speed levers that change the written
-    // text a little -- a drafted token among the model's most likely ones
-    // is kept where the exact test refused it -- and the linear
-    // attention's state in 16 bits. Off by default, written only as true
-    // (a file's false is kept as it is).
+    // Ultra mode (ultra, --ultra; the server's master of 2026-12-22, after
+    // 0.4.11): speed levers that change the written text a little -- a
+    // drafted token among the model's most likely ones is kept where the
+    // exact test refused it -- and the linear attention's state in 16
+    // bits. Off by default, written only as true (a file's false is kept as
+    // it is); passed only where the server takes it.
     bool ultra = false;
-    // The linear attention layers' state in 16 bits (gdn16): true passes
-    // --gdn16, false --no-gdn16 (the 32-bit state under Ultra mode too),
-    // empty neither -- the server's own, 16-bit with ultra, else 32-bit.
-    // Each with or without ultra, as the start scripts pass them: without
-    // it --no-gdn16 is the server's default anyway. Written as the file
-    // has it.
-    std::optional<bool> gdn16;
-    // Ultra mode's lossy acceptances, for greedy requests (ultraAccept,
-    // --ultra-accept) and for sampled ones (ultraAcceptSampled,
-    // --ultra-accept-sampled): "K,A" keeps a drafted token among the
-    // model's K most likely with at least A times the best one's
-    // probability, "0" turns that acceptance off
-    // (ServerLimits::ultraAcceptOf()). Empty, the default and left out of
-    // settings.json: the server's own, 3,0.1. Text in settings.json, as the
-    // server takes them; passed only with Ultra mode, where alone they act.
-    std::string ultraAccept;
-    std::string ultraAcceptSampled;
-    // Two more of the same day, after Ultra mode (servers whose --help
-    // names them), as the start scripts take them. The copy corpus
-    // (copyCorpusMib, --copy-corpus N): N MiB of RAM, 1 to
-    // ServerLimits::kCopyCorpusMibMax, that keep what earlier requests read
-    // new and wrote, as drafts for later ones -- a retried request or a
-    // file written again comes faster, the same tokens. A request's speed
-    // then shows whether another user's text was alike, so it is off by
-    // default: 0, which is neither written nor passed.
+    // Its parts (kUltraParts), by UltraPart: each on by default, the
+    // server's own with Ultra mode; off passes the part's option after
+    // --ultra, where the server takes it, and is the only value written.
+    // Kept while Ultra mode is off, when nothing of them is passed.
+    UltraParts ultraParts = kAllUltraPartsOn;
+    bool ultraPart(UltraPart part) const { return ultraParts[static_cast<size_t>(part)]; }
+    void setUltraPart(UltraPart part, bool on) { ultraParts[static_cast<size_t>(part)] = on; }
+    // The copy corpus (copyCorpusMib, --copy-corpus N; servers whose --help
+    // names it, after Ultra mode), as the start scripts take it: N MiB of
+    // RAM, 1 to ServerLimits::kCopyCorpusMibMax, that keep what earlier
+    // requests read new and wrote, as drafts for later ones -- a retried
+    // request or a file written again comes faster, the same tokens. A
+    // request's speed then shows whether another user's text was alike, so
+    // it is off by default: 0, which is neither written nor passed.
     int copyCorpusMib = 0;
-    // The routed experts' block scales as 5-bit codes (sc5), without a
-    // switch on the settings page: the same tokens, about 4 % fewer expert
-    // bytes a round. On by default, as the server runs it untold; false
-    // passes --no-sc5, and is the only value written.
-    bool sc5 = true;
+    // The conversation cache takes GPU memory as conversations need it
+    // rather than its whole size at start (kvOnDemand, --kv-on-demand;
+    // servers whose --help names it): 16 GiB less at start with the cache
+    // the server sizes, the same tokens, but a program that fills the GPU
+    // later can leave conversations short of room. Off by default, written
+    // only as true.
+    bool kvOnDemand = false;
+    // The cached conversations kept across a restart (kvDiskDir,
+    // --kv-disk-dir; servers whose --help names it): a clean stop writes
+    // them to this folder, a later start reads one back when a request goes
+    // on with it. The files hold what users wrote, so it is off by default:
+    // empty, neither written nor passed. The settings page sets
+    // ServerLayout::defaultKvDiskDir(), in the user's own profile, and keeps
+    // another folder settings.json names. Native, as the file has it.
+    std::string kvDiskDir;
+    // The most that folder holds, in GiB (kvDiskGib, --kv-disk-gib, passed
+    // only with kvDiskDir); 0 for the server's own
+    // (ServerLimits::kKvDiskGibDefault). Kept while kvDiskDir is empty.
+    double kvDiskGib = 0;
 
     // Settings.json with none of the keys, for a server of that generation
     // (newDefaults) and with or without the tables in the GPU share.
@@ -396,13 +423,11 @@ inline constexpr int kNgramCacheMibMax = 65536;
 inline constexpr int kNgramCacheMibDefault = 1024;
 // The copy corpus in MiB: the server takes 0 (off) to 4096.
 inline constexpr int kCopyCorpusMibMax = 4096;
-// Ultra mode's acceptances, "K,A": the server takes a top K from 0 to 16
-// and a probability ratio A above 0 up to 1; K 0, or "0" alone, is off.
-inline constexpr int kUltraAcceptTopKMax = 16;
-// An acceptance as the server is given it: "K,A" without spaces (K as a
-// plain number, A as written), or "0"; nothing where `text` breaks that
-// rule. Spaces round the parts are taken, as a person types them.
-std::optional<std::string> ultraAcceptOf(std::string_view text);
+// The folder of conversations kept across a restart, in GiB: the server's
+// own size, and the most the settings take (the server takes up to 65536,
+// but the folder is the user's disk).
+inline constexpr double kKvDiskGibDefault = 8.0;
+inline constexpr double kKvDiskGibMax = 1024.0;
 // Text the server is given on its command line: a model name, a key, a
 // host name. Longer is a mistake, not a setting.
 inline constexpr int kTextMaxLength = 256;

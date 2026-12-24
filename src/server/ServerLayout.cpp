@@ -4,8 +4,6 @@
 #include "core/utils/StringUtils.h"
 #include "core/utils/WideString.h"
 
-#include <charconv>
-#include <system_error>
 #include <utility>
 
 #ifdef _WIN32
@@ -93,6 +91,11 @@ std::string ServerLayout::defaultRoot()
 }
 #endif
 
+std::string ServerLayout::defaultKvDiskDir()
+{
+    return defaultRoot() + "/kv-disk";
+}
+
 ServerSettings ServerSettings::defaultsFor(bool newDefaults, bool tablesGpu)
 {
     ServerSettings s;
@@ -117,37 +120,6 @@ void ServerSettings::setTablesGpu(bool on)
     if (qsaKey16 == before.qsaKey16)
         qsaKey16 = after.qsaKey16;
     tablesGpu = on;
-}
-
-std::optional<std::string> ServerLimits::ultraAcceptOf(std::string_view text)
-{
-    const auto trim = [](std::string_view t) {
-        const size_t first = t.find_first_not_of(" \t\r\n");
-        if (first == std::string_view::npos)
-            return std::string_view();
-        return t.substr(first, t.find_last_not_of(" \t\r\n") - first + 1);
-    };
-    const std::string_view whole = trim(text);
-    if (whole == "0")
-        return std::string("0");
-    const size_t comma = whole.find(',');
-    if (comma == std::string_view::npos)
-        return std::nullopt;
-    const std::string_view k = trim(whole.substr(0, comma));
-    const std::string_view a = trim(whole.substr(comma + 1));
-    // Digits and a point only: from_chars would take a sign, an exponent,
-    // "inf" and "nan", which no one means here.
-    if (k.empty() || k.size() > 2 || k.find_first_not_of("0123456789") != std::string_view::npos || a.empty()
-        || a.size() > 32 || a.find_first_not_of("0123456789.") != std::string_view::npos)
-        return std::nullopt;
-    int topK = 0;
-    double ratio = 0;
-    const auto [kEnd, kError] = std::from_chars(k.data(), k.data() + k.size(), topK);
-    const auto [aEnd, aError] = std::from_chars(a.data(), a.data() + a.size(), ratio);
-    if (kError != std::errc() || kEnd != k.data() + k.size() || topK > kUltraAcceptTopKMax || aError != std::errc()
-        || aEnd != a.data() + a.size() || !(ratio > 0 && ratio <= 1))
-        return std::nullopt;
-    return std::to_string(topK) + "," + std::string(a);
 }
 
 } // namespace nibbler

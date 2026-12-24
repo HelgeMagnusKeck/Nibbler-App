@@ -26,7 +26,7 @@ class UiInterfaceSettings;
 // The application put together: the server's controller, the main
 // window's pages -- the setup until it is through, then, as Windows 11's
 // Settings app has its pages, a navigation pane with Home and the
-// sections of the server's settings -- and the tray icon's flyout.
+// server's settings -- and the tray icon's flyout.
 //
 // A first start opens the window on the setup. Once the setup is through,
 // the application starts in the tray: it takes on a server already
@@ -44,9 +44,9 @@ class UiInterfaceSettings;
 // set up, one or both, and each step after it carries a card for each
 // (the Mistral ones from MistralSetupCards); with both there, its Done step
 // asks for the active model.
-// With the Mistral server the one that runs, the settings' first section
-// is its own page (MistralSettingsPage), and the W4 side file section and
-// the Model view, which only the Qwen server has, leave the navigation.
+// With the Mistral server the one that runs, the settings' item shows its
+// own page (MistralSettingsPage), and the Model view, which only the Qwen
+// server has, leaves the navigation.
 class NibblerApp : public Object
 {
 public:
@@ -65,14 +65,15 @@ public:
 
     ServerController* controller() const { return m_controller.get(); }
     AppUpdater* updater() const { return m_updater.get(); }
-    // The main window's navigation: Home, the settings' sections, the
-    // benchmark and the Model view.
+    // The main window's navigation: Home, the server's settings (Model),
+    // the benchmark and the Model view.
     NavigationView* navigation() const { return m_nav; }
     ModelViewPage* modelView() const { return m_modelView; }
     // The setup, for both servers.
     SetupPage* setup() const { return m_setup; }
     HomePage* home() const { return m_home; }
-    // The Mistral server's settings.
+    // The Qwen server's settings, and the Mistral server's.
+    SettingsPage* settingsPage() const { return m_settingsPage; }
     MistralSettingsPage* mistralSettings() const { return m_mistralSettings; }
     // The tray icon's flyout and what it shows.
     TrayFlyout* flyout() const { return m_flyout.get(); }
@@ -92,12 +93,13 @@ private:
     // The flyout's gear: Home, where the setup is through; the setup
     // otherwise.
     void showHomeFromFlyout();
-    // The navigation's item `index`: Home, the settings' sections, the
+    // The navigation's item `index`: Home, the server's settings, the
     // benchmark, the Model view.
     void showPage(int index);
     void toggleFlyout();
-    // The tray icon's orange dot: an update of the app or the server out,
-    // where the user leaves the check at start on.
+    // The tray icon's marks: the orange dot of an update of the app or the
+    // server out, where the user leaves the check at start on; the red
+    // square of a server that failed, which takes its place.
     void refreshAttention();
 
     MainWindow* m_window;

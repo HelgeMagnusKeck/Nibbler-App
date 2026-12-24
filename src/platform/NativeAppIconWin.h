@@ -32,5 +32,8 @@ void* applicationIconIn(unsigned rgb, int pixelSize);
 // The same with a round badge at its bottom right in `badgeRgb`, cut
 // clear of the mark by a ring of nothing: an update waiting.
 void* applicationIconWithBadge(unsigned rgb, unsigned badgeRgb, int pixelSize);
+// The same with a square badge there instead: the server failed
+// (IconBadge.h draws both).
+void* applicationIconWithSquareBadge(unsigned rgb, unsigned badgeRgb, int pixelSize);
 
 } // namespace NibblerWin

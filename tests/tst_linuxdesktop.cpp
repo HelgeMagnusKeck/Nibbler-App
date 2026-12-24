@@ -8,6 +8,8 @@
 #include "theme/Backdrop.h"
 #include "core/settings/PersonalizationSettings.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -95,6 +97,36 @@ NIBBLER_TEST_CASE(mark_badgeSitsBottomRight)
     NIBBLER_COMPARE(alphaAt(icon, c, c), 255);
     // The top-left cell is untouched by it.
     NIBBLER_COMPARE(alphaAt(icon, 9, 9), 255);
+}
+
+// The error's mark: a red square in the same corner, its sides whole
+// pixels flush with the icon's edges, its corners rounded, a ring of
+// nothing round it -- as the Windows tray icon draws it (IconBadge.h).
+NIBBLER_TEST_CASE(mark_errorBadgeIsASquare)
+{
+    for (const int size : { 16, 24, 32 }) {
+        NIBBLER_DATA_ROW(std::to_string(size) + " px");
+        const NibblerLinux::IconPixels icon =
+            NibblerLinux::applicationIconWithSquareBadge(0xFFFFFF, 0xE81123, size);
+        NIBBLER_COMPARE(icon.width, size);
+        const int side = std::max(3, static_cast<int>(std::lround(size * 0.38)));
+        const int first = size - side;
+        const int middle = first + side / 2;
+        int wrong = 0;
+        for (int i = first; i < size; ++i) {
+            wrong += alphaAt(icon, i, middle) != 255 || rgbAt(icon, i, middle) != 0xE81123u;
+            wrong += alphaAt(icon, middle, i) != 255 || rgbAt(icon, middle, i) != 0xE81123u;
+        }
+        NIBBLER_COMPARE(wrong, 0);
+        NIBBLER_COMPARE(alphaAt(icon, first - 1, middle), 0);
+        NIBBLER_COMPARE(alphaAt(icon, middle, first - 1), 0);
+        NIBBLER_COMPARE(alphaAt(icon, first + 1, first + 1), 255);
+        NIBBLER_VERIFY(alphaAt(icon, size - 1, size - 1) < 255);
+        // The top-left cell is untouched by it.
+        const int cell = size * 28 / 100;
+        NIBBLER_COMPARE(alphaAt(icon, cell, cell), 255);
+        NIBBLER_COMPARE(rgbAt(icon, cell, cell), 0xFFFFFFu);
+    }
 }
 
 // The desktop's icon: the white mark on a dark rounded backplate, so it

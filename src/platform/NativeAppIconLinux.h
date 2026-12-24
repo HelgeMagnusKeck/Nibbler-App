@@ -34,5 +34,8 @@ IconPixels applicationIconIn(unsigned rgb, int pixelSize);
 // The same with a round badge at its bottom right in `badgeRgb`, cut
 // clear of the mark by a ring of nothing: an update waiting.
 IconPixels applicationIconWithBadge(unsigned rgb, unsigned badgeRgb, int pixelSize);
+// The same with a square badge there instead: the server failed
+// (IconBadge.h draws both, as on Windows).
+IconPixels applicationIconWithSquareBadge(unsigned rgb, unsigned badgeRgb, int pixelSize);
 
 } // namespace NibblerLinux

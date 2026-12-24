@@ -21,7 +21,8 @@ class PushButton;
 // close button: what shows it hides it.
 //
 // It has height for width: a layout gives it the height its message takes
-// at the width it gets, 48 px at least.
+// at the width it gets, 48 px at least. Given more, it keeps its content at
+// the top, or in the middle where it is centred (setCentered()).
 class InfoBar : public ThemedWidget
 {
 public:
@@ -45,6 +46,12 @@ public:
     void setAction(const std::string& text);
     // The button itself, to change its kind or icon.
     PushButton* actionButton() const { return m_action; }
+
+    // The mark, the text and the button in the middle of a bar taller than
+    // they need -- the tray flyout's, laid over its graph -- rather than
+    // along its top.
+    bool isCentered() const { return m_centered; }
+    void setCentered(bool centered);
 
     Size sizeHint() const override;
     Size minimumSizeHint() const override;
@@ -71,6 +78,9 @@ private:
         int height = 0;
     };
     Arrangement arrange(int width) const;
+    // How far down the content starts: 0, or half the room it leaves where
+    // centred.
+    int contentTop(const Arrangement& a) const;
     void contentChanged();
     void placeAction();
 
@@ -79,6 +89,7 @@ private:
     std::string m_message;
     std::string m_actionText;
     PushButton* m_action;
+    bool m_centered = false;
 };
 
 } // namespace nibbler

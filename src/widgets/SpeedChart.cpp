@@ -221,10 +221,26 @@ Rect SpeedChart::plotRect() const
     return Rect(0, top, width(), std::max(0, height() - top));
 }
 
+Rect SpeedChart::plotCoverRect() const
+{
+    const Rect plot = plotRect();
+    const int gap = quickSettingsStyle().chartGap;
+    return Rect(m_insetLeft, plot.y, std::max(0, width() - m_insetLeft - m_insetRight),
+                std::max(0, plot.height - gap));
+}
+
 void SpeedChart::placePlotWidget()
 {
     if (m_plotWidget)
         m_plotWidget->setGeometry(plotRect());
+    if (m_plotCover)
+        m_plotCover->setGeometry(plotCoverRect());
+}
+
+void SpeedChart::showPlotWidget()
+{
+    if (m_plotWidget)
+        m_plotWidget->setVisible(m_plotWidgetShown && !plotCoverShown());
 }
 
 void SpeedChart::setPlotWidget(Widget* widget)
@@ -236,7 +252,7 @@ void SpeedChart::setPlotWidget(Widget* widget)
     m_plotWidget = widget;
     if (m_plotWidget) {
         m_plotWidget->setParent(this);
-        m_plotWidget->setVisible(m_plotWidgetShown);
+        showPlotWidget();
         placePlotWidget();
     }
     update();
@@ -247,9 +263,41 @@ void SpeedChart::setPlotWidgetShown(bool shown)
     if (shown == m_plotWidgetShown)
         return;
     m_plotWidgetShown = shown;
-    if (m_plotWidget) {
+    placePlotWidget();
+    showPlotWidget();
+    update();
+}
+
+void SpeedChart::setPlotCover(Widget* widget)
+{
+    if (m_plotCover == widget)
+        return;
+    if (m_plotCover)
+        m_plotCover->hide();
+    m_plotCover = widget;
+    if (m_plotCover) {
+        m_plotCover->setParent(this);
+        m_plotCover->setVisible(m_plotCoverShown);
+    }
+    placePlotWidget();
+    showPlotWidget();
+    update();
+}
+
+void SpeedChart::setPlotCoverShown(bool shown)
+{
+    if (shown == m_plotCoverShown)
+        return;
+    m_plotCoverShown = shown;
+    if (m_plotCover) {
         placePlotWidget();
-        m_plotWidget->setVisible(shown);
+        m_plotCover->setVisible(shown);
+    }
+    showPlotWidget();
+    if (plotCoverShown()) {
+        // No hand left over the plot, and no click half made on it.
+        m_plotPressed = false;
+        setCursor(CursorShape::Arrow);
     }
     update();
 }
@@ -273,13 +321,15 @@ void SpeedChart::resizeEvent(const Size& oldSize, const Size& newSize)
 void SpeedChart::mouseMoveEvent(MouseEvent& e)
 {
     if (m_plotClickable)
-        setCursor(plotRect().contains(e.pos) ? CursorShape::PointingHand : CursorShape::Arrow);
+        setCursor(plotRect().contains(e.pos) && !plotCoverShown() ? CursorShape::PointingHand
+                                                                  : CursorShape::Arrow);
     ThemedWidget::mouseMoveEvent(e);
 }
 
 void SpeedChart::mousePressEvent(MouseEvent& e)
 {
-    if (!m_plotClickable || e.button != MouseButton::Left || !plotRect().contains(e.pos)) {
+    if (!m_plotClickable || plotCoverShown() || e.button != MouseButton::Left
+        || !plotRect().contains(e.pos)) {
         ThemedWidget::mousePressEvent(e);
         return;
     }
@@ -330,8 +380,9 @@ void SpeedChart::paintEvent(Painter& painter)
     const float scaleTop = std::floor(band.y) + 0.5f;
     const RectF area(0.0f, scaleTop, w, h - kLineWidth / 2.0f - scaleTop);
 
-    // Another drawing in the plot's place: neither rules nor lines.
-    const bool lines = !(m_plotWidget && m_plotWidgetShown);
+    // Another drawing in the plot's place, or a cover over it: neither
+    // rules nor lines.
+    const bool lines = !(m_plotWidget && m_plotWidgetShown) && !plotCoverShown();
 
     // Furthest back, the dotted rules: at the scale's top and its middle.
     if (lines) {

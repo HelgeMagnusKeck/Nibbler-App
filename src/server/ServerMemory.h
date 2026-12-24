@@ -122,6 +122,10 @@ struct MemoryPlan {
     double engineKvPoolBytes = -1;
     double engineKey16Bytes = -1;
     double engineOtherBytes = -1;
+    // Of the pinned tables: the routed experts read from pinned RAM rather
+    // than the GPU share (the Mistral server's pinnedExperts, with
+    // --experts-host-gib). Below zero where not named.
+    double pinnedExpertsBytes = -1;
     // Not in deviceBytes, and below zero where not named (servers up to
     // 0.4.6): the CUDA graphs the start builds after its block, and the
     // headroom the driver keeps of the share beyond Windows' counters. The
@@ -143,6 +147,10 @@ struct MemoryPlan {
     // server did not say).
     int64_t contextTokens = 0;
     int slots = 0;
+    // The attention caches as one pool for all requests (the Mistral
+    // server's kvPool, with --kv-pool): kvTokens is then the pool's, which
+    // the requests share, one of them up to contextTokens.
+    bool kvPool = false;
     // One memory for the GPU and the system (the DGX Spark under Linux):
     // the share is then the whole memory, and the GPU's part and the
     // pinned part come out of it together. Only Linux servers say it.
@@ -298,6 +306,11 @@ std::optional<MemoryPlan> runPlan(const ServerLayout& layout, const ServerSettin
                                   const ServerOptions& options, std::string* error = nullptr,
                                   std::function<bool()> cancelled = {},
                                   const std::vector<std::string>& extra = {});
+// The dry run of any server that answers --plan in the same JSON (the
+// Mistral 5 Nano server's too): `exe` with its start's `arguments` and
+// --plan after them. Blocking: for a worker thread.
+std::optional<MemoryPlan> runPlanWith(const std::string& exe, std::vector<std::string> arguments,
+                                      std::string* error = nullptr, std::function<bool()> cancelled = {});
 
 } // namespace ServerMemory
 } // namespace nibbler

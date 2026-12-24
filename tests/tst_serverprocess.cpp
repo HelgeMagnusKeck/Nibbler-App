@@ -47,7 +47,7 @@ constexpr int64_t kMiB = 1 << 20;
 
 const char* const kSwitches[] = { "FAKE_NIBBLER_READ", "FAKE_NIBBLER_UNBUFFERED", "FAKE_NIBBLER_DELAY_MS",
                                   "FAKE_NIBBLER_FAIL", "FAKE_NIBBLER_EXIT_AFTER_MS", "FAKE_NIBBLER_HELP",
-                                  "FAKE_NIBBLER_PLAN" };
+                                  "FAKE_NIBBLER_PLAN", "FAKE_NIBBLER_STOP" };
 
 // Sets one of the fake's switches in this process's environment, which
 // the server it starts inherits; empty removes it.
@@ -1071,6 +1071,61 @@ NIBBLER_TEST_CASE(stopWhileStartingEndsTheServer)
     // A start's progress that was on its way when the stop came is not
     // reported after it.
     NIBBLER_COMPARE(recorder.seen.back().state, ServerState::Stopped);
+}
+
+// A server with a clean stop (Windows: its stop event; Linux: SIGTERM) is
+// asked for it and ends by itself, writing what it keeps across a restart.
+NIBBLER_TEST_CASE(aStopAsksTheServerForItsCleanStop)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    setSwitch("FAKE_NIBBLER_HELP", "kvdisk");
+
+    ServerProcess process;
+    process.setLayout(install.layout);
+    const ServerSettings settings = settingsFor(freePort());
+    process.setSettings(settings);
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().state, ServerState::Running);
+    const int pid = process.status().pid;
+
+    process.stop();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Stopping; }, 30000));
+    NIBBLER_COMPARE(process.status().state, ServerState::Stopped);
+    NIBBLER_COMPARE(process.status().error, std::string());
+    NIBBLER_VERIFY(waitGone(pid, 5000));
+    NIBBLER_VERIFY(contains(install.logText(settings.port), "fake: clean stop"));
+}
+
+// One that does not end within the time its clean stop has is killed, as
+// one without a clean stop is.
+NIBBLER_TEST_CASE(aServerThatIgnoresItsCleanStopIsKilled)
+{
+    Install install;
+    NIBBLER_VERIFY(install.ready);
+    setSwitch("FAKE_NIBBLER_HELP", "kvdisk");
+    setSwitch("FAKE_NIBBLER_STOP", "ignore");
+
+    ServerProcess process;
+    process.setLayout(install.layout);
+    process.setCleanStopSeconds(1);
+    const ServerSettings settings = settingsFor(freePort());
+    process.setSettings(settings);
+    process.start();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Starting; }, 30000));
+    NIBBLER_COMPARE(process.status().state, ServerState::Running);
+    const int pid = process.status().pid;
+
+    const auto began = std::chrono::steady_clock::now();
+    process.stop();
+    NIBBLER_VERIFY(waitFor([&] { return process.status().state != ServerState::Stopping; }, 20000));
+    NIBBLER_COMPARE(process.status().state, ServerState::Stopped);
+    NIBBLER_COMPARE(process.status().error, std::string());
+    NIBBLER_VERIFY(waitGone(pid, 5000));
+    // It had its second first.
+    NIBBLER_VERIFY(std::chrono::steady_clock::now() - began >= std::chrono::milliseconds(900));
+    NIBBLER_VERIFY(!contains(install.logText(settings.port), "fake: clean stop"));
 }
 
 // The object goes, the server stays: the next one finds it and can stop

@@ -1,7 +1,13 @@
 #define NIBBLER_TEST_SUITE "TestTrayIcon"
+// Before anything that brings in windows.h: winsock2 has to come first.
+#include "TwoServers.h"
+
 #include "NibblerTest.h"
 
+#include "app/FlyoutView.h"
+#include "app/HomePage.h"
 #include "app/MainWindow.h"
+#include "app/NibblerApp.h"
 #include "app/Services.h"
 #include "core/MainThread.h"
 #include "core/settings/SettingsManager.h"
@@ -10,6 +16,8 @@
 #include "platform/TrayIcon.h"
 #include "theme/ThemeManager.h"
 #include "ui/Application.h"
+#include "widgets/InfoBar.h"
+#include "widgets/NavigationView.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -62,6 +70,62 @@ HWND makeOtherWindow()
         return nullptr;
     return CreateWindowExW(0, L"NibblerTestOtherWindow", L"other", WS_OVERLAPPEDWINDOW, 0, 0, 100,
                            100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+}
+
+// The icon's pixel at (x, y): 0xRRGGBB, and its alpha.
+unsigned rgbAt(const NibblerWin::IconPixels& p, int x, int y)
+{
+    const unsigned char* px = &p.rgba[(static_cast<size_t>(y) * p.width + x) * 4];
+    return (unsigned(px[0]) << 16) | (unsigned(px[1]) << 8) | px[2];
+}
+
+int alphaAt(const NibblerWin::IconPixels& p, int x, int y)
+{
+    return p.rgba[(static_cast<size_t>(y) * p.width + x) * 4 + 3];
+}
+
+// The icon's size in the notification area, and its pixels now.
+int iconSize(const TrayIcon& icon)
+{
+    return GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(static_cast<HWND>(icon.nativeHandle())));
+}
+
+NibblerWin::IconPixels pixelsOf(const TrayIcon& icon)
+{
+    return NibblerWin::iconPixels(icon.iconHandle(), iconSize(icon));
+}
+
+// Whether the icon is the mark alone: its shape, nothing over it.
+bool plainMark(const TrayIcon& icon)
+{
+    const int size = iconSize(icon);
+    const NibblerWin::IconPixels pixels = pixelsOf(icon);
+    const NibblerWin::IconPixels mark = NibblerWin::applicationIcon(size);
+    if (pixels.rgba.size() != mark.rgba.size())
+        return false;
+    for (size_t i = 3; i < pixels.rgba.size(); i += 4)
+        if (pixels.rgba[i] != mark.rgba[i])
+            return false;
+    return true;
+}
+
+// The middle of the error's square, and of the update's dot.
+int squareMiddle(int size)
+{
+    const int side = std::max(3, static_cast<int>(std::lround(size * 0.38)));
+    return size - side + side / 2;
+}
+
+int dotMiddle(int size)
+{
+    return size - static_cast<int>(size * 0.19f) - 1;
+}
+
+// One of the fake server's switches in this process's environment, which
+// the server it starts inherits; empty removes it.
+void setSwitch(const wchar_t* name, const wchar_t* value)
+{
+    SetEnvironmentVariableW(name, value && *value ? value : nullptr);
 }
 
 // Whether the notification area holds the icon now: a modification of
@@ -364,6 +428,119 @@ NIBBLER_TEST_CASE(theIconTakesTheTaskbarsGlyphColour)
     const void* handle = icon.iconHandle();
     SendMessageW(window, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"ImmersiveColorSet"));
     NIBBLER_VERIFY(icon.iconHandle() == handle);
+}
+
+// The update's orange dot, the error's red square, in the same corner:
+// one at a time, the error's first; none, and the icon is the mark alone.
+NIBBLER_TEST_CASE(theIconCarriesOneMarkTheErrorFirst)
+{
+    TrayIcon icon("Nibbler test");
+    const int size = iconSize(icon);
+    NIBBLER_COMPARE(icon.mark(), TrayIcon::Mark::None);
+    NIBBLER_VERIFY(plainMark(icon));
+
+    icon.setAttention(true);
+    NIBBLER_COMPARE(icon.mark(), TrayIcon::Mark::Update);
+    NibblerWin::IconPixels pixels = pixelsOf(icon);
+    NIBBLER_COMPARE(rgbAt(pixels, dotMiddle(size), dotMiddle(size)), 0xF7630Cu);
+    NIBBLER_COMPARE(alphaAt(pixels, dotMiddle(size), dotMiddle(size)), 255);
+
+    icon.setError(true);
+    NIBBLER_VERIFY(icon.error());
+    NIBBLER_COMPARE(icon.mark(), TrayIcon::Mark::Error);
+    pixels = pixelsOf(icon);
+    NIBBLER_COMPARE(rgbAt(pixels, squareMiddle(size), squareMiddle(size)), 0xE81123u);
+    NIBBLER_COMPARE(alphaAt(pixels, squareMiddle(size), squareMiddle(size)), 255);
+    NIBBLER_COMPARE(rgbAt(pixels, size - 1, squareMiddle(size)), 0xE81123u);
+
+    // The update gone meanwhile: the error's mark as it was.
+    const void* handle = icon.iconHandle();
+    icon.setAttention(false);
+    NIBBLER_COMPARE(icon.mark(), TrayIcon::Mark::Error);
+    NIBBLER_VERIFY(icon.iconHandle() == handle);
+
+    icon.setAttention(true);
+    icon.setError(false);
+    NIBBLER_COMPARE(icon.mark(), TrayIcon::Mark::Update);
+    pixels = pixelsOf(icon);
+    NIBBLER_COMPARE(rgbAt(pixels, dotMiddle(size), dotMiddle(size)), 0xF7630Cu);
+    icon.setAttention(false);
+    NIBBLER_COMPARE(icon.mark(), TrayIcon::Mark::None);
+    NIBBLER_VERIFY(plainMark(icon));
+}
+
+// A server that fails to start: the tray icon takes the error's mark, the
+// flyout says "Something went wrong" alone, and its Details brings the
+// window up on Home, wherever it was left, whose info bar says it in full.
+// The next start clears the mark.
+NIBBLER_TEST_CASE(aServerThatFailsMarksTheIcon)
+{
+    MainThread::adopt();
+    Application app("Nibbler test", Size(800, 600));
+    nibbler::test::TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    MainWindow window;
+    window.setTrayMode(true);
+    TrayIcon tray("Nibbler test");
+    NibblerApp nibbler(&window, &tray, two.settings.server());
+    ServerController* controller = nibbler.controller();
+    NIBBLER_VERIFY(two.installQwenModel(*controller));
+    nibbler.start();
+    NIBBLER_VERIFY(nibbler.flyoutView()->notice()->isHidden());
+    NIBBLER_COMPARE(tray.mark(), TrayIcon::Mark::None);
+
+    setSwitch(L"FAKE_NIBBLER_FAIL", L"the engine did not start: out of memory");
+    controller->start();
+    const bool failed =
+        nibbler::test::runUntil([&] { return controller->status().state == ServerState::Failed; });
+    setSwitch(L"FAKE_NIBBLER_FAIL", nullptr);
+    two.track(*controller);
+    NIBBLER_VERIFY(failed);
+    NIBBLER_VERIFY(tray.error());
+    NIBBLER_COMPARE(tray.mark(), TrayIcon::Mark::Error);
+    const int size = iconSize(tray);
+    NIBBLER_COMPARE(rgbAt(pixelsOf(tray), squareMiddle(size), squareMiddle(size)), 0xE81123u);
+    // An update out as well: the error's mark stays.
+    tray.setAttention(true);
+    NIBBLER_COMPARE(tray.mark(), TrayIcon::Mark::Error);
+
+    InfoBar* notice = nibbler.flyoutView()->notice();
+    NIBBLER_VERIFY(!notice->isHidden());
+    NIBBLER_COMPARE(notice->title(), std::string("Something went wrong"));
+    NIBBLER_COMPARE(notice->message(), std::string());
+    nibbler.navigation()->setSelectedIndex(2);
+    NIBBLER_VERIFY(nibbler.home()->isHidden());
+    notice->actionClicked.emit();
+    NIBBLER_COMPARE(nibbler.navigation()->selectedIndex(), 0);
+    NIBBLER_VERIFY(!nibbler.home()->isHidden());
+    NIBBLER_VERIFY(window.isWindowVisible());
+    std::vector<InfoBar*> bars;
+    const std::function<void(Widget*)> collect = [&](Widget* w) {
+        for (Widget* child : w->children()) {
+            if (auto* bar = dynamic_cast<InfoBar*>(child))
+                bars.push_back(bar);
+            collect(child);
+        }
+    };
+    collect(nibbler.home());
+    const std::string error = controller->status().error;
+    NIBBLER_VERIFY(error.find("out of memory") != std::string::npos);
+    NIBBLER_VERIFY(std::any_of(bars.begin(), bars.end(), [&error](const InfoBar* bar) {
+        return !bar->isHidden() && bar->message() == error;
+    }));
+
+    // Loaded again: the mark gone with the error.
+    controller->start();
+    NIBBLER_VERIFY(nibbler::test::runUntil([&] { return controller->status().state == ServerState::Running; }));
+    two.track(*controller);
+    NIBBLER_VERIFY(!tray.error());
+    NIBBLER_VERIFY(tray.mark() != TrayIcon::Mark::Error);
+    NIBBLER_VERIFY(notice->isHidden());
+    controller->stop();
+    NIBBLER_VERIFY(nibbler::test::runUntil([&] { return controller->status().state == ServerState::Stopped; }));
+    nibbler.shutdown();
 }
 
 NIBBLER_TEST_CASE(aNotificationNeedsText)

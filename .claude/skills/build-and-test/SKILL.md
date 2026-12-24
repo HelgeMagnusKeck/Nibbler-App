@@ -116,8 +116,8 @@ A test executable that aborts leaves its `TempDir`s and
   from a test or a trial: it loads a 45 GB model and takes the GPU's
   memory. `tst_serverprocess` starts `fake_nibbler` instead
   (`tests\fake_nibbler\main.cpp`, built with the tests, not a ctest
-  case): it answers `/health`, `/metrics` and `/slots` as the server
-  does, reads a file to stand for the model (`FAKE_NIBBLER_UNBUFFERED=1`
+  case): it answers `/health`, `/metrics`, `/slots` and `/props` as the
+  server does, reads a file to stand for the model (`FAKE_NIBBLER_UNBUFFERED=1`
   reads it unbuffered, as the real loader does), and can be told to fail.
   The test process puts itself in a kill-on-close job, so a fake never
   outlives it.
@@ -153,8 +153,14 @@ A test executable that aborts leaves its `TempDir`s and
   The server's masters after 0.4.11 have stages of their own, each with
   all of the one before: `FAKE_NIBBLER_HELP=kernelforms` (2026-12-21's
   ways back to the older kernels), `ultra` (`--ultra`, `--gdn16`,
-  `--block-verify`) and `corpus` (`--copy-corpus N`, `--no-sc5`); a test
-  of "passed only where `--help` names it" starts the stage before too.
+  `--block-verify`), `corpus` (`--copy-corpus N`, `--no-sc5`), `agents`
+  (`--agent-slice-ms N`, `--unknown-calls-as-text`,
+  `--image-fetch-private`) and `kvdisk` (`--kv-disk-dir DIR`,
+  `--kv-disk-gib G`, `--kv-on-demand`, and the clean stop: the event
+  `Local\nibbler-stop-<pid>` on Windows, SIGTERM on Linux, has it print
+  `fake: clean stop` and end; `FAKE_NIBBLER_STOP=ignore` has it ignore
+  that, so only a kill ends it); a test of "passed only where `--help`
+  names it" starts the stage before too.
   The fake prints `fake: arguments: ...` and the `NIBBLER_PROMPT_K8` it
   was given, for the tests to read. `tst_servercommand` and
   `tst_settingspage` probe it too (`FAKE_NIBBLER_EXE`).
@@ -166,6 +172,10 @@ A test executable that aborts leaves its `TempDir`s and
   n-gram table's 19.07 GiB and `hostNgramCache` names the page cache
   (`--ngram-cache-mib`, 1024 MiB unless given; outside 64..65536 it ends
   with 2, as the real one does).
+- `FAKE_NIBBLER_ROOM=<tokens>` has the fake take less context than
+  `--ctx`, as the Mistral server takes what fits: the room over `--slots`,
+  in steps of 4096, in `/props`'s `default_generation_settings.n_ctx` and the
+  Nano plan's `context` (`tst_benchmark`, `tst_mistralpages`).
 - A controller with no folder chosen probes the default one, so the
   harness's scratch profile points `NIBBLER_SERVER_ROOT` away from
   `%LOCALAPPDATA%\Nibbler` as well: no test runs the real `nibbler.exe`.
@@ -202,8 +212,9 @@ clock). The first start on a profile
 shows a notification saying so, once (`Settings/UiInterface/trayNoticeShown`).
 Closing the window puts it back in the tray and the process keeps
 running; quit it from the icon's right-click menu, or end it with
-`taskkill /IM Nibbler.exe` (no `/F` needed), once, whatever is on
-screen. taskkill posts WM_CLOSE to the application's window in front --
+`taskkill /PID <its PID>` (no `/F` needed), once, whatever is on
+screen; never `/IM Nibbler.exe`: image names ignore case, so it also ends the
+server's `nibbler.exe`. taskkill posts WM_CLOSE to the application's window in front --
 the main window or the flyout when one is shown, the tray icon's hidden
 window otherwise -- and `TrayIcon` takes a WM_CLOSE *posted* to any of
 them as Quit (a WH_GETMESSAGE hook); Alt+F4 and the taskbar's Close

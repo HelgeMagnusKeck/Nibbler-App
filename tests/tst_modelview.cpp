@@ -4,6 +4,7 @@
 
 #include "NibblerTest.h"
 #include "TempDir.h"
+#include "TwoServers.h"
 
 #include "app/FlyoutView.h"
 #include "app/MainWindow.h"
@@ -1488,11 +1489,19 @@ NIBBLER_TEST_CASE(cellsOnlyIsTheCellsAlone)
 
 NIBBLER_TEST_CASE(theFlyoutsGridAsksOnlyWhileUpAndShown)
 {
-    AppFixture f;
-    FlyoutView* view = f.app->flyoutView();
-    TrayFlyout* flyout = f.app->flyout();
-    ModelViewPage* page = f.app->modelView();
-    RoutesFeed* feed = f.app->routesFeed();
+    // An installation with all its files: nothing lies over the flyout's
+    // graph (FlyoutView::notice()).
+    nibbler::test::TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    MainWindow window;
+    NibblerApp app(&window, nullptr, two.settings.server());
+    // Never the user's server: a port nobody listens on.
+    app.modelView()->setEndpoint(closedPort(), "");
+    NIBBLER_VERIFY(two.installQwenModel(*app.controller()));
+    FlyoutView* view = app.flyoutView();
+    TrayFlyout* flyout = app.flyout();
+    ModelViewPage* page = app.modelView();
+    RoutesFeed* feed = app.routesFeed();
     NIBBLER_VERIFY(view != nullptr && flyout != nullptr && feed != nullptr);
     // One feed and one order for both.
     NIBBLER_VERIFY(page->feed() == feed);
@@ -1525,9 +1534,9 @@ NIBBLER_TEST_CASE(theFlyoutsGridAsksOnlyWhileUpAndShown)
     NIBBLER_VERIFY(!feed->isPolling());
 
     // The page and the flyout at once: one poller for both.
-    NavigationView* nav = f.app->navigation();
+    NavigationView* nav = app.navigation();
     nav->show();
-    f.window->present();
+    window.present();
     nav->setSelectedIndex(nav->count() - 1);
     NIBBLER_VERIFY(page->isPolling());
     flyout->showOver(nullptr);
@@ -1564,13 +1573,15 @@ NIBBLER_TEST_CASE(theFlyoutsGridShowsTokensAndAnOldServerQuietly)
         reply.body = routesJson(n + 1, false, { tokenJson(n, 0, 40, 8, n) });
         return reply;
     });
-    TempDir dir("nibbler-flyout-grid");
-    SettingsManager settings(dir.path() + "/settings.db");
-    settings.server()->setInstallFolder(dir.path() + "/Nibbler");
+    // An installation with all its files: nothing lies over the graph.
+    nibbler::test::TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    SettingsManager& settings = two.settings;
     ServerController controller(settings.server());
+    NIBBLER_VERIFY(two.installQwenModel(controller));
     auto feed = std::make_shared<RoutesFeed>(nullptr);
     feed->setEndpoint(server.port(), "");
-    feed->setOrderFile(dir.path() + "/expert-order.bin");
+    feed->setOrderFile(two.path() + "/expert-order.bin");
     // In a flyout of its own, as the application has it, put up.
     TrayFlyout flyout;
     auto* view = new FlyoutView(&controller, flyout.content(), feed, settings.uiInterface());

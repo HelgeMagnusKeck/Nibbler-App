@@ -117,7 +117,8 @@ private:
     void refresh();
     // While the application has no server of its own running: whether
     // another one answers on the port (benchmarkServerAnswers()), asked on
-    // a thread every few seconds.
+    // a thread every few seconds. While its own runs: the context that one
+    // took (benchmarkServerContext()), asked on the thread once a start.
     void probe();
     // A server to measure: the application's, loaded, or another one that
     // answers on the port.
@@ -137,7 +138,8 @@ private:
     // did not, and marks it.
     void markStart(int index, double at);
     // Whether the page offers test `index`: the tests at once up to the
-    // requests at once set, the reads that fit the context (benchmarkShown()).
+    // requests at once set, the reads that fit the context (benchmarkShown())
+    // -- the one set, or the own server's where it reports less.
     bool offered(size_t index) const;
     // Whether the run under way has tests of `group`.
     bool inRun(int group) const;
@@ -197,6 +199,13 @@ private:
     std::atomic<bool> m_probing { false };
     std::atomic<bool> m_otherServer { false };
     bool m_otherShown = false;
+    // The own server: running at the last change of its state; its context
+    // asked for this start, what it answered (0 for nothing), and what
+    // offered() goes by -- 0 while it does not run.
+    bool m_ownRunning = false;
+    bool m_contextAsked = false;
+    std::atomic<int> m_serverContext { 0 };
+    int m_reportedContext = 0;
 };
 
 } // namespace nibbler

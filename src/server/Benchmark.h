@@ -52,8 +52,11 @@ namespace nibbler {
 //   model's own, so every run sends the same requests. Each step judged
 //   by its time to the first token; the card adds the session's time.
 // - At once: the C# new code request n times at the same moment, for every
-//   n up to 32; the page shows 1, 2, 4, 8, 16 and 32 up to the requests at
-//   once set (and 8 at the least), and the count set itself.
+//   n up to 32, and beside each count n different coding requests
+//   (BenchmarkSamples::atOnceTasks(), request i task i): one prompt shares
+//   its experts and drafts among the requests and flatters the batch. The
+//   page shows 1, 2, 4, 8, 16 and 32 up to the requests at once set (and 8
+//   at the least), and the count set itself, of both.
 //   Judged by all the tokens written over the test's time.
 //
 // Every request streams, with the running timings in each event, at seed 42
@@ -80,7 +83,8 @@ struct BenchmarkTest {
     // First token: the prompts sent at the same moment where there are
     // several (`requests` of them, each of its own length), else `prompt`;
     // and for the next turn of a conversation, what the user asks after the
-    // answer to `prompt`.
+    // answer to `prompt`. At once with different requests: request i's
+    // prompt, `requests` of them, and `prompt` empty.
     std::vector<std::string> prompts;
     std::string nextTurn;
     // Agent turns: the session's step, from 0; its request is put together
@@ -113,6 +117,22 @@ std::string benchmarkAgentBody(int step, const std::string& session);
 // `ctx` 0: not known, every read is offered.
 bool benchmarkShown(const BenchmarkTest& test, int slots, int ctx = 0);
 
+// The context part of that: whether `test`'s prompt leaves the server room
+// to answer in a context of `ctx` tokens (a read, a first token test, an
+// agent step; the others are short). `ctx` 0: not known, it fits. A run
+// skips a test that does not fit the context the server reports.
+bool benchmarkFits(const BenchmarkTest& test, int ctx);
+
+// The context a request gets, as a server's GET /props says it
+// (default_generation_settings.n_ctx: both Nibbler servers and
+// llama-server have it), from the body of its answer; 0 where it says none.
+int benchmarkPropsContext(const std::string& body);
+
+// That context, asked of the server on 127.0.0.1:`port`; 0 where it does
+// not answer or says none. Blocks for up to `timeoutMs`; call it off the
+// main thread.
+int benchmarkServerContext(int port, const std::string& apiKey, int timeoutMs = 1500);
+
 // Whether a server answers an OpenAI API on 127.0.0.1:`port` (GET
 // /v1/models), Nibbler or another engine: the benchmark can measure one the
 // application did not start and does not know. Blocks for up to
@@ -126,6 +146,8 @@ const char* csharp();
 const char* javascript();
 // The text the prose tests rewrite and translate: a paragraph of a story.
 const char* proseSource();
+// The tests at once with different requests: 32 coding tasks, one a line.
+const char* atOnceTasks();
 // The agent session's texts (BenchmarkAgent.cpp): its system prompt's
 // parts, the tools it offers as JSON, the user's task, and what its tools
 // answer.
@@ -145,8 +167,11 @@ const char* agentTestsPassed();
 
 // What a test gave. Figures the server did not send are -1.
 struct BenchmarkResult {
-    enum class Status { Ok, Error, Stopped };
+    // Skipped: not sent, its prompt does not fit the context the server
+    // reports (benchmarkFits()); no figures, in no average.
+    enum class Status { Ok, Error, Stopped, Skipped };
     Status status = Status::Ok;
+    // Why it failed, or why it was skipped.
     std::string error;
     // When it began, in the run's seconds.
     double started = 0.0;

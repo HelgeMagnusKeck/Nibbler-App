@@ -77,6 +77,10 @@ std::string cacheCounts(const CacheCounts& counts);
 // "Checking the model's files", "Looking at the model's files", "The
 // model is in place".
 std::string modelPhase(const ModelInstallProgress& progress);
+// The same for the Mistral server's 4-bit side file: "Downloading the
+// side file", "Checking the side file", "Looking at the side file", "The
+// side file is in place".
+std::string trunk4Phase(const ModelInstallProgress& progress);
 
 // The line under the bar: how much of how much, how fast, how long still
 // -- "12.1 GB of 45.3 GB · 112 MB/s · About 12 minutes left" -- and

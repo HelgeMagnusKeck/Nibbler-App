@@ -161,7 +161,6 @@ std::string MistralSettings::toJson() const
     put(out, "trunk4File", trunk4File, d.trunk4File);
     put(out, "promptT4x2", promptT4x2, d.promptT4x2);
     put(out, "promptA8", promptA8, d.promptA8);
-    put(out, "k8Tma", k8Tma, d.k8Tma);
     put(out, "promptMoe4", promptMoe4, d.promptMoe4);
     put(out, "kv8", kv8, d.kv8);
     put(out, "moeSparse", moeSparse, d.moeSparse);
@@ -170,7 +169,10 @@ std::string MistralSettings::toJson() const
     put(out, "mtpAuto", mtpAuto, d.mtpAuto);
     put(out, "copy", copy, d.copy);
     put(out, "copyWide", copyWide, d.copyWide);
+    put(out, "copyCorpusMib", copyCorpusMib, d.copyCorpusMib);
     put(out, "expertS2", expertS2, d.expertS2);
+    put(out, "expertsHostGib", expertsHostGib, d.expertsHostGib);
+    put(out, "kvPool", kvPool, d.kvPool);
     put(out, "ctxStrict", ctxStrict, d.ctxStrict);
     put(out, "trunk4Skip", trunk4Skip, d.trunk4Skip);
     put(out, "cache", cache, d.cache);
@@ -221,7 +223,6 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("trunk4File", s.trunk4File);
     r.read("promptT4x2", s.promptT4x2);
     r.read("promptA8", s.promptA8);
-    r.read("k8Tma", s.k8Tma);
     r.read("promptMoe4", s.promptMoe4);
     r.read("kv8", s.kv8);
     r.read("moeSparse", s.moeSparse);
@@ -230,7 +231,10 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("mtpAuto", s.mtpAuto);
     r.read("copy", s.copy);
     r.read("copyWide", s.copyWide);
+    r.read("copyCorpusMib", s.copyCorpusMib);
     r.read("expertS2", s.expertS2);
+    r.read("expertsHostGib", s.expertsHostGib);
+    r.read("kvPool", s.kvPool);
     r.read("ctxStrict", s.ctxStrict);
     r.read("trunk4Skip", s.trunk4Skip);
     r.read("cache", s.cache);
@@ -346,6 +350,10 @@ std::vector<MistralProblem> mistralProblems(const MistralSettings& s, int qwenPo
         add("mtpHot", "Frequent ids: " + range(0, kMtpHotMax) + " (0: the whole head).");
     if (s.copy != 0 && (s.copy < kCopyMin || s.copy > kCopyMax))
         add("copy", "Copy drafts: 0 (off) or " + range(kCopyMin, kCopyMax) + " a round.");
+    if (s.copyCorpusMib < 0 || s.copyCorpusMib > kCopyCorpusMibMax)
+        add("copyCorpusMib", "Drafts from earlier requests take " + range(0, kCopyCorpusMibMax) + " MiB (0: off).");
+    if (s.expertsHostGib < 0 || s.expertsHostGib > kExpertsHostGibMax)
+        add("expertsHostGib", "Experts in RAM take " + range(0, kExpertsHostGibMax) + " GiB (0: off).");
     if (s.snapshots && (*s.snapshots < 0 || *s.snapshots > kSnapshotsMax))
         add("snapshots", "Snapshots per request: " + range(0, kSnapshotsMax) + ".");
     if (s.snapStride < 0 || s.snapStride > kSnapStrideMax)
@@ -416,6 +424,8 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--copy", { std::to_string(s.copy) });
     if (s.copyWide && s.copy >= MistralLimits::kCopyWideMinCopy)
         add("--copy-wide", { std::to_string(MistralLimits::kCopyWideRows) });
+    if (s.copy > 0 && s.copyCorpusMib > 0)
+        add("--copy-corpus", { std::to_string(s.copyCorpusMib) });
     if (s.ctxStrict)
         add("--ctx-strict");
     if (s.cache && s.snapStride > 0)
@@ -428,20 +438,20 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--prompt-budget", { std::to_string(s.promptBudget) });
     if (s.trunk8 && s.promptA8 > 0)
         add("--prompt-a8", { std::to_string(s.promptA8) });
-    // A way back where the TMA-fed tiles misbehave: they act only on the
-    // rows a scale per 32 values.
-    if (s.trunk8 && s.promptA8 == 2 && !s.k8Tma)
-        add("--no-k8-tma");
     if (s.promptMoe4)
         add("--prompt-moe4");
     if (s.trunk4 && s.promptT4x2)
         add("--prompt-t4x2");
     if (s.kv8)
         add("--kv8");
+    if (s.kvPool)
+        add("--kv-pool");
     if (s.moeSparse)
         add("--moe-sparse");
     if (s.moeSparse && !s.expertS2)
         add("--no-expert-s2");
+    if (s.moeSparse && s.expertsHostGib > 0)
+        add("--experts-host-gib", { std::to_string(s.expertsHostGib) });
     if (!s.cache)
         add("--no-cache");
     if (!s.alias.empty())
@@ -843,6 +853,22 @@ ModelManifest MistralModel::manifest()
         file.path = entry.name;
         manifest.files.push_back(std::move(file));
     }
+    return manifest;
+}
+
+ModelManifest MistralModel::trunk4Manifest()
+{
+    ModelFile file;
+    file.dir = kTrunk4Dir;
+    file.name = kTrunk4Name;
+    file.size = kTrunk4Size;
+    file.sha256 = kTrunk4Sha256;
+    file.repo = kTrunk4Repo;
+    file.commit = kTrunk4Commit;
+    file.path = kTrunk4Name;
+    ModelManifest manifest;
+    manifest.format = 1;
+    manifest.files.push_back(std::move(file));
     return manifest;
 }
 

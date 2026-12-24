@@ -127,6 +127,36 @@ Delta difference(const MemoryPicture& from, const MemoryPicture& to);
 // nothing changes.
 std::string deltaText(const Delta& delta);
 
+// The parts of a plan a setting governs, for the line under the setting:
+// the context (the conversation cache and the requests' own memory), the
+// requests at once, the conversation cache, the resume points, the lookup
+// tables (on the GPU and pinned), the n-gram page cache, the pictures (the
+// vision tower and its cache; with PicturesPinned also the pinned buffers,
+// where the Mistral 5 Nano server keeps the vision weights), the 16-bit
+// index copy, the drafter and the evicted conversations kept in RAM.
+enum class MemoryCost {
+    Context,
+    Slots,
+    ConversationCache,
+    Snapshots,
+    Tables,
+    NgramCache,
+    Pictures,
+    PicturesPinned,
+    Key16,
+    Drafter,
+    HostTier,
+    // The routed experts read from pinned RAM (the Mistral server's
+    // --experts-host-gib).
+    PinnedExperts,
+};
+// What that part of `plan` takes, as the line under the setting says it:
+// "Takes 8.9 GB of GPU memory", "Takes 3.1 GB of RAM", both joined by
+// "and"; on unified memory "Takes 4.0 GB of memory". Empty where the plan
+// does not name the part (no parts, or a finer part it leaves out) or
+// where it takes under 0.05 GB.
+std::string costText(const MemoryPlan& plan, MemoryCost part);
+
 } // namespace MemoryView
 
 // ---------------------------------------------------------------------
@@ -163,6 +193,22 @@ public:
         Runner run;
     };
 
+    // A plan to ask for, of any server: what makes it the same plan as
+    // another (its command line, as far as it costs memory), and how to
+    // run it (blocking, on the worker thread).
+    struct Ask {
+        std::string key;
+        std::function<std::optional<MemoryPlan>(std::string* error, const std::function<bool()>& cancelled)> run;
+    };
+    // The saved settings' plan and the form's, and what else they are had
+    // for (the server's options, the model loaded or not): plans kept of
+    // another scope are dropped.
+    struct Asks {
+        Ask saved;
+        Ask form;
+        std::string scope;
+    };
+
     MemoryPreview();
     ~MemoryPreview() override;
 
@@ -172,6 +218,8 @@ public:
     void setDelayMs(int ms) { m_delayMs = ms; }
     // Asks for the plans of `request`, after the delay.
     void request(Request request);
+    // The same for plans of any server (the Mistral 5 Nano server's).
+    void request(Asks asks);
     // Drops every plan, kept or shown, and stops the work.
     void clear();
 
@@ -198,13 +246,11 @@ private:
     struct Item {
         Slot slot;
         std::string key;
-        ServerSettings settings;
-        std::vector<std::string> extra;
+        std::function<std::optional<MemoryPlan>(std::string* error, const std::function<bool()>& cancelled)> run;
     };
     struct Job {
         uint64_t generation = 0;
         std::vector<Item> items;
-        Runner run;
     };
     struct Kept {
         MemoryPlan plan;
@@ -215,18 +261,17 @@ private:
     void start(Job job);
     void take(uint64_t generation, const Item& item, std::optional<MemoryPlan> plan, const std::string& error);
     void finished();
-    std::string keyOf(const ServerSettings& settings, const std::vector<std::string>& extra) const;
+    static std::string keyOf(const ServerSettings& settings, const std::vector<std::string>& extra);
     const MemoryPlan* kept(const std::string& key);
 
     Timer m_timer;
     int m_delayMs = 120;
-    std::optional<Request> m_pending;
+    std::optional<Asks> m_pending;
     std::optional<Job> m_queued;
     BackgroundTask m_task;
     bool m_running = false;
     uint64_t m_generation = 0;
-    ServerOptions m_options;
-    bool m_loaded = false;
+    std::string m_scope;
     std::string m_formKey;
     std::map<std::string, Kept> m_kept;
 

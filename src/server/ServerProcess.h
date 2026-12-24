@@ -149,6 +149,13 @@ struct ServerProgram {
 // watched: one that ends without being asked to is Failed, with its log's
 // last lines.
 //
+// A stop asks for the server's clean stop first, as its stop scripts do:
+// on Windows it sets the event Local\nibbler-stop-<pid> the newer servers
+// wait on, where there is one; the server ends its requests and, with
+// --kv-disk-dir, writes its cached conversations before it ends. One that
+// has no such event (older servers, the Mistral server) or has not ended
+// within kCleanStopSeconds is killed.
+//
 // Everything that waits -- the launch, the polls of /health, the process's
 // end -- runs on a worker thread of this object's, one task at a time: a
 // stop() during a start cancels the start and ends the half-started
@@ -159,7 +166,7 @@ struct ServerProgram {
 // session of its own (it outlives the application), watched through a
 // pidfd, and found on its port through /proc (ProcessTable). stop() sends
 // SIGTERM, the server's own way to stop, as stop-nibbler.sh does, and
-// SIGKILL where it has not ended within kStopTimeoutSeconds.
+// SIGKILL where it has not ended within kCleanStopSeconds.
 //
 // The server's systemd user service (nibbler.service, which install.sh
 // writes for the installation, and enables with --autostart) is used as
@@ -175,8 +182,11 @@ public:
     // How long a start may take before it is given up, and the server
     // with it.
     static constexpr int kStartTimeoutSeconds = 180;
-    // How long a stop waits for the process to end.
+    // How long a stop waits for the process to end once killed.
     static constexpr int kStopTimeoutSeconds = 15;
+    // How long a clean stop may take before the server is killed: its
+    // cached conversations may be on their way to the disk.
+    static constexpr int kCleanStopSeconds = 30;
 
     ServerProcess();
     // Does not stop the server, which lives on without the application
@@ -203,6 +213,9 @@ public:
     // The last start's duration (ServerStatus::loadSeconds), for the
     // estimate where the reads say nothing.
     void setPreviousLoadSeconds(double seconds);
+    // How long the next stops wait for a clean stop before they kill the
+    // server; 0 for kCleanStopSeconds. For the tests.
+    void setCleanStopSeconds(int seconds);
 
     // Starts the server: Starting, then Running, or Failed with the reason.
     // Nothing while it is starting, running or stopping.
@@ -246,6 +259,7 @@ private:
     std::optional<ServerProgram> m_program;
     int64_t m_expectedBytes = 0;
     double m_previousSeconds = 0;
+    int m_cleanStopSeconds = 0;
 
     ServerStatus m_status;
     uint64_t m_lastCommand = 0;

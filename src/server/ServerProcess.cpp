@@ -349,6 +349,17 @@ bool killProcess(ProcessRef process)
     return TerminateProcess(process, 1) != FALSE;
 }
 
+// Asks the server `pid` for its clean stop, as its stop script does: the
+// event Local\nibbler-stop-<pid> its newer servers wait on (session-local,
+// so this logon session's programs alone can set it). False where it has
+// none: an older server, or the Mistral server.
+bool askToStop(Pid pid)
+{
+    const std::wstring name = L"Local\\nibbler-stop-" + std::to_wstring(pid);
+    const Handle event(OpenEventW(EVENT_MODIFY_STATE, FALSE, name.c_str()));
+    return event && SetEvent(event.h) != FALSE;
+}
+
 // A handle to watch a process by (`toStop`: to end it as well); empty
 // where it cannot be opened.
 Handle openProcess(Pid pid, bool toStop)
@@ -1175,6 +1186,8 @@ struct Command {
     std::optional<ServerProgram> program;
     int64_t expectedBytes = 0;
     double previousSeconds = 0;
+    // How long a stop waits for the clean stop (ServerProcess::setCleanStopSeconds()).
+    int cleanStopSeconds = ServerProcess::kCleanStopSeconds;
 
     // The server's log for `port`.
     std::string logFile(int port) const { return program ? program->logFile : layout.logFile(port); }
@@ -1705,9 +1718,23 @@ private:
             logInfo(lcServer) << format("stopping the server on port %d (PID %lu)", port,
                                         static_cast<unsigned long>(pid));
 #ifdef _WIN32
-            // The server has no gentler way to be stopped; its own stop
-            // script ends it the same way.
-            if (!killProcess(process) && !hasEnded(process)) {
+            // Its clean stop where it has one (the newer servers' stop
+            // event), as its stop script asks for it: it ends the requests
+            // and writes the conversations it keeps across a restart. Killed
+            // where it has none, or has not ended in time; a closing
+            // application leaves it to end by itself.
+            bool ended = false;
+            if (askToStop(pid)) {
+                logInfo(lcServer) << "asked it for its clean stop (its stop event)";
+                ended = waitForEnd(process, c.cleanStopSeconds * 1000);
+                if (!ended && !m_quit)
+                    logWarning(lcServer) << format("the server (PID %lu) did not end within %d s of its stop "
+                                                   "event; killing it",
+                                                   static_cast<unsigned long>(pid), c.cleanStopSeconds);
+            }
+            if (m_quit)
+                return;
+            if (!ended && !killProcess(process) && !hasEnded(process)) {
                 const std::string why = lastSystemMessage();
 #else
             // SIGTERM, the server's own way to stop (it ends the requests
@@ -1725,23 +1752,28 @@ private:
                 return;
             }
 #ifdef _WIN32
-            const bool ended = waitForEnd(process, kStopTimeoutSeconds * 1000);
+            if (!ended)
+                ended = waitForEnd(process, kStopTimeoutSeconds * 1000);
+            const int waited = kStopTimeoutSeconds;
 #else
-            bool ended = waitForEnd(process, kStopTimeoutSeconds * 1000);
+            // Its conversations kept across a restart may be on their way to
+            // the disk: as long as on Windows before SIGKILL.
+            bool ended = waitForEnd(process, c.cleanStopSeconds * 1000);
             if (!ended && !m_quit) {
                 logWarning(lcServer) << format("the server (PID %d) did not end within %d s of SIGTERM; killing it",
-                                               pid, kStopTimeoutSeconds);
+                                               pid, c.cleanStopSeconds);
                 killProcess(process);
                 ended = waitForEnd(process, kKillWaitMs);
             }
+            const int waited = c.cleanStopSeconds;
 #endif
             if (!ended) {
                 if (m_quit)
                     return;
                 logWarning(lcServer) << format("the server (PID %lu) did not stop within %d s",
-                                               static_cast<unsigned long>(pid), kStopTimeoutSeconds);
+                                               static_cast<unsigned long>(pid), waited);
                 fail(c.id, format("The server (PID %lu) did not stop within %d s.",
-                                  static_cast<unsigned long>(pid), kStopTimeoutSeconds),
+                                  static_cast<unsigned long>(pid), waited),
                      pid);
                 return;
             }
@@ -1976,6 +2008,11 @@ void ServerProcess::setPreviousLoadSeconds(double seconds)
     m_previousSeconds = seconds;
 }
 
+void ServerProcess::setCleanStopSeconds(int seconds)
+{
+    m_cleanStopSeconds = seconds;
+}
+
 void ServerProcess::issue(Task task)
 {
     Command command;
@@ -1987,6 +2024,7 @@ void ServerProcess::issue(Task task)
     command.program = m_program;
     command.expectedBytes = m_expectedBytes;
     command.previousSeconds = m_previousSeconds;
+    command.cleanStopSeconds = m_cleanStopSeconds > 0 ? m_cleanStopSeconds : kCleanStopSeconds;
     // Made with the first task: an object that is never asked for one has
     // no thread.
     if (!m_worker)

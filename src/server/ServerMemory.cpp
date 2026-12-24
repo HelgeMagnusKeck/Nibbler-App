@@ -635,6 +635,7 @@ std::optional<MemoryPlan> parsePlan(std::string_view json, std::string* error)
         plan.engineKvPoolBytes = named("engineKvPool");
         plan.engineKey16Bytes = named("engineKey16");
         plan.engineOtherBytes = named("engineOther");
+        plan.pinnedExpertsBytes = named("pinnedExperts");
         // Not in `device`: the CUDA graphs and the driver's headroom the
         // share must also have free (servers after 0.4.6).
         plan.deviceGraphsBytes = named("deviceGraphs");
@@ -648,6 +649,7 @@ std::optional<MemoryPlan> parsePlan(std::string_view json, std::string* error)
     plan.snapshotsAuto = boolOf(chosen, "snapshotsAuto");
     plan.contextTokens = static_cast<int64_t>(numberOf(chosen, "context"));
     plan.slots = static_cast<int>(numberOf(chosen, "slots"));
+    plan.kvPool = boolOf(chosen, "kvPool");
     const Json& advice = member(root, "advice");
     plan.minShareGb = static_cast<int>(numberOf(advice, "minShareGb"));
     plan.maxShareGb = static_cast<int>(numberOf(advice, "maxShareGb"));
@@ -668,16 +670,22 @@ std::optional<MemoryPlan> runPlan(const ServerLayout& layout, const ServerSettin
     }
     std::vector<std::string> arguments = ServerCommand::arguments(layout, settings, options);
     arguments.insert(arguments.end(), extra.begin(), extra.end());
+    // NIBBLER_PROMPT_K8, which a start sets where the settings choose the
+    // prompt path, is not set here: it changes the GPU side by a few
+    // hundred MB at most, and the start plans again with it.
+    return runPlanWith(layout.exe(), std::move(arguments), error, std::move(cancelled));
+}
+
+std::optional<MemoryPlan> runPlanWith(const std::string& exe, std::vector<std::string> arguments,
+                                      std::string* error, std::function<bool()> cancelled)
+{
     arguments.push_back("--plan");
     ConsoleProgram::Options run;
     // It reads the headers of the model's files: a second or two.
     run.timeoutMs = 60000;
     run.cancelled = std::move(cancelled);
     run.maxOutputBytes = 256 * 1024;
-    // NIBBLER_PROMPT_K8, which a start sets where the settings choose the
-    // prompt path, is not set here: it changes the GPU side by a few
-    // hundred MB at most, and the start plans again with it.
-    const ConsoleProgram::Result result = ConsoleProgram::run(layout.exe(), arguments, run);
+    const ConsoleProgram::Result result = ConsoleProgram::run(exe, arguments, run);
     if (!result.started || result.timedOut || result.cancelled) {
         if (error)
             *error = result.error.empty() ? std::string(kServerExeName) + " --plan did not run" : result.error;

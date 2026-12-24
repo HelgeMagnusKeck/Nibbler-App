@@ -48,9 +48,11 @@ constexpr int kPixmapSizes[] = { 16, 22, 24, 32, 48, 64 };
 
 // White, as the glyphs on the dark panels GNOME and DGX OS have; and
 // orange, Windows' colour for something asking to be seen, as the badge
-// of an update waiting -- the same as the Windows icon's.
+// of an update waiting, and red as the square of a server that failed --
+// the same as the Windows icon's.
 constexpr unsigned kGlyphColor = 0xFFFFFF;
 constexpr unsigned kAttentionColor = 0xF7630C;
+constexpr unsigned kErrorColor = 0xE81123;
 
 // How long a call to the watcher or the notification server may take:
 // both answer at once when they are there.
@@ -168,13 +170,17 @@ struct Pixmap {
     std::vector<unsigned char> argb;
 };
 
-std::vector<Pixmap> makePixmaps(bool attention)
+std::vector<Pixmap> makePixmaps(TrayIcon::Mark mark)
 {
     std::vector<Pixmap> out;
     for (const int size : kPixmapSizes) {
-        const NibblerLinux::IconPixels pixels =
-            attention ? NibblerLinux::applicationIconWithBadge(kGlyphColor, kAttentionColor, size)
-                      : NibblerLinux::applicationIconIn(kGlyphColor, size);
+        NibblerLinux::IconPixels pixels;
+        if (mark == TrayIcon::Mark::Error)
+            pixels = NibblerLinux::applicationIconWithSquareBadge(kGlyphColor, kErrorColor, size);
+        else if (mark == TrayIcon::Mark::Update)
+            pixels = NibblerLinux::applicationIconWithBadge(kGlyphColor, kAttentionColor, size);
+        else
+            pixels = NibblerLinux::applicationIconIn(kGlyphColor, size);
         if (pixels.width <= 0 || pixels.height <= 0
             || pixels.rgba.size() != static_cast<size_t>(pixels.width) * pixels.height * 4)
             continue;
@@ -409,6 +415,7 @@ struct TrayIcon::Bus {
     std::string title;
     std::vector<Pixmap> plain;
     std::vector<Pixmap> badged;
+    std::vector<Pixmap> errored;
 
     std::thread thread;
     std::atomic<bool> stop { false };
@@ -418,7 +425,7 @@ struct TrayIcon::Bus {
 
     // Read by the bus's thread as it answers, written by the main thread.
     std::mutex mutex;
-    bool attention = false;
+    TrayIcon::Mark mark = TrayIcon::Mark::None;
     // The notification last shown, whose click opens the window.
     uint32_t notification = 0;
 
@@ -492,10 +499,10 @@ struct TrayIcon::Bus {
     void appendItemProperty(DBusMessageIter* iter, const std::string& property, bool* known)
     {
         *known = true;
-        bool withBadge = false;
+        TrayIcon::Mark shown = TrayIcon::Mark::None;
         {
             std::lock_guard lock(mutex);
-            withBadge = attention;
+            shown = mark;
         }
         if (property == "Category")
             appendVariantString(iter, "ApplicationStatus");
@@ -512,7 +519,9 @@ struct TrayIcon::Bus {
                  || property == "IconThemePath")
             appendVariantString(iter, "");
         else if (property == "IconPixmap")
-            appendVariantPixmaps(iter, withBadge ? badged : plain);
+            appendVariantPixmaps(iter, shown == TrayIcon::Mark::Error    ? errored
+                                       : shown == TrayIcon::Mark::Update ? badged
+                                                                         : plain);
         else if (property == "OverlayIconPixmap" || property == "AttentionIconPixmap")
             appendVariantPixmaps(iter, {});
         else if (property == "ToolTip")
@@ -937,7 +946,7 @@ TrayIcon::TrayIcon(const std::string& appName)
     : m_name(appName)
 {
     // The connection is used from the bus's thread and from this one
-    // (setAttention(), notify()).
+    // (setAttention(), setError(), notify()).
     dbus_threads_init_default();
 
     auto bus = std::make_unique<Bus>();
@@ -964,8 +973,9 @@ TrayIcon::TrayIcon(const std::string& appName)
         return;
     }
 
-    bus->plain = makePixmaps(false);
-    bus->badged = makePixmaps(true);
+    bus->plain = makePixmaps(Mark::None);
+    bus->badged = makePixmaps(Mark::Update);
+    bus->errored = makePixmaps(Mark::Error);
 
     const DBusObjectPathVTable item = { nullptr, &Bus::onItem, nullptr, nullptr, nullptr, nullptr };
     const DBusObjectPathVTable menu = { nullptr, &Bus::onMenu, nullptr, nullptr, nullptr, nullptr };
@@ -1093,11 +1103,26 @@ void TrayIcon::setAttention(bool attention)
     if (m_attention == attention)
         return;
     m_attention = attention;
+    refreshMark();
+}
+
+void TrayIcon::setError(bool error)
+{
+    if (m_error == error)
+        return;
+    m_error = error;
+    refreshMark();
+}
+
+void TrayIcon::refreshMark()
+{
     if (!m_bus || !m_bus->connection)
         return;
     {
         std::lock_guard lock(m_bus->mutex);
-        m_bus->attention = attention;
+        if (m_bus->mark == mark())
+            return;
+        m_bus->mark = mark();
     }
     m_bus->emitItemSignal("NewIcon");
 }

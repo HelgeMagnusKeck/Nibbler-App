@@ -71,9 +71,11 @@ class UiInterfaceSettings;
 //
 // With the Mistral 5 Nano server the one that runs, the Server card shows
 // its version, address and folder; the Qwen server's own rows -- its
-// release's update, the side file, the W4 file and the Network part, which
-// writes the Qwen server's settings.json -- are left out (the Mistral
-// server's network is on its settings page).
+// release's update, the side file and the W4 file -- are left out. The
+// Network part is the active server's: the Qwen server's settings.json, or
+// the Mistral server's options in Nibbler's own settings (its settings
+// page has no network rows), with the Mistral server's checks (a port of
+// its own) and its options greyed where its --help does not list them.
 class HomePage : public Widget
 {
 public:
@@ -92,7 +94,7 @@ public:
     // setup's Model step, where it is turned on and downloaded.
     Signal<> sideFileRequested;
     // "Open the W4 settings" beside the note that settings.json's W4 file
-    // is not the side file: the settings' W4 side file section.
+    // is not the side file: the Model page's W4 side file part.
     Signal<> w4FileRequested;
     // "Add" beside Mistral 5 Nano: its setup, beside the Qwen server.
     Signal<> addMistralRequested;
@@ -108,12 +110,14 @@ private:
     // The Models card: which runs, the switch, the Mistral server added or
     // not.
     void refreshModels();
-    // The Server card's Network part: settings.json's network keys, saved
-    // from here (the settings page leaves them as the file has them).
+    // The Server card's Network part: the active server's network keys,
+    // saved from here (the settings pages leave them as they are kept).
     void buildNetwork(class CardBuilder& card);
     void reloadNetwork();
     void networkChanged();
     void saveNetwork();
+    // What is wrong with a network row as typed, "" if nothing.
+    std::string networkProblem(SettingsField field) const;
 
     ServerController* m_controller;
     ServerAppSettings* m_settings;
@@ -167,6 +171,8 @@ private:
     // lines under their names (a problem replaces a line's note).
     SettingsForm m_netSaved;
     SettingsForm m_netForm;
+    // Whose they are: the Mistral server's, else the Qwen server's.
+    bool m_netMistral = false;
     ExpanderHeader* m_netHead = nullptr;
     TextField* m_port = nullptr;
     ToggleSwitch* m_lan = nullptr;

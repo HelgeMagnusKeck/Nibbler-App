@@ -25,6 +25,7 @@
 #include "widgets/Separator.h"
 #include "widgets/Slider.h"
 #include "widgets/Sparkline.h"
+#include "widgets/SpeedChart.h"
 #include "widgets/StatTile.h"
 #include "widgets/StatusGlyph.h"
 #include "widgets/StepIndicator.h"
@@ -1329,6 +1330,87 @@ NIBBLER_TEST_CASE(infoBar_offersItsAction)
 
     bar.setAction("");
     NIBBLER_VERIFY(bar.actionButton()->isHidden());
+}
+
+// Given more height than it needs -- the tray flyout's, over its graph --
+// a centred bar keeps its content in the middle; its own height is what it
+// was, and a long title is cut short on its one line rather than wrapped.
+NIBBLER_TEST_CASE(infoBar_centresItsContentWhereAsked)
+{
+    InfoBar bar(InfoBar::Severity::Error, "Something went wrong", "");
+    bar.setAction("Details");
+    bar.resize(340, 110);
+    NIBBLER_VERIFY(!bar.isCentered());
+    NIBBLER_COMPARE(bar.actionButton()->geometry().y, 8);
+
+    bar.setCentered(true);
+    NIBBLER_COMPARE(bar.heightForWidth(340), 48);
+    NIBBLER_COMPARE(bar.actionButton()->geometry().y, 8 + (110 - 48) / 2);
+    bar.resize(340, 120);
+    NIBBLER_COMPARE(bar.actionButton()->geometry().y, 8 + (120 - 48) / 2);
+    // No room to spare: at the top, as ever.
+    bar.resize(340, 30);
+    NIBBLER_COMPARE(bar.actionButton()->geometry().y, 8);
+
+    // A message under the title: the button moves up with the content.
+    bar.resize(340, 110);
+    bar.setMessage("The server stopped.");
+    const int content = bar.heightForWidth(340);
+    NIBBLER_VERIFY(content > 48 && content < 110);
+    NIBBLER_COMPARE(bar.actionButton()->geometry().y, 8 + (110 - content) / 2);
+    bar.setMessage("");
+
+    bar.setTitle("The server stopped while it was starting, and its log says a great deal more");
+    NIBBLER_COMPARE(bar.heightForWidth(340), 48);
+    bar.setCentered(false);
+    bar.resize(340, 110);
+    NIBBLER_COMPARE(bar.actionButton()->geometry().y, 8);
+}
+
+// A cover over the speed chart's plot -- the flyout's error -- puts the
+// drawing on it away and takes the plot's clicks, inside the side insets;
+// the chart's size stays.
+NIBBLER_TEST_CASE(speedChart_coverLiesOverThePlot)
+{
+    SpeedChart chart;
+    chart.setInsets(10, 8, 10);
+    auto* drawing = new Widget;
+    chart.setPlotWidget(drawing);
+    chart.setPlotWidgetShown(true);
+    chart.setPlotClickable(true);
+    auto* cover = new Widget;
+    chart.setPlotCover(cover);
+    const Size hint = chart.sizeHint();
+    chart.resize(360, hint.height);
+    int clicks = 0;
+    ScopedConnection connection = chart.plotClicked.connect([&clicks] { ++clicks; });
+    const Rect plot = chart.plotRect();
+    click(&chart, plot.center());
+    NIBBLER_COMPARE(clicks, 1);
+    NIBBLER_VERIFY(cover->isHidden());
+    NIBBLER_VERIFY(!drawing->isHidden());
+
+    chart.setPlotCoverShown(true);
+    NIBBLER_VERIFY(chart.plotCoverShown());
+    NIBBLER_VERIFY(!cover->isHidden());
+    NIBBLER_VERIFY(drawing->isHidden());
+    NIBBLER_VERIFY(chart.plotWidgetShown());
+    NIBBLER_COMPARE(chart.sizeHint(), hint);
+    const Rect at = cover->geometry();
+    NIBBLER_COMPARE(at, chart.plotCoverRect());
+    NIBBLER_COMPARE(at.x, 10);
+    NIBBLER_COMPARE(at.width, 360 - 20);
+    NIBBLER_COMPARE(at.y, plot.y);
+    NIBBLER_COMPARE(at.height, plot.height - quickSettingsStyle().chartGap);
+    click(&chart, plot.center());
+    click(&chart, Point(2, plot.y + 2));
+    NIBBLER_COMPARE(clicks, 1);
+
+    chart.setPlotCoverShown(false);
+    NIBBLER_VERIFY(cover->isHidden());
+    NIBBLER_VERIFY(!drawing->isHidden());
+    click(&chart, plot.center());
+    NIBBLER_COMPARE(clicks, 2);
 }
 
 NIBBLER_TEST_CASE(scrollArea_movesItsContent)

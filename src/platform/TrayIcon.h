@@ -92,6 +92,13 @@ public:
     // asking to be seen (the taskbar's flash), while an update waits.
     void setAttention(bool attention);
     bool attention() const { return m_attention; }
+    // Marks it with a red square in the same corner while the server has
+    // failed: what the flyout and Home say as "Something went wrong".
+    void setError(bool error);
+    bool error() const { return m_error; }
+    // The mark the icon carries: one at a time, the error over the update.
+    enum class Mark { None, Update, Error };
+    Mark mark() const { return m_error ? Mark::Error : m_attention ? Mark::Update : Mark::None; }
 
     // Where the icon is on the screen, in the native pixels of the virtual
     // desktop -- the physical ones, whatever the caller's DPI awareness:
@@ -150,9 +157,13 @@ private:
     int m_iconSize = 0;
     bool m_iconOnLight = false;
     bool m_attention = false;
-    bool m_iconAttention = false;
+    bool m_error = false;
+    // The mark m_icon was made with.
+    Mark m_iconMark = Mark::None;
     bool m_added = false;
 #else
+    // Hands the mark to the bus's thread and tells the panel.
+    void refreshMark();
     // Runs `work` from the main thread's queue, unless this icon is gone by
     // then; and a signal so. From the bus's thread.
     void post(std::function<void(TrayIcon&)> work);
@@ -166,6 +177,7 @@ private:
     std::string m_name;
     std::unique_ptr<Bus> m_bus;
     bool m_attention = false;
+    bool m_error = false;
     // Set on the main thread from what the bus's thread posts.
     bool m_added = false;
     // Where the panel last said the icon was clicked, in its pixels.
