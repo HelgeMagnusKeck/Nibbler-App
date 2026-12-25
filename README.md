@@ -14,7 +14,7 @@ Windows or a DGX Spark under Linux.
 
 Nibbler is made for coding agents. On the Surface Laptop Ultra, Qwen4-35B-A3B writes new code at up to about 270
 tokens a second (a token is a piece of a word) and rewrites a file at up to 1,382; Mistral 5 Nano, a larger model
-(95B weights, 7B active per token, a preview), writes new code at up to about 135 and rewrites a file at up to 452
+(95B weights, 7B active per token), writes new code at up to about 135 and rewrites a file at up to 452
 ([Speed](#speed)). The app itself is light: the Windows installer is under 5 MB, the Linux archive about 3 MB, and there is no browser inside.
 
 **To start,** check [What you need](#what-you-need), then follow [Getting started](#getting-started).
@@ -26,9 +26,9 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,38
   <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,382 tok/s rewriting a C++ file, 692 tok/s editing a file, 268 tok/s writing new code, 1,089 tok/s with 32 requests at once (620 with 8), 9,170 tok/s prefill at its peak, 446 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
 </p>
 
-<p align="center"><b>Mistral 5 Nano</b> (preview) · <a href="https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano">Nibbler for Mistral 5 Nano</a></p>
+<p align="center"><b>Mistral 5 Nano</b> · <a href="https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano">Nibbler for Mistral 5 Nano</a></p>
 <p align="center">
-  <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, work in progress, the best of server 0.4.8 with its fastest options, server 0.4.11, server 0.4.13 with the Nibbler App's options and its fastest options, and 0.4.14 with the App's fastest options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 452 tok/s, editing a file 245, new code with one request 134, 32 requests at once 531 in total (332 with 8), prefill 6,281 tok/s at 8K tokens (5,102 at 128K), mean of 15 writing tests 186 (prose 145). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 221,184 tokens for each of 8 slots." width="100%">
+  <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, the best of server 0.4.8 with its fastest options, server 0.4.11, server 0.4.13 with the Nibbler App's options and its fastest options, and 0.4.14 with the App's fastest options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 452 tok/s, editing a file 245, new code with one request 134, 32 requests at once 531 in total (332 with 8), prefill 6,281 tok/s at 8K tokens (5,102 at 128K), mean of 15 writing tests 186 (prose 145). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 221,184 tokens for each of 8 slots." width="100%">
   <br><sub>All figures with Ultra mode off (quality gate on).</sub>
 </p>
 
@@ -257,15 +257,14 @@ other engine has been measured with this model yet.
 | 1 / 2 / 4 / 8 requests at once, all together | 90 / 146 / 228 / 327 | 118 / 139 / 251 / 330 | 117 / 149 / 261 / 250 (7 slots) |
 
 The server fits the context to its GPU memory: in a 64 GB share about 200K tokens per request with 8 requests at once
-(221K with the 4-bit trunk), the whole 256K with 6 and the fastest options. Longer prompts are refused. Mistral 5 Nano
-is a preview model and its server a preview too; the details are in
-[its README](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano).
+(221K with the 4-bit trunk), the whole 256K with 6 and the fastest options. Longer prompts are refused. The details are
+in [the server's README](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano).
 
 ## Fast without shrinking the model
 
-This part is about the Qwen4-35B-A3B server, and it is more technical than the rest of this page. The Mistral 5
-Nano server is a preview; with the app's options it keeps its large layers in 8 bits, closer to the original model
-than its fastest options (KL divergence 0.0098 against the BF16 reference with those, on its banner).
+This part is about the Qwen4-35B-A3B server, and it is more technical than the rest of this page. With the
+app's options, the Mistral 5 Nano server keeps its large layers in 8 bits, closer to the original model
+than with its fastest options (KL divergence 0.0098 against the BF16 reference with those, on its banner).
 
 **How other engines often get their numbers.** Some other engines reach their speed records for this model by making
 it smaller than its makers shipped it: experts re-quantized to about 3 bits, whole layers in FP8, attention that reads
