@@ -15,21 +15,25 @@
 namespace nibbler {
 
 // Which server the application runs: the Nibbler server for Qwen4-35B-A3B,
-// which it installs from its releases, or the one for Mistral 5 Nano,
-// which the user has as a folder of their own (built, or unpacked). Both
-// take the GPU's memory nearly whole, so one runs at a time.
-enum class ServerKind { Qwen, Mistral };
+// which it installs from its releases, the one for Mistral 5 Nano, or the
+// one for Nemotron Cascade-3 (CascadeServer.h), which the user has as a
+// folder of their own (built, or unpacked). One runs at a time: the first
+// two take the GPU's memory nearly whole.
+enum class ServerKind { Qwen, Mistral, Cascade };
 
 namespace ServerKinds {
 
-// As the application's settings keep it: "qwen", "mistral". Anything
+// Every kind, in the order the pages list them.
+inline constexpr std::array<ServerKind, 3> kAll { ServerKind::Qwen, ServerKind::Mistral, ServerKind::Cascade };
+
+// As the application's settings keep it: "qwen", "mistral", "cascade". Anything
 // else -- nothing kept, by an application from before the choice -- is
 // Qwen, which every installation had until then.
 const char* key(ServerKind kind);
 ServerKind fromKey(std::string_view key);
 // The model, as the pages name it.
 const char* modelName(ServerKind kind);
-// The other one.
+// Mistral for Qwen, Qwen for the others.
 inline ServerKind other(ServerKind kind)
 {
     return kind == ServerKind::Qwen ? ServerKind::Mistral : ServerKind::Qwen;
@@ -72,6 +76,9 @@ inline constexpr int kCopyWideMinCopy = 16;
 // them.
 inline constexpr int kCopyCorpusMibMax = 4096;
 inline constexpr int kExpertsHostGibMax = 1024;
+// The most the kept conversations' folder holds, in GiB (--kv-disk-gib).
+inline constexpr int kKvDiskGibMin = 1;
+inline constexpr int kKvDiskGibMax = 1024;
 // The longer side of a picture (--image-size) and the encoder rows' cache
 // (--image-cache-mib), as the server checks them.
 inline constexpr int kImageSizeMin = 28;
@@ -99,6 +106,9 @@ inline constexpr int kStartTimeoutSeconds = 600;
 // setup).
 struct MistralSettings {
     int port = MistralLimits::kDefaultPort;
+    // The keys a newer application kept here, as a JSON object, written
+    // back as they are; "" for none.
+    std::string others;
     // Asked for; the engine takes as much of it as fits.
     int ctx = 262144;
     int slots = 8;
@@ -139,8 +149,10 @@ struct MistralSettings {
     int copy = 32;
     // A copy that kept a whole window may verify kCopyWideRows rows
     // (--copy-wide, only with copy at kCopyWideMinCopy or more): faster
-    // rewrites, the same tokens. Off by default.
-    bool copyWide = false;
+    // rewrites, the same tokens. On by default since 2026-12-25: long
+    // copies 25-53 % faster on a DGX Spark with 5 snapshots, up to 44 %
+    // here, other text unchanged.
+    bool copyWide = true;
     // MiB of RAM that keep what earlier requests wrote, for later ones to
     // copy drafts from (--copy-corpus, only with copy; 0 off, the default):
     // a retried request comes faster, the same tokens, but a request's
@@ -169,6 +181,15 @@ struct MistralSettings {
     bool cache = true;
     std::optional<int> snapshots = 3;
     int snapStride = 8192;
+    // With the cache: its conversations kept across a restart in this
+    // folder (--kv-disk-dir; empty off, the default): a clean stop writes
+    // them there, a later start reads one back when a request goes on with
+    // it. The same tokens; the files hold what users wrote. The settings
+    // page takes ServerLayout::defaultMistralKvDiskDir(). The most it holds
+    // in GiB (--kv-disk-gib, passed only with the folder; empty the
+    // server's 8).
+    std::string kvDiskDir;
+    std::optional<int> kvDiskGib;
     // Prompt rows per pass (--prompt-chunk, 0 the engine's) and per round
     // while others write (--prompt-budget, 0 a whole chunk). 0 by default:
     // each piece pays a pass's fixed cost again, so 1,024 rows made a joining
@@ -220,9 +241,9 @@ struct MistralProblem {
 };
 
 // What is wrong with `settings`, as the server's checks have it; empty for
-// nothing. `qwenPort`, where above 0: the Qwen server's port, which the
-// Mistral one must not share.
-std::vector<MistralProblem> mistralProblems(const MistralSettings& settings, int qwenPort = 0);
+// nothing. `qwenPort` and `cascadePort`, where above 0: the other servers'
+// ports, which the Mistral one must not share.
+std::vector<MistralProblem> mistralProblems(const MistralSettings& settings, int qwenPort = 0, int cascadePort = 0);
 
 namespace MistralCommand {
 
@@ -233,7 +254,8 @@ namespace MistralCommand {
 // trunk8, --trunk4-file, --trunk4-skip and --prompt-t4x2 only with
 // trunk4, --mtp-hot and --mtp-auto only with mtp, --copy-wide only with
 // --copy 16 or more, --copy-corpus only with copy,
-// --no-expert-s2 and --experts-host-gib only with moe-sparse, the picture options only with
+// --no-expert-s2 and --experts-host-gib only with moe-sparse, --kv-disk-dir
+// only with the cache and --kv-disk-gib only with it, the picture options only with
 // pictures on (--image-fetch-private only with fetching on). `forLog`
 // puts "(hidden)" in the key's place.
 std::vector<std::string> arguments(const MistralSettings& settings, const std::string& modelFolder,
@@ -292,6 +314,9 @@ struct ModelCheck {
 // and the shards: at least one *.safetensors, and every file an index
 // (*.safetensors.index.json) names. Quick: names and sizes only.
 ModelCheck checkModel(const std::string& folder);
+// The shards' part of it, for any checkpoint: fills shards and bytes from
+// `check.folder`, and ok, or the problem.
+void checkShards(ModelCheck& check);
 
 // A trunk4 side file given: there, and a *.safetensors. "" where it is
 // fine (or none is given), else why.
@@ -310,8 +335,17 @@ namespace MistralRelease {
 inline constexpr const char* kLatestUrl =
     "https://api.github.com/repos/HelgeMagnusKeck/Nibbler-Mistral-5-Nano/releases/latest";
 inline constexpr const char* kAssetPrefix = "Nibbler-Mistral";
+// Whose release it is: the package's name before its version, the release's
+// title where it has none, and the server in words. The Cascade-3 server's
+// is looked up with the same functions (CascadeRelease::kProgram).
+struct Program {
+    const char* assetPrefix;
+    const char* title;
+    const char* server;
+};
+inline constexpr Program kProgram { kAssetPrefix, "Nibbler for Mistral 5 Nano", "the Mistral 5 Nano server" };
 // "Nibbler-Mistral-<version>-win-arm64.zip" (on Linux -linux-arm64.tar.gz).
-std::string packageName(const std::string& version);
+std::string packageName(const std::string& version, const Program& program = kProgram);
 // What fetchLatest() found.
 struct Lookup {
     std::optional<ServerReleaseInfo> release;
@@ -324,10 +358,10 @@ struct Lookup {
 };
 // The release from the API's JSON; `sums`, the release's SHA256SUMS where
 // the asset gives no digest.
-Lookup fromJson(const std::string& json, const std::string& sums = {});
+Lookup fromJson(const std::string& json, const std::string& sums = {}, const Program& program = kProgram);
 // Asks GitHub (blocking, for a worker thread): the latest release, its
 // package, and its SHA-256 (the digest, else the release's SHA256SUMS).
-Lookup fetchLatest(const std::string& url = kLatestUrl);
+Lookup fetchLatest(const std::string& url = kLatestUrl, const Program& program = kProgram);
 } // namespace MistralRelease
 
 // Mistral 5 Nano's checkpoint on Hugging Face, as its server reads it:

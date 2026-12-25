@@ -8,9 +8,12 @@
 #include "core/utils/Paths.h"
 #include "core/utils/StringUtils.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -260,6 +263,32 @@ NIBBLER_TEST_CASE(foldersAndFilesKeepTheirNames)
 {
     for (const Name& name : names())
         checkFolderAndFile(name);
+}
+
+// A file read again and again by another thread, as a page does with the
+// state a job writes: each write goes through all the same.
+NIBBLER_TEST_CASE(aFileBeingReadIsReplaced)
+{
+    const std::string path = g_base + "/read-while-written.json";
+    NIBBLER_VERIFY(Paths::writeFileAtomically(path, std::string(4000, '0')));
+    std::atomic<bool> done { false };
+    std::thread reader([&] {
+        std::string text;
+        while (!done) {
+            Paths::readFile(path, &text);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    int failed = 0;
+    for (int i = 0; i < 200; ++i)
+        if (!Paths::writeFileAtomically(path, std::string(4000, static_cast<char>('a' + i % 26))))
+            ++failed;
+    done = true;
+    reader.join();
+    NIBBLER_COMPARE(failed, 0);
+    std::string text;
+    NIBBLER_VERIFY(Paths::readFile(path, &text));
+    NIBBLER_COMPARE(text, std::string(4000, static_cast<char>('a' + 199 % 26)));
 }
 
 NIBBLER_TEST_CASE(theDatabaseOpensWritesAndReopens)

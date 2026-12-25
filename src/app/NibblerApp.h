@@ -17,6 +17,7 @@ class NavigationView;
 class RoutesFeed;
 class ServerAppSettings;
 class ServerController;
+class CascadeSettingsPage;
 class SettingsPage;
 class SetupPage;
 class TrayFlyout;
@@ -39,14 +40,16 @@ class UiInterfaceSettings;
 // shown on Home. The installer it runs closes this copy and starts the new
 // one with kUpdatedArgument, which brings the window up on Home.
 //
-// Two servers: the Qwen server and the Mistral 5 Nano server. The setup
-// (SetupPage) is one wizard for both: its first step asks which models to
-// set up, one or both, and each step after it carries a card for each
-// (the Mistral ones from MistralSetupCards); with both there, its Done step
-// asks for the active model.
+// Three servers: Qwen's, Mistral 5 Nano's and Nemotron Cascade-3's. The setup
+// (SetupPage) is one wizard for them: its first step asks which models to
+// set up, and each step after it carries a card for each (MistralSetupCards,
+// CascadeSetupCards); with several there, its Done step asks for the active
+// model.
 // With the Mistral server the one that runs, the settings' item shows its
 // own page (MistralSettingsPage), and the Model view, which only the Qwen
-// server has, leaves the navigation.
+// server has, leaves the navigation. The Cascade server the same
+// (CascadeSettingsPage), which Home also opens while another model is the
+// active one.
 class NibblerApp : public Object
 {
 public:
@@ -69,12 +72,13 @@ public:
     // the benchmark and the Model view.
     NavigationView* navigation() const { return m_nav; }
     ModelViewPage* modelView() const { return m_modelView; }
-    // The setup, for both servers.
+    // The setup, for every server.
     SetupPage* setup() const { return m_setup; }
     HomePage* home() const { return m_home; }
     // The Qwen server's settings, and the Mistral server's.
     SettingsPage* settingsPage() const { return m_settingsPage; }
     MistralSettingsPage* mistralSettings() const { return m_mistralSettings; }
+    CascadeSettingsPage* cascadeSettings() const { return m_cascadeSettings; }
     // The tray icon's flyout and what it shows.
     TrayFlyout* flyout() const { return m_flyout.get(); }
     FlyoutView* flyoutView() const { return m_flyoutView; }
@@ -86,10 +90,12 @@ private:
     // The setup, on its first step: the models installed ticked (Qwen
     // where none is), or those given.
     void showSetup();
-    void showSetup(bool qwen, bool mistral);
+    void showSetup(bool qwen, bool mistral, bool cascade);
     void showHome();
     // The navigation's items for the server that runs.
     void applyKind();
+    // The Cascade server's page, whichever server is the active one.
+    void showCascade();
     // The flyout's gear: Home, where the setup is through; the setup
     // otherwise.
     void showHomeFromFlyout();
@@ -113,6 +119,13 @@ private:
     std::shared_ptr<RoutesFeed> m_routes;
     SetupPage* m_setup = nullptr;
     MistralSettingsPage* m_mistralSettings = nullptr;
+    CascadeSettingsPage* m_cascadeSettings = nullptr;
+    // The settings' item shows the Cascade server's page though another
+    // server is the active one: until another item is chosen.
+    bool m_cascadeAsked = false;
+    // The check for updates at the start is through its wait: a server made
+    // the active one after it is looked up then.
+    bool m_updatesAsked = false;
     NavigationView* m_nav = nullptr;
     HomePage* m_home = nullptr;
     SettingsPage* m_settingsPage = nullptr;

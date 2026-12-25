@@ -7,6 +7,7 @@
 // steps beside the Qwen server's cards; kept apart here so that the
 // Mistral code can be taken out again.
 
+#include "SideDownload.h"
 #include "core/Object.h"
 #include "server/MistralServer.h"
 #include "server/ModelInstaller.h"
@@ -18,7 +19,7 @@
 namespace nibbler {
 
 class Card;
-class CheckBox;
+
 class Label;
 class ProgressBar;
 class PushButton;
@@ -94,6 +95,8 @@ public:
     std::string serverText() const;
     bool serverOk() const { return !m_serverFolder.empty() && m_probe.ok() && m_probedFolder == m_serverFolder; }
     bool probing() const { return m_probing; }
+    // Its model is being unloaded for the update installServer() was asked.
+    bool unloading() const { return m_unloading; }
     // The choice of where the server comes from is on show (nothing there
     // yet, or opened again with Change).
     bool serverChoiceOpen() const;
@@ -128,22 +131,20 @@ public:
     // where nothing runs now.
     void runQueued();
 
-    // The 4-bit trunk's tick, off to begin with -- on where the kept
-    // settings use the side file the setup downloads, and it is there.
-    // Ticked, the side file is downloaded into the Mistral server's own
-    // folder (ServerController::mistralTrunk4File()): at once, or once the
-    // job that runs is done, whatever the model's files come from; the
-    // Models step waits for it, and keepFolders() turns the 4-bit trunk on
-    // with that file. Unticked, a download under way stops (its part kept
-    // for the next), and keepFolders() turns off a trunk it had turned on.
-    // A download that fails unticks it and says why beside it.
-    void useTrunk4(bool on);
-    bool trunk4Ticked() const { return m_trunk4; }
+    // The 4-bit trunk's tick (SideDownloadTick), off to begin with -- on
+    // where the kept settings use the side file the setup downloads, and it
+    // is there. Ticked, the side file is downloaded into the Mistral
+    // server's own folder (ServerController::mistralTrunk4File()), whatever
+    // the model's files come from; the Models step waits for it, and
+    // keepFolders() turns the 4-bit trunk on with that file. Unticked,
+    // keepFolders() turns off a trunk it had turned on.
+    void useTrunk4(bool on) { m_trunk4->use(on); }
+    bool trunk4Ticked() const { return m_trunk4->on(); }
     // The side file there and checked, at the cache's word.
-    bool trunk4Ok() const;
-    bool trunk4Queued() const { return m_trunk4Queued; }
+    bool trunk4Ok() const { return m_trunk4->there(); }
+    bool trunk4Queued() const { return m_trunk4->queued(); }
     // The line beside the tick.
-    std::string trunk4Text() const;
+    std::string trunk4Text() const { return m_trunk4->text(); }
 
     // The error on show in either card; "" for none.
     std::string errorText() const;
@@ -158,15 +159,6 @@ private:
     void chooseModelFolder();
     void chooseDownloadFolder();
     void startDownload();
-    void startTrunk4();
-    // The tick beside the folder's choice while the choice is open, else
-    // in its own row under the card's head: the step at its fullest has no
-    // room for a row more.
-    void placeTrunk4(bool inChoice);
-    void refreshTrunk4();
-    // Nothing of the side file's keeps the step: not ticked, or in place
-    // with no job of it running or waiting.
-    bool trunk4Ready() const;
     void emitChanged();
     // Whether the download's button is Replace now: files of its folder
     // were left as they were, and the user has not agreed yet.
@@ -206,6 +198,9 @@ private:
     bool m_sourceTouched = false;
     // Change: the choice open again beside a server that is there.
     bool m_serverChanging = false;
+    // This server's model is being unloaded for its update, which starts
+    // once the server has stopped.
+    bool m_unloading = false;
 
     // Model.
     Card* m_modelCard = nullptr;
@@ -234,25 +229,11 @@ private:
     bool m_modelChanging = false;
     bool m_queued = false;
 
-    // The 4-bit trunk: its tick and the line beside it, with a bar under
-    // them while the side file downloads, in one group that moves between
-    // the folder's choice's row and a row of its own (placeTrunk4()).
-    Widget* m_folderChoiceRow = nullptr;
-    Widget* m_trunk4Foot = nullptr;
-    Widget* m_trunk4Group = nullptr;
-    CheckBox* m_trunk4Box = nullptr;
-    Label* m_trunk4Detail = nullptr;
-    ProgressBar* m_trunk4Progress = nullptr;
-    bool m_trunk4 = false;
-    bool m_trunk4Queued = false;
-    // The kept settings had the 4-bit trunk on with the setup's side file
-    // as the setup began: unticked, keepFolders() turns it off.
+    // The 4-bit trunk.
+    std::unique_ptr<SideDownloadTick> m_trunk4;
+    // The kept settings had it on with the setup's side file as the setup
+    // began: unticked, keepFolders() turns it off.
     bool m_trunk4Kept = false;
-    bool m_syncingTrunk4 = false;
-    // The download's state in words while it runs, and why the last one
-    // failed.
-    std::string m_trunk4Line;
-    std::string m_trunk4Error;
 
     std::string m_serverFolder;
     std::string m_modelFolder;

@@ -12,6 +12,9 @@
 #include "LoopbackHttpServer.h"
 #include "NibblerTest.h"
 
+#include "app/CascadeSettingsPage.h"
+#include "app/CascadeSetupCards.h"
+#include "app/FlyoutView.h"
 #include "app/MainWindow.h"
 #include "app/MemoryBar.h"
 #include "app/MistralSettingsPage.h"
@@ -103,10 +106,12 @@ std::string fileText(const std::string& path)
 
 // A Mistral server package as the release script lays it out: the stand-in
 // as its program, told it is the Nano server by fake-nano beside it, zipped
-// with Windows' tar. The zip's path; empty where tar failed.
-std::string makeMistralPackage(const std::string& dir, const std::string& version)
+// with Windows' tar. The zip's path; empty where tar failed. The Cascade
+// server's is the same with its own name and marker.
+std::string makeMistralPackage(const std::string& dir, const std::string& version,
+                               const std::string& prefix = "Nibbler-Mistral", const std::string& marker = "fake-nano")
 {
-    const std::string top = "Nibbler-Mistral-" + version + "-win-arm64";
+    const std::string top = prefix + "-" + version + "-win-arm64";
     const std::string base = dir + "/package-src";
     const char* required[] = { "start-nibbler.ps1", "stop-nibbler.ps1", "banner.ps1", "Start Nibbler.cmd",
                                "Stop Nibbler.cmd", "uninstall.ps1", "Uninstall Nibbler.cmd", "LICENSE",
@@ -115,8 +120,8 @@ std::string makeMistralPackage(const std::string& dir, const std::string& versio
         writeText(base + "/" + top + "/" + name, std::string(name) + " of " + version + "\r\n");
     writeText(base + "/" + top + "/models.json", "{\"format\": 1, \"files\": []}");
     writeText(base + "/" + top + "/package.json",
-              "{\"name\": \"Nibbler\", \"version\": \"" + version + "\", \"bin\": [\"fake-nano\", \"nibbler.exe\"]}");
-    writeText(base + "/" + top + "/bin/fake-nano", "");
+              "{\"name\": \"Nibbler\", \"version\": \"" + version + "\", \"bin\": [\"" + marker + "\", \"nibbler.exe\"]}");
+    writeText(base + "/" + top + "/bin/" + marker, "");
     std::error_code error;
     std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE),
                                Paths::toFsPath(base + "/" + top + "/bin/nibbler.exe"), error);
@@ -147,14 +152,15 @@ struct MistralGitHub {
         server.reset();
     }
 
-    MistralGitHub(const std::string& zipPath, std::string sha256, bool withDigest)
+    MistralGitHub(const std::string& zipPath, std::string sha256, bool withDigest,
+                  const std::string& prefix = "Nibbler-Mistral")
         : zip(fileText(zipPath))
     {
         digest = withDigest ? sha256 : std::string();
-        const std::string sums = sha256 + " *Nibbler-Mistral-" + version + "-win-arm64.zip\n";
-        server = std::make_unique<LoopbackHttpServer>([this, sums](const LoopbackHttpServer::Request& request) {
+        const std::string sums = sha256 + " *" + prefix + "-" + version + "-win-arm64.zip\n";
+        server = std::make_unique<LoopbackHttpServer>([this, sums, prefix](const LoopbackHttpServer::Request& request) {
             LoopbackHttpServer::Reply reply;
-            const std::string name = "Nibbler-Mistral-" + version + "-win-arm64.zip";
+            const std::string name = prefix + "-" + version + "-win-arm64.zip";
             if (request.path == "/latest") {
                 reply.contentType = "application/json";
                 reply.body = "{\"tag_name\":\"v" + version + "\",\"html_url\":\"" + server->url("/page")
@@ -263,6 +269,96 @@ struct MistralHub {
     }
 };
 
+// The same with a small Cascade checkpoint and, at its own repository, a
+// small draft model; `held`: the files wait.
+struct CascadeHub {
+    std::map<std::string, std::string> files {
+        { "config.json", R"({"architectures": ["NemotronHForCausalLM"]})" },
+        { "tokenizer.json", "{}" },
+        { "model.safetensors.index.json", R"({"weight_map": {"a": "model-00001-of-00001.safetensors"}})" },
+        { "model-00001-of-00001.safetensors", std::string(6000, 'c') },
+    };
+    std::map<std::string, std::string> draft {
+        { "LICENSE", "the licence" },
+        { "config.json", R"({"dflash_config": {}, "vocab_size": 131072})" },
+        { "model.safetensors", std::string(5000, 'd') },
+    };
+    std::atomic<int> modelHits { 0 };
+    std::atomic<int> draftHits { 0 };
+    std::atomic<bool> held { false };
+    // The manifest's hash of the draft model's weights is not theirs.
+    bool wrongDraft = false;
+    std::unique_ptr<LoopbackHttpServer> server;
+
+    CascadeHub()
+    {
+        server = std::make_unique<LoopbackHttpServer>([this](const LoopbackHttpServer::Request& request) {
+            while (held)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            LoopbackHttpServer::Reply reply;
+            const auto serveFrom = [&](const std::map<std::string, std::string>& from, const std::string& repo,
+                                       const std::string& commit, std::atomic<int>& hits) {
+                const std::string prefix = "/" + repo + "/resolve/" + commit + "/";
+                if (request.path.rfind(prefix, 0) != 0)
+                    return false;
+                const auto found = from.find(request.path.substr(prefix.size()));
+                if (found == from.end())
+                    return false;
+                ++hits;
+                reply.body = found->second;
+                return true;
+            };
+            if (!serveFrom(files, CascadeModel::kRepo, CascadeModel::kCommit, modelHits)
+                && !serveFrom(draft, CascadeModel::kDraftRepo, CascadeModel::kDraftCommit, draftHits))
+                reply.status = 404;
+            return reply;
+        });
+    }
+
+    ~CascadeHub()
+    {
+        held = false;
+        server.reset();
+    }
+
+    void serve(ServerController& controller) const
+    {
+        const auto manifestOf = [](const std::map<std::string, std::string>& of, const char* dir, const char* repo,
+                                   const char* commit) {
+            ModelManifest manifest;
+            manifest.format = 1;
+            for (const auto& [name, bytes] : of) {
+                ModelFile file;
+                file.dir = dir;
+                file.name = name;
+                file.size = static_cast<int64_t>(bytes.size());
+                file.sha256 = Sha256::hex(bytes.data(), bytes.size());
+                file.repo = repo;
+                file.commit = commit;
+                file.path = name;
+                manifest.files.push_back(file);
+            }
+            return manifest;
+        };
+        controller.setCascadeManifest(
+            manifestOf(files, CascadeModel::kDir, CascadeModel::kRepo, CascadeModel::kCommit));
+        ModelManifest drafts =
+            manifestOf(draft, CascadeModel::kDraftDir, CascadeModel::kDraftRepo, CascadeModel::kDraftCommit);
+        if (wrongDraft)
+            drafts.files.back().sha256 = std::string(64, 'a');
+        controller.setCascadeDraftManifest(std::move(drafts));
+        controller.setCascadeModelBaseUrl(server->url(""));
+    }
+};
+
+// A draft model of the user's own in `folder`.
+std::string writeDraftModel(const std::string& folder)
+{
+    writeText(folder + "/config.json", R"({"dflash_config": {}, "vocab_size": 131072})");
+    writeText(folder + "/model.safetensors", "weights");
+    return ModelFolder::normalized(folder);
+}
+
 template <typename T>
 void collect(Widget* root, std::vector<T*>& found)
 {
@@ -317,6 +413,7 @@ struct App {
         app = std::make_unique<NibblerApp>(&window, nullptr, two.settings.server());
         app->controller()->setReleaseUrl(github.url("/qwen"));
         app->controller()->setMistralReleaseUrl(github.url("/mistral"));
+        app->controller()->setCascadeReleaseUrl(github.url("/cascade"));
     }
     ~App() { app->shutdown(); }
 
@@ -344,6 +441,7 @@ struct Page {
     {
         controller.setReleaseUrl(github.url("/qwen"));
         controller.setMistralReleaseUrl(github.url("/mistral"));
+        controller.setCascadeReleaseUrl(github.url("/cascade"));
         page.setGeometry(Rect(0, 0, 900, 788));
     }
 
@@ -513,10 +611,13 @@ NIBBLER_TEST_CASE(theMistralSetupChecksBothFoldersBeforeItKeepsThem)
     NIBBLER_COMPARE(fixture.controller.kind(), ServerKind::Mistral);
     NIBBLER_VERIFY(!fixture.controller.mistralSettings().trunk4);
     NIBBLER_VERIFY(!Paths::isFile(fixture.controller.mistralTrunk4File()));
-    // Done: no choice of active model (the Qwen model is not there), what
-    // Mistral 5 Nano takes of the memory said instead of a check.
+    // Done: no choice of active model (the Qwen model is not there). This
+    // server, asked, has no memory plan: what Mistral 5 Nano takes said
+    // instead, and nothing against loading it.
     page.activateLayout();
     NIBBLER_VERIFY(!page.activeModelShown());
+    NIBBLER_VERIFY(runUntil([&] { return !fixture.controller.ownMemoryCheckRunning(); }));
+    NIBBLER_VERIFY(!fixture.controller.ownMemoryPlan(ServerKind::Mistral));
     NIBBLER_VERIFY(labelShown(&page, "Mistral 5 Nano takes about 55 to 61 GB"));
 
     bool loadNow = false;
@@ -1745,7 +1846,7 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
         page.typeInto("imageSize", "");
         NIBBLER_VERIFY(!page.rowInvalid("imageSize"));
 
-        page.switchTo("copyWide", true);
+        page.switchTo("copyWide", false);
         page.switchTo("mtpAuto", true);
         page.switchTo("expertS2", false);
         page.switchTo("ctxStrict", true);
@@ -1757,7 +1858,7 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
         NIBBLER_VERIFY(page.canSave());
         NIBBLER_VERIFY(page.save());
         const MistralSettings kept = controller.mistralSettings();
-        NIBBLER_VERIFY(kept.copyWide && kept.mtpAuto && !kept.expertS2 && kept.ctxStrict);
+        NIBBLER_VERIFY(!kept.copyWide && kept.mtpAuto && !kept.expertS2 && kept.ctxStrict);
         NIBBLER_VERIFY(kept.unknownCallsAsText && kept.imageFetchPrivate);
         NIBBLER_COMPARE(kept.copy, 16);
         NIBBLER_COMPARE(kept.mtp, 3);
@@ -1769,7 +1870,7 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
         page.reload();
         NIBBLER_VERIFY(page.form() == kept);
         page.resetToDefaults();
-        NIBBLER_VERIFY(!page.form().copyWide && page.form().expertS2 && page.form().vision);
+        NIBBLER_VERIFY(page.form().copyWide && page.form().expertS2 && page.form().vision);
     }
 }
 
@@ -2186,6 +2287,73 @@ NIBBLER_TEST_CASE(theSharedCacheTheExpertsInRamAndTheEarlierDraftsFollowTheServe
     }
 }
 
+// The conversations kept across a restart: off where the server does not
+// take them (the pool stand-in, 0.4.14's options); with one that does, the
+// switch follows the conversation cache and the disk space the switch. It
+// takes the default folder, or the one the settings name, and says which;
+// it is no part of the memory plan.
+NIBBLER_TEST_CASE(theKeptConversationsFollowTheServerAndTheCache)
+{
+    for (const char* kind : { "pool", "kvdisk" }) {
+        NIBBLER_DATA_ROW(kind);
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        two.setUpMistral();
+        writeText(two.nanoFolder + "/bin/fake-nano", kind);
+        two.settings.server()->setServerKind("mistral");
+        ServerController controller(two.settings.server());
+        TestRoot window;
+        MistralSettingsPage page(&controller, &window);
+        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+        const auto settled = [&] { return !page.memoryPreview().busy() && page.memoryPreview().formCurrent(); };
+        NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits" && settled(); }));
+        NIBBLER_VERIFY(!page.rowEnabled("kvDiskGib"));
+        if (std::string(kind) == "pool") {
+            NIBBLER_VERIFY(!page.rowEnabled("kvDiskDir"));
+            NIBBLER_COMPARE(page.rowLine("kvDiskDir"), std::string("This server does not take --kv-disk-dir."));
+            continue;
+        }
+        const std::string folder = Paths::toNative(ServerLayout::defaultMistralKvDiskDir());
+        const std::string planLog = two.path() + "/plans.txt";
+        setVariable("FAKE_NIBBLER_PLAN_LOG", planLog.c_str());
+        NIBBLER_VERIFY(page.rowEnabled("kvDiskDir"));
+        NIBBLER_VERIFY(contains(page.rowLine("kvDiskDir"), folder));
+        NIBBLER_VERIFY(page.form().kvDiskDir.empty());
+
+        page.switchTo("kvDiskDir", true);
+        NIBBLER_COMPARE(page.form().kvDiskDir, folder);
+        NIBBLER_VERIFY(page.rowEnabled("kvDiskGib"));
+        // The plan at hand stands: the server is not asked for another.
+        NIBBLER_VERIFY(runUntil(settled));
+        NIBBLER_VERIFY(!Paths::isFile(planLog));
+        setVariable("FAKE_NIBBLER_PLAN_LOG", nullptr);
+        page.switchTo("cache", false);
+        NIBBLER_VERIFY(!page.rowEnabled("kvDiskDir") && !page.rowEnabled("kvDiskGib"));
+        page.switchTo("cache", true);
+        page.typeInto("kvDiskGib", "0");
+        NIBBLER_VERIFY(page.rowInvalid("kvDiskGib"));
+        NIBBLER_VERIFY(!page.canSave());
+        page.typeInto("kvDiskGib", "16");
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(controller.mistralSettings().kvDiskDir, folder);
+        NIBBLER_VERIFY(controller.mistralSettings().kvDiskGib == 16);
+
+        // A folder of the user's own stays through off and on.
+        MistralSettings named = controller.mistralSettings();
+        named.kvDiskDir = two.path() + "/kept";
+        NIBBLER_VERIFY(controller.saveMistralSettings(named));
+        page.reload();
+        NIBBLER_VERIFY(contains(page.rowLine("kvDiskDir"), named.kvDiskDir));
+        page.switchTo("kvDiskDir", false);
+        NIBBLER_VERIFY(page.form().kvDiskDir.empty());
+        page.switchTo("kvDiskDir", true);
+        NIBBLER_COMPARE(page.form().kvDiskDir, named.kvDiskDir);
+        page.resetToDefaults();
+        NIBBLER_VERIFY(page.form().kvDiskDir.empty());
+        NIBBLER_VERIFY(!page.form().kvDiskGib);
+    }
+}
+
 // The info bar at the top of the Mistral server's page: nothing while
 // there is nothing to say -- no server and nothing saved, or the server
 // running on what is saved -- "Saved" after a save with no server
@@ -2337,4 +2505,1532 @@ NIBBLER_TEST_CASE(theW4SettingsAreAPartOfTheModelPage)
     NIBBLER_COMPARE(nav->selectedIndex(), 1);
     NIBBLER_VERIFY(atTop());
     fixture.window.hideWindow();
+}
+
+// ---------------------------------------------------------------------
+// The Nemotron Cascade-3 server
+// ---------------------------------------------------------------------
+
+// Its folders on its page: each checked before it is kept, the reason said
+// on its row where it is refused; then the switch offered.
+namespace {
+
+// The JSON of kept settings with one more key, as a newer application's.
+std::string controllerSettingsWith(const std::string& json, const std::string& member)
+{
+    const std::string kept = json.empty() ? CascadeSettings().toJson() : json;
+    return kept.substr(0, kept.rfind('}')) + "," + member + "}";
+}
+
+} // namespace
+
+NIBBLER_TEST_CASE(theCascadePageKeepsOnlyTheRightFolders)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    NIBBLER_VERIFY(two.makeCascade());
+    ServerController controller(two.settings.server());
+    CascadeSettingsPage page(&controller, nullptr);
+    const auto probed = [&] { return runUntil([&] { return !controller.cascadeProbeRunning(); }); };
+    NIBBLER_COMPARE(page.stateText(), std::string());
+
+    // Another model's server, and no server at all.
+    page.useServerFolder(two.nanoFolder);
+    NIBBLER_VERIFY(!page.browseEnabled());
+    NIBBLER_VERIFY(probed());
+    NIBBLER_VERIFY(contains(page.serverLine(), "not the Nemotron Cascade-3 server"));
+    page.useServerFolder(two.cascadeModel);
+    NIBBLER_VERIFY(probed());
+    NIBBLER_VERIFY(contains(page.serverLine(), "There is no"));
+    NIBBLER_COMPARE(controller.cascadeServerFolder(), std::string());
+
+    page.useServerFolder(two.cascadeFolder);
+    NIBBLER_VERIFY(probed());
+    NIBBLER_COMPARE(page.serverLine(), Paths::toNative(two.cascadeFolder));
+    NIBBLER_VERIFY(controller.kindInstalled(ServerKind::Cascade));
+    // No model yet: no switch offered.
+    NIBBLER_COMPARE(page.stateAction(), std::string());
+
+    page.useModelFolder(two.nanoModel);
+    NIBBLER_VERIFY(contains(page.modelLine(), "not the Nemotron Cascade-3 checkpoint"));
+    NIBBLER_COMPARE(controller.cascadeModelFolder(), std::string());
+    page.useModelFolder(two.cascadeModel);
+    NIBBLER_COMPARE(page.modelLine(), Paths::toNative(two.cascadeModel));
+    NIBBLER_COMPARE(controller.cascadeModelFolder(), two.cascadeModel);
+    NIBBLER_COMPARE(page.stateAction(), std::string("Switch to this model"));
+
+    // Taken: it runs, and its folders hold still while it does.
+    CascadeSettings settings = controller.cascadeSettings();
+    settings.port = two.cascadePort;
+    NIBBLER_VERIFY(controller.saveCascadeSettings(settings));
+    page.clickStateAction();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    NIBBLER_COMPARE(controller.kind(), ServerKind::Cascade);
+    NIBBLER_COMPARE(page.stateText(), std::string());
+    NIBBLER_VERIFY(!page.browseEnabled());
+
+    // A setting saved while it runs: the restart offered.
+    page.moveSlider("ctx", 0);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(page.stateAction(), std::string("Restart now"));
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    NIBBLER_VERIFY(page.browseEnabled());
+}
+
+NIBBLER_TEST_CASE(theCascadePageChecksAndSavesTheStartOptions)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade());
+    two.settings.server()->setServerKind("cascade");
+    ServerController controller(two.settings.server());
+    CascadeSettingsPage page(&controller, nullptr);
+    NIBBLER_COMPARE(page.form(), controller.cascadeSettings());
+    NIBBLER_VERIFY(!page.canSave());
+    page.typeInto("thinkingLoop", "2x");
+    NIBBLER_VERIFY(!page.canSave());
+    NIBBLER_COMPARE(page.rowLine("thinkingLoop"), std::string("A whole number."));
+    page.typeInto("thinkingLoop", "99999999");
+    NIBBLER_VERIFY(!page.canSave());
+    page.typeInto("thinkingLoop", "128");
+    page.typeInto("alias", "my-model");
+    page.moveSlider("ctx", 5);
+
+    // A key saved on Home meanwhile: this page's save keeps it.
+    CascadeSettings onHome = controller.cascadeSettings();
+    onHome.apiKey = "secret";
+    NIBBLER_VERIFY(controller.saveCascadeSettings(onHome));
+    NIBBLER_VERIFY(page.save());
+    const CascadeSettings kept = controller.cascadeSettings();
+    NIBBLER_COMPARE(kept.ctx, 262144);
+    NIBBLER_COMPARE(kept.thinkingLoop, std::optional<int>(128));
+    NIBBLER_COMPARE(kept.alias, std::string("my-model"));
+    NIBBLER_COMPARE(kept.apiKey, std::string("secret"));
+    NIBBLER_COMPARE(kept.port, two.cascadePort);
+    NIBBLER_VERIFY(contains(page.stateText(), "Saved"));
+
+    page.resetToDefaults();
+    NIBBLER_COMPARE(page.form().alias, std::string());
+    NIBBLER_COMPARE(page.form().port, two.cascadePort);
+    page.discard();
+    NIBBLER_COMPARE(page.form().alias, std::string("my-model"));
+}
+
+// What its settings take, from the server's own plan: the bars, the cost
+// under each row, the change after Save with the marks; the port of the
+// server that runs, whichever it is, so that its memory counts as given
+// back.
+NIBBLER_TEST_CASE(theCascadePageShowsTheMemoryItsSettingsTake)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade("draft"));
+    two.settings.server()->setServerKind("cascade");
+    ServerController controller(two.settings.server());
+    TestRoot window;
+    CascadeSettingsPage page(&controller, nullptr, &window);
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits"; }));
+    NIBBLER_COMPARE(page.memoryText(), std::string("Fits this PC's memory"));
+    NIBBLER_COMPARE(page.memoryNote(), std::string("The bars show the memory with the settings saved."));
+    MemoryBar* gpu = page.memoryBar(0);
+    MemoryBar* ram = page.memoryBar(1);
+    NIBBLER_VERIFY(gpu && ram);
+    if (!gpu || !ram)
+        return;
+    NIBBLER_COMPARE(gpu->model().title, std::string("GPU memory"));
+    NIBBLER_COMPARE(gpu->marker(), -1.0);
+    // The model of 17.5 GiB; the conversation cache, the prompt's buffers.
+    NIBBLER_VERIFY(hasEntry(gpu->legend(), "Model 17.5 GB"));
+    NIBBLER_COMPARE(page.memoryCost("snapshots"), std::string("Takes 0.3 GB of RAM"));
+    NIBBLER_COMPARE(page.memoryCost("promptChunk"), std::string("Takes 0.9 GB of GPU memory"));
+    NIBBLER_COMPARE(page.memoryCost("hostCacheGib"), std::string());
+    NIBBLER_COMPARE(page.memoryCost("drafter"), std::string());
+
+    // All the model reads, 256K tokens: 0.7 GiB more, after Save.
+    page.moveSlider("ctx", 5);
+    NIBBLER_COMPARE(page.form().ctx, 262144);
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "After Save: +0.7 GB GPU"; }));
+    NIBBLER_COMPARE(page.memoryCost("ctx"), std::string("Takes 0.9 GB of GPU memory"));
+    NIBBLER_VERIFY(gpu->marker() > 0);
+    NIBBLER_VERIFY(contains(page.memoryNote(), "after Save; the mark"));
+    // 16-bit caches: nearly twice that.
+    page.switchTo("kv8", false);
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryCost("ctx") == "Takes 1.6 GB of GPU memory"; }));
+    page.switchTo("kv8", true);
+    // Conversations in RAM, more snapshots, smaller prompt passes.
+    page.typeInto("hostCacheGib", "8");
+    page.typeInto("snapshots", "32");
+    page.typeInto("promptChunk", "4096");
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryCost("hostCacheGib") == "Takes 8.0 GB of RAM"; }));
+    NIBBLER_COMPARE(page.memoryCost("snapshots"), std::string("Takes 1.5 GB of RAM"));
+    NIBBLER_COMPARE(page.memoryCost("promptChunk"), std::string("Takes 0.2 GB of GPU memory"));
+    // The draft model, once its folder is one.
+    page.useDrafterFolder(writeDraftModel(two.path() + "/Draft model"));
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryCost("drafter") == "Takes 0.8 GB of GPU memory"; }));
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits"; }));
+    NIBBLER_COMPARE(gpu->marker(), -1.0);
+}
+
+// Less than asked fits: said under the context; none of it: the server's
+// reason and what to set the GPU's share to.
+NIBBLER_TEST_CASE(theCascadePageSaysWhereTheSettingsDoNotFit)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade("plan"));
+    two.settings.server()->setServerKind("cascade");
+    ServerController controller(two.settings.server());
+    TestRoot window;
+    // The stand-in's room, which it takes in steps of 4,096.
+    setVariable("FAKE_NIBBLER_ROOM", "200000");
+    CascadeSettingsPage page(&controller, nullptr, &window);
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits"; }));
+    NIBBLER_COMPARE(page.contextFit(), std::string());
+    page.moveSlider("ctx", 5);
+    NIBBLER_VERIFY(runUntil([&] { return page.contextFit() == "With these settings: 196,608 tokens fit."; }));
+    setVariable("FAKE_NIBBLER_ROOM", nullptr);
+    page.discard();
+    NIBBLER_COMPARE(page.contextFit(), std::string());
+
+    // A PC with 64 GB whose share is too small; the plan as the server
+    // words it.
+    const auto answer = [](bool ok, const char* share) {
+        return std::string("{\"format\":1,\"ok\":") + (ok ? "true" : "false")
+            + ",\"error\":\"" + (ok ? "" : "the model needs 19.5 GiB of GPU memory, 14.0 are free") + "\","
+              "\"system\":{\"gpuShare\":" + share + ",\"gpuShareUsed\":1073741824,\"sharedGpuMemory\":25769803776,"
+              "\"sharedGpuMemoryUsed\":0,\"ramTotal\":42949672960,\"ramFree\":34359738368,"
+              "\"ramInstalled\":68719476736,\"unified\":false},"
+              "\"need\":{\"device\":20937965568,\"deviceWeights\":18790481920,\"deviceEngine\":2147483648,"
+              "\"deviceVision\":0,\"pinned\":1073741824,\"pinnedTables\":751619276,\"pinnedSnapshots\":214748364,"
+              "\"pinnedHostTier\":0,\"pinnedBuffers\":107374184},"
+              "\"plan\":{\"context\":8192,\"slots\":1,\"snapshots\":6},"
+              "\"advice\":{\"minShareGb\":24,\"maxShareGb\":40,\"text\":\"Set the GPU's share to 24 to 40 GB.\"}}";
+    };
+    setVariable("FAKE_NIBBLER_PLAN", answer(false, "16106127360").c_str());
+    page.typeInto("snapshots", "7");
+    NIBBLER_VERIFY(runUntil([&] {
+        return page.memoryPreview().formCurrent() && !page.memoryPreview().busy() && page.memoryStatus() != "Checking";
+    }));
+    NIBBLER_VERIFY(contains(page.memoryText(), "Does not fit") || contains(page.memoryText(), "does not fit"));
+    NIBBLER_COMPARE(page.memoryNote(), std::string("Set the GPU's share to 24 to 40 GB."));
+    NIBBLER_VERIFY(page.memoryBar(0) != nullptr);
+    // With a share it fits in: what range does on this PC.
+    setVariable("FAKE_NIBBLER_PLAN", answer(true, "34359738368").c_str());
+    page.typeInto("snapshots", "8");
+    NIBBLER_VERIFY(runUntil([&] {
+        return page.memoryPreview().formCurrent() && !page.memoryPreview().busy()
+            && contains(page.memoryNote(), "On this 64 GB PC a GPU share of 24 to 40 GB fits them.");
+    }));
+    setVariable("FAKE_NIBBLER_PLAN", nullptr);
+}
+
+// The server of today's release says no figures: one line instead of the
+// bars, the rows whose options it does not take greyed, and those no
+// server before had left out. A newer one put in its folder: all of it.
+NIBBLER_TEST_CASE(anOlderCascadeServersPageOffersOnlyWhatItTakes)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade());
+    two.settings.server()->setServerKind("cascade");
+    ServerController controller(two.settings.server());
+    TestRoot window;
+    CascadeSettingsPage page(&controller, nullptr, &window);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_VERIFY(page.memoryShown());
+    NIBBLER_COMPARE(page.memoryText(),
+                    std::string("This server does not say what its settings take. A newer one does."));
+    NIBBLER_VERIFY(page.memoryBar(0) == nullptr);
+    NIBBLER_COMPARE(page.memoryPreview().runs(), 0);
+    for (const char* field : { "snapshots", "hostCacheGib", "copyDrafts", "copyWide", "drafter", "drafterDir", "kv8" }) {
+        NIBBLER_DATA_ROW(field);
+        NIBBLER_VERIFY(page.rowShown(field) && !page.rowEnabled(field));
+        NIBBLER_VERIFY(contains(page.rowLine(field), "This server does not take --"));
+    }
+    for (const char* field : { "ctx", "thinkingLoop", "answerRoom", "alias", "promptChunk", "warmHold" }) {
+        NIBBLER_DATA_ROW(field);
+        NIBBLER_VERIFY(page.rowEnabled(field));
+    }
+    NIBBLER_VERIFY(!page.rowShown("snapStride") && !page.rowShown("unknownCallsAsText") && !page.rowShown("slots")
+                   && !page.rowShown("prompt4bit"));
+    // No draft model for a server that takes none.
+    NIBBLER_COMPARE(page.draftButton().text(), std::string("Download"));
+    NIBBLER_VERIFY(!page.draftButton().enabled());
+    page.typeInto("promptChunk", "8192");
+    page.typeInto("warmHold", "99999");
+    NIBBLER_VERIFY(!page.canSave());
+    page.typeInto("warmHold", "0");
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(controller.cascadeSettings().promptChunk, std::optional<int>(8192));
+
+    // Updated in place: another program by its date.
+    writeText(two.cascadeFolder + "/fake-cascade", "plan");
+    const std::filesystem::path exe = Paths::toFsPath(two.cascadeFolder + "/" + kServerExeName);
+    std::filesystem::last_write_time(exe, std::filesystem::last_write_time(exe) + std::chrono::hours(1));
+    controller.reinspect();
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryBar(0) != nullptr; }));
+    for (const char* field : { "snapshots", "snapStride", "hostCacheGib", "copyDrafts", "kv8", "unknownCallsAsText" }) {
+        NIBBLER_DATA_ROW(field);
+        NIBBLER_VERIFY(page.rowShown(field) && page.rowEnabled(field));
+    }
+    // Not yet in this one.
+    NIBBLER_VERIFY(!page.rowEnabled("copyWide") && !page.rowEnabled("drafter") && !page.rowEnabled("drafterDir"));
+    NIBBLER_VERIFY(!page.rowShown("slots"));
+}
+
+// Requests at once: a row where the server lists --slots alone, its steps
+// 1, 2, 4 and 8, what those beyond the first take, and a context that then
+// fits each of them less. A server without it keeps what was set.
+NIBBLER_TEST_CASE(theCascadePageOffersRequestsAtOnceWhereTheServerDoes)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade("slots"));
+    two.settings.server()->setServerKind("cascade");
+    ServerController controller(two.settings.server());
+    TestRoot window;
+    CascadeSettingsPage page(&controller, nullptr, &window);
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits"; }));
+    NIBBLER_VERIFY(page.rowShown("slots") && page.rowEnabled("slots"));
+    NIBBLER_VERIFY(page.rowShown("prompt4bit") && page.rowEnabled("prompt4bit"));
+    NIBBLER_COMPARE(page.rowLine("slots"),
+                    std::string("How many requests the server works on together, from 1 to 8. More take more GPU memory."));
+    NIBBLER_COMPARE(page.sliderReadout("slots"), std::string("1"));
+    NIBBLER_COMPARE(page.memoryCost("slots"), std::string());
+    page.moveSlider("ctx", 5);
+    for (int step = 0; step < 4; ++step) {
+        page.moveSlider("slots", step);
+        NIBBLER_COMPARE(page.form().slots, 1 << step);
+        NIBBLER_COMPARE(page.sliderValue("slots"), step);
+        NIBBLER_COMPARE(page.sliderReadout("slots"), std::to_string(1 << step));
+    }
+    // Four of 256K tokens: 0.77 GiB and a state of 0.1 each.
+    page.moveSlider("slots", 2);
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryCost("slots") == "Takes 2.6 GB of GPU memory"; }));
+    NIBBLER_COMPARE(page.memoryCost("ctx"), std::string("Takes 3.5 GB of GPU memory"));
+    NIBBLER_COMPARE(page.memoryCost("snapshots"), std::string("Takes 0.6 GB of RAM"));
+    NIBBLER_VERIFY(contains(page.memoryStatus(), "After Save: +"));
+    setVariable("FAKE_NIBBLER_ROOM", "400000");
+    page.typeInto("snapshots", "8");
+    NIBBLER_VERIFY(runUntil([&] {
+        return contains(page.contextFit(), "tokens per request. Fewer requests at once leave more.");
+    }));
+    setVariable("FAKE_NIBBLER_ROOM", nullptr);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(controller.cascadeSettings().slots, 4);
+    NIBBLER_COMPARE(controller.installation().settings.slots, 4);
+
+    page.resetToDefaults();
+    NIBBLER_COMPARE(page.form().slots, 1);
+    NIBBLER_COMPARE(page.sliderValue("slots"), 0);
+    page.discard();
+
+    // Kept off the steps, by hand: shown as it is, the thumb beside it.
+    CascadeSettings three = controller.cascadeSettings();
+    three.slots = 3;
+    NIBBLER_VERIFY(controller.saveCascadeSettings(three));
+    NIBBLER_COMPARE(page.sliderReadout("slots"), std::string("3"));
+    NIBBLER_COMPARE(page.form().slots, 3);
+}
+
+// The draft model's button, beside its folder: Resume over a part of it;
+// Cancel with a bar while it runs; once in, the form names its folder, the
+// application's own, and has it on, for Save. The model's files stay
+// vouched for.
+NIBBLER_TEST_CASE(theDraftModelsButtonDownloadsItAndTurnsItOn)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade("draft"));
+    two.settings.server()->setServerKind("cascade");
+    CascadeHub hub;
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    // The model in the application's own folder, by the same cache.
+    NIBBLER_VERIFY(controller.installCascadeModel({}));
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    NIBBLER_VERIFY(controller.inspectCascadeModel({}).complete());
+
+    const std::string own = controller.cascadeOwnDraftFolder();
+    NIBBLER_COMPARE(own, controller.cascadeRoot() + "/models/cascade-3-dflash2");
+    writeText(own + "/model.safetensors.part", hub.draft["model.safetensors"].substr(0, 1000));
+    CascadeSettingsPage page(&controller, nullptr);
+    SideDownloadButton& button = page.draftButton();
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_COMPARE(button.text(), std::string("Resume"));
+    NIBBLER_VERIFY(button.enabled() && button.shown() && !button.progressShown());
+    NIBBLER_VERIFY(contains(page.rowLine("drafterDir"), "from Hugging Face, or a folder you have, used where it is."));
+    NIBBLER_VERIFY(shownButton(&page, "Licence") != nullptr);
+
+    hub.held = true;
+    button.click();
+    NIBBLER_VERIFY(controller.cascadeDraftInstallRunning());
+    NIBBLER_VERIFY(!controller.cascadeModelInstallRunning() && !controller.mistralTrunk4InstallRunning());
+    NIBBLER_COMPARE(button.text(), std::string("Cancel"));
+    NIBBLER_VERIFY(button.enabled() && button.progressShown());
+    NIBBLER_VERIFY(contains(button.status(), "draft model"));
+    button.click();
+    hub.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    NIBBLER_VERIFY(!page.form().drafter && page.form().drafterDir.empty());
+    NIBBLER_VERIFY(!button.progressShown() && button.status().empty());
+
+    button.click();
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    NIBBLER_COMPARE(fileText(own + "/model.safetensors"), hub.draft["model.safetensors"]);
+    NIBBLER_VERIFY(Paths::isFile(own + "/LICENSE"));
+    NIBBLER_COMPARE(page.form().drafterDir, own);
+    NIBBLER_VERIFY(page.form().drafter);
+    NIBBLER_COMPARE(page.rowLine("drafterDir"), Paths::toNative(own));
+    NIBBLER_COMPARE(button.text(), std::string("Downloaded"));
+    NIBBLER_VERIFY(!button.enabled());
+    NIBBLER_COMPARE(button.status(), std::string("Downloaded. Save turns it on."));
+    NIBBLER_VERIFY(shownButton(&page, "Licence") == nullptr);
+    NIBBLER_VERIFY(controller.inspectCascadeModel({}).complete());
+    // Nothing kept before Save.
+    NIBBLER_VERIFY(!controller.cascadeSettings().drafter);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(controller.cascadeSettings().usesDrafter());
+    NIBBLER_COMPARE(controller.cascadeSettings().drafterDir, own);
+    NIBBLER_VERIFY(button.status().empty());
+    // The checkpoint's job keeps the cache's word on it in turn.
+    NIBBLER_VERIFY(controller.installCascadeModel({}));
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    NIBBLER_VERIFY(controller.inspectCascadeDraft().complete());
+
+    // Another folder picked in its place, and back without a download.
+    const int hits = hub.draftHits.load();
+    page.useDrafterFolder(writeDraftModel(two.path() + "/Draft model"));
+    NIBBLER_VERIFY(!button.shown());
+    page.useDrafterFolder(two.nanoModel);
+    NIBBLER_COMPARE(button.text(), std::string("Use it"));
+    button.click();
+    NIBBLER_COMPARE(page.form().drafterDir, own);
+    NIBBLER_COMPARE(button.text(), std::string("Downloaded"));
+    NIBBLER_VERIFY(!controller.installing());
+    NIBBLER_COMPARE(hub.draftHits.load(), hits);
+}
+
+// One beside the checkpoint, by its repository's name: offered for use
+// where it is, nothing downloaded or copied.
+NIBBLER_TEST_CASE(aDraftModelBesideTheCheckpointIsUsedWhereItIs)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade("draft"));
+    two.settings.server()->setServerKind("cascade");
+    CascadeHub hub;
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    const std::string beside = writeDraftModel(two.path() + "/" + CascadeModel::kDraftFolderName);
+    CascadeSettingsPage page(&controller, nullptr);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_COMPARE(page.rowLine("drafterDir"), "On this PC already: " + Paths::toNative(beside));
+    NIBBLER_COMPARE(page.draftButton().text(), std::string("Use it"));
+    NIBBLER_VERIFY(page.draftButton().enabled());
+    page.draftButton().click();
+    NIBBLER_COMPARE(page.form().drafterDir, beside);
+    NIBBLER_VERIFY(page.form().drafter);
+    NIBBLER_VERIFY(!page.draftButton().shown());
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(controller.cascadeSettings().drafterDir, beside);
+    NIBBLER_COMPARE(hub.draftHits.load(), 0);
+    NIBBLER_VERIFY(!std::filesystem::exists(Paths::toFsPath(controller.cascadeOwnDraftFolder())));
+}
+
+// A download whose SHA-256 is not the pinned one is deleted: the form as it
+// was, why under the row, and the button again.
+NIBBLER_TEST_CASE(aDraftModelWithTheWrongHashIsNotKept)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade("draft"));
+    two.settings.server()->setServerKind("cascade");
+    CascadeHub hub;
+    hub.wrongDraft = true;
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    CascadeSettingsPage page(&controller, nullptr);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    page.draftButton().click();
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    NIBBLER_VERIFY(!Paths::isFile(controller.cascadeOwnDraftFolder() + "/model.safetensors"));
+    NIBBLER_VERIFY(!page.form().drafter && page.form().drafterDir.empty());
+    NIBBLER_VERIFY(contains(page.draftButton().status(), "its sha256 differs"));
+    NIBBLER_COMPARE(page.draftButton().text(), std::string("Resume"));
+    NIBBLER_VERIFY(page.draftButton().enabled());
+}
+
+// The speed options: the wide rounds follow the drafts from the text, the
+// draft model its folder, which is used where it is and stays through the
+// defaults; and a setting of a newer application stays as well.
+NIBBLER_TEST_CASE(theCascadePagesSpeedOptions)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade("draft"));
+    two.settings.server()->setServerKind("cascade");
+    std::string json = controllerSettingsWith(two.settings.server()->cascadeOptions(), R"("comingSetting":3)");
+    two.settings.server()->setCascadeOptions(json);
+    ServerController controller(two.settings.server());
+    TestRoot window;
+    CascadeSettingsPage page(&controller, nullptr, &window);
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_VERIFY(page.rowEnabled("copyWide"));
+    page.switchTo("copyDrafts", false);
+    NIBBLER_VERIFY(!page.rowEnabled("copyWide"));
+    page.switchTo("copyDrafts", true);
+    page.switchTo("copyWide", false);
+
+    // On without a folder; a folder that holds none; the right one.
+    page.switchTo("drafter", true);
+    NIBBLER_VERIFY(!page.canSave());
+    page.useDrafterFolder(two.nanoModel);
+    NIBBLER_VERIFY(!page.canSave());
+    NIBBLER_VERIFY(contains(page.rowLine("drafterDir"), "config.json"));
+    const std::string drafter = writeDraftModel(two.path() + "/Draft model");
+    page.useDrafterFolder(drafter);
+    NIBBLER_VERIFY(page.form().drafter);
+    NIBBLER_COMPARE(page.rowLine("drafterDir"), Paths::toNative(drafter));
+    NIBBLER_VERIFY(page.save());
+    const CascadeSettings kept = controller.cascadeSettings();
+    NIBBLER_VERIFY(kept.drafter && !kept.copyWide && kept.copyDrafts);
+    NIBBLER_COMPARE(kept.drafterDir, drafter);
+    NIBBLER_VERIFY(contains(two.settings.server()->cascadeOptions(), R"("comingSetting":3)"));
+
+    page.resetToDefaults();
+    NIBBLER_VERIFY(!page.form().drafter && page.form().copyWide);
+    NIBBLER_COMPARE(page.form().drafterDir, drafter);
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(contains(two.settings.server()->cascadeOptions(), R"("comingSetting":3)"));
+}
+
+// Nemotron Cascade-3 alone, on a PC with nothing of Qwen's model: its steps
+// ask for its server's folder and its model, each checked; the Models
+// step's Next keeps them and makes it the active model; Finish loads it.
+NIBBLER_TEST_CASE(theSetupTakesTheCascadeServerAlone)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.makeCascade());
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    ServerController& controller = fixture.controller;
+    CascadeSetupCards* cascade = page.cascade();
+    // The application's page beside it, which keeps what is picked on it
+    // and nothing of the setup's.
+    CascadeSettingsPage settingsPage(&controller, nullptr);
+    page.tick(ServerKind::Qwen, false);
+    NIBBLER_VERIFY(!page.canGoOn());
+    page.tick(ServerKind::Cascade, true);
+    NIBBLER_VERIFY(page.canGoOn());
+    page.clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    page.activateLayout();
+    NIBBLER_VERIFY(labelShown(&page, "Nemotron Cascade-3 needs about 20 GB"));
+    NIBBLER_VERIFY(!labelShown(&page, "64 GB GPU share"));
+    page.clickNext();
+
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ServerStep);
+    page.activateLayout();
+    NIBBLER_VERIFY(labelShown(&page, "Install the Nemotron Cascade-3 server"));
+    // No release in public: said so, and the folder offered instead.
+    NIBBLER_VERIFY(runUntil([&] { return controller.cascadeReleaseKnown(); }));
+#ifdef _WIN32
+    NIBBLER_VERIFY(contains(cascade->releaseText(), "No public Nemotron Cascade-3 server release yet"));
+#else
+    NIBBLER_VERIFY(contains(cascade->releaseText(), "The Nemotron Cascade-3 server has no Linux release yet"));
+#endif
+    NIBBLER_COMPARE(cascade->serverSource(), CascadeSetupCards::Source::Folder);
+    NIBBLER_VERIFY(!labelShown(&page, "Install location"));
+    NIBBLER_COMPARE(page.waitingText(), std::string("Choose a folder for the Nemotron Cascade-3 server."));
+    cascade->useServerFolder(two.nanoFolder);
+    NIBBLER_VERIFY(!page.canGoOn());
+    NIBBLER_VERIFY(runUntil([&] { return !cascade->probing(); }));
+    NIBBLER_VERIFY(contains(cascade->serverText(), "not the Nemotron Cascade-3 server"));
+    NIBBLER_VERIFY(contains(page.waitingText(), "choose another"));
+    cascade->useServerFolder(two.cascadeFolder);
+    NIBBLER_VERIFY(runUntil([&] { return cascade->serverReady(); }));
+    page.activateLayout();
+    NIBBLER_VERIFY(labelShown(&page, "is installed"));
+    // Nothing kept before the Models step's Next.
+    NIBBLER_COMPARE(controller.cascadeServerFolder(), std::string());
+    page.clickNext();
+
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ModelStep);
+    NIBBLER_COMPARE(cascade->modelSource(), CascadeSetupCards::Source::Download);
+    NIBBLER_VERIFY(contains(page.waitingText(), "Download Nemotron Cascade-3's model"));
+    // The public checkpoint: eight files, 19.5 GB as the cards count.
+    NIBBLER_VERIFY(contains(cascade->downloadText(), "19.5 GB from Hugging Face"));
+    NIBBLER_VERIFY(contains(cascade->downloadText(), "8 files"));
+    cascade->useModelFolder(two.nanoModel);
+    NIBBLER_VERIFY(contains(cascade->modelText(), "not the Nemotron Cascade-3 checkpoint"));
+    NIBBLER_VERIFY(!page.canGoOn());
+    cascade->useModelFolder(two.cascadeModel);
+    NIBBLER_VERIFY(page.canGoOn());
+    page.clickNext();
+
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::DoneStep);
+    NIBBLER_VERIFY(two.settings.server()->setupDone());
+    NIBBLER_COMPARE(controller.cascadeServerFolder(), two.cascadeFolder);
+    NIBBLER_COMPARE(controller.cascadeModelFolder(), two.cascadeModel);
+    NIBBLER_COMPARE(controller.kind(), ServerKind::Cascade);
+    NIBBLER_VERIFY(!page.activeModelShown());
+    page.activateLayout();
+    NIBBLER_VERIFY(labelShown(&page, "Nemotron Cascade-3 takes about 20 GB"));
+    bool loadNow = false;
+    ScopedConnection connection = page.finished.connect([&](bool load) { loadNow = load; });
+    page.clickNext();
+    NIBBLER_VERIFY(loadNow);
+    NIBBLER_VERIFY(controller.installation().ready());
+
+    // The setup again: it is ticked and said to be there, as Qwen's server
+    // is, whose model is not.
+    page.restart();
+    NIBBLER_VERIFY(page.ticked(ServerKind::Cascade) && page.ticked(ServerKind::Qwen));
+    NIBBLER_VERIFY(!page.ticked(ServerKind::Mistral));
+    page.activateLayout();
+    NIBBLER_VERIFY(labelShown(&page, "Installed"));
+}
+
+// Nothing on the PC but the setup's own downloads: the server's release
+// installed beside the Qwen server's folder, then the model; no folder
+// picked anywhere. A port the Qwen server has is not taken.
+NIBBLER_TEST_CASE(theCascadeServerAndModelAreDownloaded)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    writeText(ServerLayout(two.qwenRoot).settingsFile(), R"({"port": 8087, "ctx": 4096, "slots": 2})");
+    const std::string zip = makeMistralPackage(two.path(), "0.5.0", "Nibbler-Cascade", "fake-cascade");
+    NIBBLER_VERIFY(!zip.empty());
+    const std::string bytes = fileText(zip);
+    MistralGitHub github(zip, Sha256::hex(bytes.data(), bytes.size()), true, "Nibbler-Cascade");
+    CascadeHub hub;
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    ServerController& controller = fixture.controller;
+    controller.setCascadeReleaseUrl(github.server->url("/latest"));
+    hub.serve(controller);
+    FlyoutView tray(&controller);
+    tray.setSetupDone(false);
+    page.tick(ServerKind::Qwen, false);
+    page.tick(ServerKind::Cascade, true);
+    page.clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    page.clickNext();
+
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ServerStep);
+    NIBBLER_VERIFY(runUntil([&] { return controller.cascadeReleaseKnown(); }));
+    page.activateLayout();
+    NIBBLER_VERIFY(labelShown(&page, "Version 0.5.0"));
+    NIBBLER_VERIFY(contains(page.waitingText(), "Install the Nemotron Cascade-3 server"));
+    PushButton* install = shownButton(&page, "Install");
+    NIBBLER_VERIFY(install != nullptr);
+    if (!install)
+        return;
+    github.held = true;
+    install->clicked.emit();
+    NIBBLER_VERIFY(controller.cascadeInstallRunning() && !controller.mistralInstallRunning());
+    NIBBLER_VERIFY(contains(page.waitingText(), "finish installing"));
+    NIBBLER_VERIFY(!page.canGoOn());
+    NIBBLER_VERIFY(shownButton(&page, "Cancel") != nullptr);
+    // The tray's flyout tells of it as of the other models' jobs.
+    NIBBLER_VERIFY(runUntil([&] { return tray.footerShown().state == "Downloading the server"; }));
+    github.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return page.cascade()->serverReady(); }));
+    NIBBLER_COMPARE(controller.cascadeServerFolder(), ModelFolder::normalized(two.path() + "/Nibbler-Cascade"));
+    NIBBLER_VERIFY(!page.cascade()->serverChoiceOpen());
+    NIBBLER_VERIFY(page.canGoOn());
+    page.clickNext();
+
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ModelStep);
+    page.cascade()->downloadModel();
+    NIBBLER_VERIFY(runUntil([&] { return page.cascade()->modelReady(); }));
+    NIBBLER_COMPARE(controller.cascadeModelFolder(), controller.cascadeOwnModelFolder());
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::DoneStep);
+    NIBBLER_COMPARE(controller.kind(), ServerKind::Cascade);
+    NIBBLER_VERIFY(controller.installation().ready());
+    NIBBLER_VERIFY(controller.cascadeSettings().port != controller.qwenPort());
+
+    // Again: Change offers the release; a package with other bytes than its
+    // checksum's installs nothing, and the server there stays.
+    page.restart(false, false, true);
+    NIBBLER_VERIFY(runUntil([&] { return page.cascade()->serverReady(); }));
+    page.cascade()->changeServer(true);
+    NIBBLER_COMPARE(page.cascade()->serverSource(), CascadeSetupCards::Source::Download);
+    github.zip += "x";
+    int finished = 0;
+    ScopedConnection connection = controller.cascadeInstallFinished.connect([&](const PackageResult& result) {
+        ++finished;
+        NIBBLER_VERIFY(!result.ok);
+    });
+    page.cascade()->installServer();
+    NIBBLER_VERIFY(runUntil([&] { return finished == 1; }));
+    NIBBLER_VERIFY(!page.cascade()->errorText().empty());
+    NIBBLER_VERIFY(Paths::isFile(controller.cascadeRoot() + "/bin/nibbler.exe"));
+}
+
+// Its model downloaded, to a folder the user picked: behind the Mistral
+// model's download, by itself; a file of the user's there is replaced only
+// on their word; then the Qwen model's job behind it.
+NIBBLER_TEST_CASE(theCascadeModelIsDownloadedInItsTurn)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    MistralHub mistralHub;
+    CascadeHub hub;
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    ServerController& controller = fixture.controller;
+    mistralHub.serve(controller);
+    hub.serve(controller);
+    CascadeSetupCards* cascade = page.cascade();
+    page.tick(ServerKind::Mistral, true);
+    page.tick(ServerKind::Cascade, true);
+    page.clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    page.showStep(SetupPage::ModelStep);
+
+    cascade->useDownloadFolder(two.path() + "/Models");
+    const std::string target = ModelFolder::normalized(two.path() + "/Models/" + CascadeModel::kFolderName);
+    NIBBLER_COMPARE(cascade->downloadTarget(), target);
+    const std::string theirs(hub.files["config.json"].size(), 'u');
+    writeText(target + "/config.json", theirs);
+
+    int finished = 0;
+    ModelInstallResult last;
+    ScopedConnection connection = controller.cascadeModelFinished.connect([&](const ModelInstallResult& result) {
+        ++finished;
+        last = result;
+    });
+    mistralHub.held = true;
+    page.mistral()->downloadModel();
+    NIBBLER_VERIFY(controller.mistralModelInstallRunning());
+    cascade->downloadModel();
+    NIBBLER_VERIFY(cascade->downloadQueued());
+    NIBBLER_COMPARE(cascade->downloadButtonText(), std::string("Cancel"));
+    mistralHub.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return finished == 1; }));
+    NIBBLER_VERIFY(!last.ok);
+    NIBBLER_COMPARE(fileText(target + "/config.json"), theirs);
+    NIBBLER_COMPARE(cascade->downloadButtonText(), std::string("Replace it"));
+    NIBBLER_VERIFY(contains(cascade->errorText(), "config.json"));
+    NIBBLER_COMPARE(controller.cascadeModelFolder(), std::string());
+
+    hub.held = true;
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    cascade->downloadModel();
+    NIBBLER_VERIFY(controller.cascadeModelInstallRunning());
+    // Not taken for the Qwen model's or the Mistral one's.
+    NIBBLER_VERIFY(!controller.mistralModelInstallRunning());
+    page.useModelFolder(two.path() + "/source");
+    NIBBLER_VERIFY(runUntil([&] { return !controller.modelSourceScanning(); }));
+    page.activateLayout();
+    PushButton* use = shownButton(&page, "Use these files");
+    if (!use)
+        use = shownButton(&page, "Use this folder");
+    NIBBLER_VERIFY(use != nullptr);
+    if (!use)
+        return;
+    use->clicked.emit();
+    NIBBLER_VERIFY(contains(page.waitingText(), "Qwen4-35B-A3B's download starts once the other one is done"));
+    hub.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return controller.installation().modelsComplete() && !controller.installing(); }));
+    NIBBLER_COMPARE(finished, 2);
+    NIBBLER_VERIFY(last.ok);
+    NIBBLER_COMPARE(fileText(target + "/config.json"), hub.files["config.json"]);
+    NIBBLER_COMPARE(controller.cascadeModelFolder(), target);
+    NIBBLER_VERIFY(cascade->modelReady());
+    NIBBLER_VERIFY(!cascade->modelChoiceOpen());
+    // Without a folder picked: its own, beside the Qwen installation.
+    NIBBLER_COMPARE(controller.cascadeOwnModelFolder(),
+                    ModelFolder::normalized(two.path() + "/Nibbler-Cascade/models/cascade-3"));
+}
+
+// The draft model's tick: off to begin with; ticked while the model's files
+// download, it follows them by itself; the Models step waits for both, and
+// its Next turns it on. The tray's flyout tells of it.
+NIBBLER_TEST_CASE(theDraftModelsTickDownloadsItWithTheModel)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.makeCascade("draft"));
+    CascadeHub hub;
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    ServerController& controller = fixture.controller;
+    hub.serve(controller);
+    FlyoutView tray(&controller);
+    tray.setSetupDone(false);
+    CascadeSetupCards* cascade = page.cascade();
+    page.tick(ServerKind::Qwen, false);
+    page.tick(ServerKind::Cascade, true);
+    page.clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    page.clickNext();
+    cascade->useServerFolder(two.cascadeFolder);
+    NIBBLER_VERIFY(runUntil([&] { return cascade->serverReady(); }));
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ModelStep);
+    NIBBLER_VERIFY(cascade->draftShown() && !cascade->draftTicked());
+    page.activateLayout();
+    NIBBLER_VERIFY(labelShown(&page, "Writes new code faster. Downloads "));
+
+    hub.held = true;
+    cascade->downloadModel();
+    NIBBLER_VERIFY(controller.cascadeModelInstallRunning());
+    cascade->useDraft(true);
+    NIBBLER_VERIFY(cascade->draftTicked() && cascade->draftQueued());
+    NIBBLER_COMPARE(cascade->draftText(), std::string("Downloads once the other download is done."));
+    hub.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return cascade->modelReady() && !controller.installing(); }));
+    NIBBLER_COMPARE(fileText(controller.cascadeOwnDraftFolder() + "/model.safetensors"), hub.draft["model.safetensors"]);
+    NIBBLER_COMPARE(cascade->draftText(), std::string("Writes new code faster. It is on this PC already."));
+    NIBBLER_VERIFY(!controller.cascadeSettings().drafter);
+    NIBBLER_VERIFY(page.canGoOn());
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::DoneStep);
+    NIBBLER_VERIFY(controller.cascadeSettings().usesDrafter());
+    NIBBLER_COMPARE(controller.cascadeSettings().drafterDir, controller.cascadeOwnDraftFolder());
+
+    // The setup again: ticked as kept; unticked, it is off, the folder kept
+    // and nothing deleted.
+    page.restart(false, false, true);
+    NIBBLER_VERIFY(cascade->draftTicked());
+    NIBBLER_VERIFY(runUntil([&] { return cascade->serverReady(); }));
+    page.showStep(SetupPage::ModelStep);
+    cascade->useDraft(false);
+    page.clickNext();
+    NIBBLER_VERIFY(!controller.cascadeSettings().drafter);
+    NIBBLER_COMPARE(controller.cascadeSettings().drafterDir, controller.cascadeOwnDraftFolder());
+    NIBBLER_VERIFY(controller.inspectCascadeDraft().complete());
+
+    // The download alone, with the model there: the step waits for it.
+    std::filesystem::remove_all(Paths::toFsPath(controller.cascadeOwnDraftFolder()));
+    page.restart(false, false, true);
+    NIBBLER_VERIFY(!cascade->draftTicked());
+    NIBBLER_VERIFY(runUntil([&] { return cascade->serverReady(); }));
+    page.showStep(SetupPage::ModelStep);
+    hub.held = true;
+    cascade->useDraft(true);
+    NIBBLER_VERIFY(controller.cascadeDraftInstallRunning());
+    NIBBLER_VERIFY(!page.canGoOn());
+    NIBBLER_COMPARE(page.waitingText(), std::string("Wait for the draft model to finish downloading."));
+    // The tray's flyout tells of it as of the other downloads.
+    NIBBLER_VERIFY(runUntil([&] { return contains(tray.footerShown().state, "the model"); }));
+    // Unticked: stopped, and the step goes on without it.
+    cascade->useDraft(false);
+    hub.held = false;
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing() && page.canGoOn(); }));
+}
+
+// The draft model on this PC already -- beside the model, or one the kept
+// settings name -- is used where it is; a server that takes none has no
+// tick; a download that is not the right file unticks it and says why.
+NIBBLER_TEST_CASE(theDraftModelsTickUsesTheOneThereIs)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade("draft"));
+    CascadeHub hub;
+    hub.wrongDraft = true;
+    ServerController controller(two.settings.server());
+    hub.serve(controller);
+    // The cards' widgets outlive the cards, as on the setup page.
+    Widget parent;
+    CascadeSetupCards cards(&controller, nullptr);
+    cards.buildServerCard(&parent);
+    cards.buildModelCard(&parent);
+    cards.reset();
+    NIBBLER_VERIFY(runUntil([&] { return cards.serverReady() && cards.modelReady(); }));
+    cards.useDraft(true);
+    NIBBLER_VERIFY(!cards.modelReady());
+    NIBBLER_VERIFY(runUntil([&] { return !controller.installing(); }));
+    NIBBLER_VERIFY(!cards.draftTicked());
+    NIBBLER_VERIFY(contains(cards.draftText(), "its sha256 differs"));
+    NIBBLER_VERIFY(cards.modelReady());
+
+    const std::string beside = writeDraftModel(two.path() + "/" + CascadeModel::kDraftFolderName);
+    cards.reset();
+    NIBBLER_VERIFY(runUntil([&] { return cards.serverReady(); }));
+    NIBBLER_VERIFY(!cards.draftTicked());
+    NIBBLER_COMPARE(cards.draftFolder(), beside);
+    const int hits = hub.draftHits.load();
+    cards.useDraft(true);
+    NIBBLER_VERIFY(!controller.installing() && cards.modelReady());
+    // The folders were kept before: the draft model all the same.
+    NIBBLER_VERIFY(cards.keepFolders());
+    NIBBLER_VERIFY(controller.cascadeSettings().usesDrafter());
+    NIBBLER_COMPARE(controller.cascadeSettings().drafterDir, beside);
+    NIBBLER_COMPARE(hub.draftHits.load(), hits);
+
+    // One of the user's own, set on the page: kept as it is.
+    CascadeSettings mine = controller.cascadeSettings();
+    mine.drafterDir = writeDraftModel(two.path() + "/Draft model");
+    NIBBLER_VERIFY(controller.saveCascadeSettings(mine));
+    cards.reset();
+    NIBBLER_VERIFY(cards.draftTicked());
+    NIBBLER_VERIFY(runUntil([&] { return cards.serverReady() && cards.modelReady(); }));
+    NIBBLER_VERIFY(cards.keepFolders());
+    NIBBLER_COMPARE(controller.cascadeSettings(), mine);
+
+    // The server of today's release: no tick, and the setting as it was.
+    writeText(two.cascadeFolder + "/fake-cascade", "");
+    cards.useServerFolder(two.cascadeFolder);
+    NIBBLER_VERIFY(runUntil([&] { return cards.serverReady(); }));
+    NIBBLER_VERIFY(!cards.draftShown());
+    NIBBLER_VERIFY(cards.modelReady());
+    NIBBLER_VERIFY(cards.keepFolders());
+    NIBBLER_COMPARE(controller.cascadeSettings(), mine);
+}
+
+namespace {
+
+// The Cascade server as the setup installs it, in the application's own
+// folder for it at `root`.
+bool installCascadeAt(const std::string& root, const std::string& stage)
+{
+    Paths::makePath(root + "/bin");
+    std::error_code error;
+    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE),
+                               Paths::toFsPath(root + "/bin/" + kServerExeName), error);
+    writeText(root + "/bin/fake-cascade", stage);
+    return !error;
+}
+
+} // namespace
+
+// Its server and model in the application's own folders, which the settings
+// do not know -- those of a profile started anew: the setup takes them, no
+// folder picked and nothing downloaded, and Done says from the server's
+// plan whether the model fits.
+NIBBLER_TEST_CASE(aCascadeServerLeftOnThePcIsUsedAgain)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    ServerController& controller = fixture.controller;
+    HomePage home(&controller, two.settings.server(), nullptr, nullptr);
+    NIBBLER_VERIFY(!labelShown(&home, "Its server is on this PC already"));
+    NIBBLER_VERIFY(installCascadeAt(controller.cascadeRoot(), "plan"));
+    nibbler::test::writeCascadeCheckpoint(controller.cascadeOwnModelFolder());
+    controller.reinspect();
+    NIBBLER_VERIFY(labelShown(&home, "Its server is on this PC already"));
+
+    page.restart(false, false, true);
+    page.clickNext();
+    // What this model alone needs of the PC.
+    NIBBLER_VERIFY(runUntil([&] { return !controller.pcCheckRunning(); }));
+    NIBBLER_VERIFY(controller.pcCheckForCascade());
+    NIBBLER_VERIFY(fixture.passPc());
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ServerStep);
+    NIBBLER_VERIFY(runUntil([&] { return page.cascade()->serverReady(); }));
+    NIBBLER_VERIFY(!page.cascade()->serverChoiceOpen());
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ModelStep);
+    NIBBLER_VERIFY(page.cascade()->modelReady());
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::DoneStep);
+    NIBBLER_COMPARE(controller.cascadeServerFolder(), controller.cascadeRoot());
+    NIBBLER_COMPARE(controller.cascadeModelFolder(), controller.cascadeOwnModelFolder());
+    NIBBLER_VERIFY(!labelShown(&home, "Its server is on this PC already"));
+    page.activateLayout();
+    NIBBLER_VERIFY(runUntil([&] { return labelShown(&page, "The model fits this PC's memory"); }));
+    NIBBLER_VERIFY(labelShown(&page, "A conversation can hold 262,144 tokens."));
+    NIBBLER_VERIFY(page.loadNowBox()->isChecked());
+
+    // And where it does not fit: why, and not loaded unless ticked again.
+    setVariable("FAKE_NIBBLER_PLAN", R"({"format":1,"ok":false,"error":"the model needs 19.5 GiB, 12.0 are free",)"
+                                     R"("need":{"device":20937965568,"deviceWeights":18790481920,)"
+                                     R"("deviceEngine":2147483648,"deviceVision":0,"pinned":0,"pinnedTables":0}})");
+    page.showStep(SetupPage::ModelStep);
+    page.showStep(SetupPage::DoneStep);
+    NIBBLER_VERIFY(runUntil([&] { return labelShown(&page, "The model won't load"); }));
+    setVariable("FAKE_NIBBLER_PLAN", nullptr);
+    NIBBLER_VERIFY(labelShown(&page, "12.0 are free"));
+    NIBBLER_VERIFY(!page.loadNowBox()->isChecked());
+
+    // Qwen ticked too: the PC checked for both.
+    page.restart(true, false, true);
+    NIBBLER_VERIFY(runUntil([&] { return !controller.pcCheckRunning(); }));
+    page.clickNext();
+    NIBBLER_VERIFY(runUntil([&] { return !controller.pcCheckRunning(); }));
+    NIBBLER_VERIFY(!controller.pcCheckForCascade());
+}
+
+// A newer release of the server the application installed: said on Home, and
+// one click unloads the model, installs it and loads the model again. Its
+// model gone: the setup puts it back, as Qwen's.
+NIBBLER_TEST_CASE(theCascadeServerIsUpdatedFromHome)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade());
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    const std::string zip = makeMistralPackage(two.path(), "0.5.0", "Nibbler-Cascade", "fake-cascade");
+    NIBBLER_VERIFY(!zip.empty());
+    const std::string bytes = fileText(zip);
+    MistralGitHub github(zip, Sha256::hex(bytes.data(), bytes.size()), true, "Nibbler-Cascade");
+    App fixture(two);
+    NibblerApp& app = *fixture.app;
+    ServerController* controller = app.controller();
+    controller->setCascadeReleaseUrl(github.server->url("/latest"));
+    HomePage* home = app.home();
+    NIBBLER_VERIFY(controller->setKind(ServerKind::Cascade));
+    app.start();
+    // A folder of the user's: theirs to update, no release looked for.
+    // (The other button is the application's own update.)
+    const auto checks = [&] {
+        std::vector<PushButton*> buttons;
+        collect(home, buttons);
+        std::erase_if(buttons, [&](PushButton* b) { return b->text() != "Check for updates" || !shown(b, home); });
+        return buttons;
+    };
+    NIBBLER_VERIFY(!controller->updatable());
+    NIBBLER_COMPARE(checks().size(), std::size_t(1));
+    PushButton* ofApp = checks().front();
+
+    const std::string root = controller->cascadeRoot();
+    NIBBLER_VERIFY(installCascadeAt(root, ""));
+    NIBBLER_VERIFY(controller->setCascadeFolders(root, two.cascadeModel));
+    NIBBLER_VERIFY(runUntil([&] { return controller->serverOptions().known; }));
+    NIBBLER_COMPARE(checks().size(), std::size_t(2));
+    PushButton* check = checks()[checks().front() == ofApp ? 1 : 0];
+    controller->start();
+    NIBBLER_VERIFY(runUntil([&] { return controller->status().state == ServerState::Running; }));
+    two.track(*controller);
+    const int before = controller->status().pid;
+    check->clicked.emit();
+    NIBBLER_VERIFY(runUntil([&] { return controller->updateAvailable(); }));
+    NIBBLER_COMPARE(controller->updateVersion(), std::string("0.5.0"));
+    NIBBLER_COMPARE(check->text(), std::string("Update to 0.5.0"));
+    NIBBLER_VERIFY(!Paths::isFile(root + "/package.json"));
+    check->clicked.emit();
+    NIBBLER_VERIFY(!app.setup()->isHidden());
+    NIBBLER_COMPARE(app.setup()->currentStep(), SetupPage::ServerStep);
+    NIBBLER_VERIFY(app.setup()->ticked(ServerKind::Cascade) && !app.setup()->ticked(ServerKind::Qwen));
+    NIBBLER_VERIFY(app.setup()->cascade()->unloading());
+    NIBBLER_COMPARE(app.setup()->waitingText(), std::string("Unloading the model for the update."));
+    NIBBLER_VERIFY(!app.setup()->canCancel());
+    NIBBLER_VERIFY(runUntil([&] {
+        return controller->status().state == ServerState::Running && controller->status().pid != before;
+    }));
+    two.track(*controller);
+    NIBBLER_VERIFY(app.setup()->isHidden());
+    NIBBLER_VERIFY(contains(fileText(root + "/package.json"), "0.5.0"));
+    NIBBLER_COMPARE(controller->cascadeServerFolder(), root);
+    controller->stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller->status().state == ServerState::Stopped; }));
+
+    std::filesystem::remove(Paths::toFsPath(two.cascadeModel + "/config.json"));
+    controller->reinspect();
+    NIBBLER_VERIFY(shownButton(home, "Choose folders") == nullptr);
+    PushButton* repair = shownButton(home, "Repair");
+    NIBBLER_VERIFY(repair != nullptr);
+    if (!repair)
+        return;
+    repair->clicked.emit();
+    NIBBLER_VERIFY(!app.setup()->isHidden());
+    NIBBLER_VERIFY(app.setup()->ticked(ServerKind::Cascade));
+}
+
+// Every pair fits the setup's window; all three scroll, the foot in place,
+// and Done asks which of the three is the active model.
+NIBBLER_TEST_CASE(allThreeModelsShareTheStepsAndScroll)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.makeCascade());
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    constexpr int kRoom = 820 - 32;
+    page.clickNext();
+    NIBBLER_VERIFY(fixture.passPc());
+    page.showStep(SetupPage::ServerStep);
+    NIBBLER_VERIFY(runUntil([&] { return !fixture.controller.releaseFetching(); }));
+    for (const bool qwen : { true, false }) {
+        page.showStep(SetupPage::ChooseStep);
+        page.tick(ServerKind::Qwen, qwen);
+        page.tick(ServerKind::Mistral, !qwen);
+        page.tick(ServerKind::Cascade, true);
+        for (const SetupPage::Step step : { SetupPage::ChooseStep, SetupPage::ServerStep, SetupPage::ModelStep }) {
+            page.showStep(step);
+            NIBBLER_VERIFY(runUntil([&] {
+                return !fixture.controller.mistralReleaseFetching() && !fixture.controller.cascadeReleaseFetching();
+            }));
+            page.activateLayout();
+            std::cout << "   Cascade with " << (qwen ? "Qwen" : "Mistral") << ", step " << static_cast<int>(step)
+                      << ": " << page.heightForWidth(900) << " of " << kRoom << " px\n";
+            NIBBLER_VERIFY(page.heightForWidth(900) <= kRoom);
+        }
+    }
+
+    page.showStep(SetupPage::ChooseStep);
+    page.tick(ServerKind::Qwen, true);
+    page.clickNext();
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ServerStep);
+    page.activateLayout();
+    std::vector<ScrollArea*> areas;
+    collect(&page, areas);
+    NIBBLER_COMPARE(areas.size(), std::size_t(1));
+    ScrollArea* area = areas.front();
+    std::cout << "   All three, Servers: " << page.heightForWidth(900) << " px, scrolls " << area->maximumScroll()
+              << '\n';
+    NIBBLER_VERIFY(area->maximumScroll() > 0);
+    area->setScrollPosition(area->maximumScroll());
+    PushButton* next = shownButton(&page, "Next");
+    NIBBLER_VERIFY(next && next->mapTo(&page, Point(0, next->height())).y <= page.height());
+    page.mistral()->useServerFolder(two.nanoFolder);
+    NIBBLER_VERIFY(runUntil([&] { return page.mistral()->serverReady(); }));
+    // Next waits for the third too.
+    NIBBLER_VERIFY(contains(page.waitingText(), "Nemotron Cascade-3"));
+    page.cascade()->useServerFolder(two.cascadeFolder);
+    NIBBLER_VERIFY(runUntil([&] { return page.cascade()->serverReady(); }));
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::ModelStep);
+    // The next step from its top.
+    NIBBLER_COMPARE(area->scrollPosition(), 0);
+    NIBBLER_VERIFY(two.installQwenModel(fixture.controller));
+    page.mistral()->useModelFolder(two.nanoModel);
+    NIBBLER_VERIFY(!page.canGoOn());
+    page.cascade()->useModelFolder(two.cascadeModel);
+    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::DoneStep);
+    page.activateLayout();
+    NIBBLER_VERIFY(page.activeModelShown());
+    NIBBLER_COMPARE(page.activeModel(), ServerKind::Qwen);
+    NIBBLER_VERIFY(labelShown(&page, "All three models are set up"));
+    NIBBLER_VERIFY(page.heightForWidth(900) <= kRoom);
+    page.setActiveModel(ServerKind::Cascade);
+    page.activateLayout();
+    NIBBLER_VERIFY(labelShown(&page, "Nemotron Cascade-3 takes about 20 GB"));
+    page.clickNext();
+    NIBBLER_COMPARE(fixture.controller.kind(), ServerKind::Cascade);
+    NIBBLER_VERIFY(fixture.controller.installation().ready());
+}
+
+// Home and the navigation: "Add" opens the setup with it ticked, "Settings"
+// its page while Qwen is the active model, each other model there has its switch, and with Cascade active the
+// Network part is its own and the Model view is gone.
+NIBBLER_TEST_CASE(theApplicationShowsTheCascadeServer)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    App fixture(two);
+    NibblerApp& app = *fixture.app;
+    ServerController* controller = app.controller();
+    NIBBLER_VERIFY(two.installQwenModel(*controller));
+    app.start();
+    HomePage* home = app.home();
+    NIBBLER_VERIFY(shownButton(home, "Switch to Mistral 5 Nano") != nullptr);
+    NIBBLER_VERIFY(shownButton(home, "Switch to Nemotron Cascade-3") == nullptr);
+    NIBBLER_VERIFY(shownButton(home, "Settings") == nullptr);
+    PushButton* add = shownButton(home, "Add");
+    NIBBLER_VERIFY(add != nullptr);
+    if (!add)
+        return;
+    add->clicked.emit();
+    SetupPage* setup = app.setup();
+    NIBBLER_VERIFY(!setup->isHidden());
+    NIBBLER_VERIFY(setup->ticked(ServerKind::Qwen) && setup->ticked(ServerKind::Cascade));
+    NIBBLER_VERIFY(!setup->ticked(ServerKind::Mistral));
+    setup->clickCancel();
+    NIBBLER_VERIFY(setup->isHidden());
+    // With Mistral the active model, Qwen is left out of it: its part
+    // would ask for the server that runs to be unloaded.
+    NIBBLER_VERIFY(runUntil([&] { return controller->setKind(ServerKind::Mistral); }));
+    home->addCascadeRequested.emit();
+    NIBBLER_VERIFY(!setup->ticked(ServerKind::Qwen) && setup->ticked(ServerKind::Cascade));
+    setup->clickCancel();
+    NIBBLER_COMPARE(controller->kind(), ServerKind::Mistral);
+    NIBBLER_VERIFY(controller->setKind(ServerKind::Qwen));
+    // Its page, once a folder of it is kept.
+    home->cascadeRequested.emit();
+    NIBBLER_VERIFY(!app.cascadeSettings()->isHidden());
+    NIBBLER_VERIFY(app.settingsPage()->isHidden());
+    // The item chosen again after another: the active model's page.
+    app.navigation()->setSelectedIndex(0);
+    app.navigation()->setSelectedIndex(1);
+    NIBBLER_VERIFY(app.cascadeSettings()->isHidden());
+    NIBBLER_VERIFY(!app.settingsPage()->isHidden());
+    app.navigation()->setSelectedIndex(0);
+
+    NIBBLER_VERIFY(two.setUpCascade());
+    controller->reinspect();
+    NIBBLER_VERIFY(shownButton(home, "Settings") != nullptr);
+    PushButton* go = shownButton(home, "Switch to Nemotron Cascade-3");
+    NIBBLER_VERIFY(go != nullptr);
+    if (!go)
+        return;
+    go->clicked.emit();
+    NIBBLER_VERIFY(runUntil([&] { return controller->status().state == ServerState::Running; }));
+    two.track(*controller);
+    NIBBLER_COMPARE(controller->kind(), ServerKind::Cascade);
+    NIBBLER_VERIFY(shownButton(home, "Switch to Qwen4-35B-A3B") != nullptr);
+    NIBBLER_VERIFY(shownButton(home, "Switch to Mistral 5 Nano") != nullptr);
+    NIBBLER_VERIFY(shownButton(home, "Switch to Nemotron Cascade-3") == nullptr);
+    NIBBLER_VERIFY(app.navigation()->isItemHidden(3));
+    app.navigation()->setSelectedIndex(1);
+    NIBBLER_VERIFY(!app.cascadeSettings()->isHidden());
+    NIBBLER_VERIFY(app.settingsPage()->isHidden());
+    NIBBLER_VERIFY(app.mistralSettings()->isHidden());
+    app.navigation()->setSelectedIndex(0);
+    controller->stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller->status().state == ServerState::Stopped; }));
+
+    // Its Network part: another server's port refused, its own saved.
+    std::vector<ExpanderHeader*> heads;
+    collect(home, heads);
+    for (ExpanderHeader* head : heads)
+        head->setOpen(true);
+    std::vector<TextField*> boxes;
+    collect(home, boxes);
+    NIBBLER_COMPARE(boxes.size(), std::size_t(4));
+    if (boxes.size() != 4)
+        return;
+    NIBBLER_COMPARE(boxes[0]->text(), std::to_string(two.cascadePort));
+    boxes[0]->textEdited.emit(std::to_string(two.nanoPort));
+    NIBBLER_VERIFY(labelShown(home, "the Mistral server's"));
+    boxes[0]->textEdited.emit(std::to_string(two.cascadePort));
+    boxes[1]->textEdited.emit("secret");
+    PushButton* save = shownButton(home, "Save");
+    NIBBLER_VERIFY(save && save->isEnabled());
+    if (!save)
+        return;
+    save->clicked.emit();
+    NIBBLER_COMPARE(controller->cascadeSettings().apiKey, std::string("secret"));
+    NIBBLER_COMPARE(controller->mistralSettings().apiKey, std::string());
+
+    // Its model gone: Home sends to its page, not to the setup.
+    std::filesystem::remove(Paths::toFsPath(two.cascadeModel + "/model-00002-of-00002.safetensors"));
+    controller->reinspect();
+    PushButton* choose = shownButton(home, "Choose folders");
+    NIBBLER_VERIFY(choose != nullptr);
+    if (choose)
+        choose->clicked.emit();
+    NIBBLER_VERIFY(!app.cascadeSettings()->isHidden());
+    NIBBLER_VERIFY(contains(app.cascadeSettings()->modelLine(), "model-00002-of-00002.safetensors"));
+}
+
+// Home and the Cascade page as drawn, for a look: into the folder
+// NIBBLER_WIZARD_SHOTS names.
+NIBBLER_TEST_CASE(cascadeScreenshots)
+{
+#ifndef _WIN32
+    NIBBLER_SKIP("Windows only");
+#else
+    const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
+    if (!folder || !*folder)
+        NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
+    Paths::makePath(folder);
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    App fixture(two);
+    NIBBLER_VERIFY(two.installQwenModel(*fixture.app->controller()));
+    fixture.app->start();
+    fixture.window.present();
+    const auto shot = [&](const std::string& name) {
+        settle();
+        NIBBLER_VERIFY(captureWindow(fixture.window, std::string(folder) + "/cascade-" + name + ".bmp"));
+    };
+    HomePage* home = fixture.app->home();
+    std::vector<ScrollArea*> areas;
+    collect(home, areas);
+    const auto down = [&] {
+        for (ScrollArea* area : areas)
+            area->setScrollPosition(100000);
+    };
+    down();
+    shot("home-1-not-set-up");
+    home->cascadeRequested.emit();
+    shot("page-1-empty");
+    NIBBLER_VERIFY(two.setUpCascade());
+    fixture.app->controller()->reinspect();
+    // Its cards open, from the top and from each card on; the server is the
+    // release of today, which says no figures.
+    CascadeSettingsPage* page = fixture.app->cascadeSettings();
+    ServerController* controller = fixture.app->controller();
+    const auto open = [&] {
+        std::vector<ExpanderHeader*> heads;
+        collect(page, heads);
+        for (ExpanderHeader* head : heads)
+            head->setOpen(true);
+    };
+    std::vector<ScrollArea*> pageAreas;
+    collect(page, pageAreas);
+    const auto parts = [&](const std::string& name) {
+        open();
+        settle();
+        ScrollArea* area = pageAreas.front();
+        area->setScrollPosition(0);
+        shot(name + "-a");
+        area->setScrollPosition(area->maximumScroll() / 2);
+        shot(name + "-b");
+        area->setScrollPosition(area->maximumScroll());
+        shot(name + "-c");
+        area->setScrollPosition(0);
+    };
+    parts("page-2-today");
+    fixture.app->navigation()->setSelectedIndex(0);
+    down();
+    shot("home-2-set-up");
+
+    // The newer server put in its folder: the bars; then changes not saved
+    // yet, with a draft model.
+    writeText(two.cascadeFolder + "/fake-cascade", "draft");
+    const std::filesystem::path exe = Paths::toFsPath(two.cascadeFolder + "/" + kServerExeName);
+    std::filesystem::last_write_time(exe, std::filesystem::last_write_time(exe) + std::chrono::hours(1));
+    CascadeSettings kept = controller->cascadeSettings();
+    kept.ctx = 262144;
+    NIBBLER_VERIFY(controller->saveCascadeSettings(kept));
+    controller->reinspect();
+    home->cascadeRequested.emit();
+    const auto planned = [&] {
+        return page->memoryBar(0) && !page->memoryPreview().busy() && page->memoryPreview().formCurrent();
+    };
+    NIBBLER_VERIFY(runUntil([&] { return planned() && page->memoryStatus() == "Fits"; }));
+    parts("page-3-memory");
+    page->useDrafterFolder(writeDraftModel(two.path() + "/Draft model"));
+    page->typeInto("hostCacheGib", "8");
+    page->switchTo("kv8", false);
+    NIBBLER_VERIFY(runUntil([&] { return planned() && contains(page->memoryStatus(), "After Save: +"); }));
+    parts("page-4-after-save");
+    page->discard();
+#endif
+}
+
+// The draft model's rows and tick, and the requests at once, as drawn in
+// both colour schemes: offered, on its way, in place.
+NIBBLER_TEST_CASE(cascadeDraftScreenshots)
+{
+#ifndef _WIN32
+    NIBBLER_SKIP("Windows only");
+#else
+    const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
+    if (!folder || !*folder)
+        NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
+    Paths::makePath(folder);
+    PersonalizationSettings* look = Services::instance().settings()->personalization();
+    for (const WindowStyle style : { WindowStyle::Dark, WindowStyle::Light }) {
+        look->setWindowStyle(static_cast<int>(style));
+        const std::string prefix = std::string(folder) + (style == WindowStyle::Dark ? "/draft-dark-" : "/draft-light-");
+        {
+            TwoServers two;
+            NIBBLER_VERIFY(two.ready && two.setUpCascade("slots"));
+            two.settings.server()->setServerKind("cascade");
+            two.settings.server()->setSetupDone(true);
+            two.settings.server()->setStartOnLaunch(false);
+            App fixture(two);
+            ServerController* controller = fixture.app->controller();
+            fixture.app->start();
+            fixture.window.present();
+            fixture.app->home()->cascadeRequested.emit();
+            CascadeSettingsPage* page = fixture.app->cascadeSettings();
+            const auto planned = [&] {
+                return page->memoryBar(0) && !page->memoryPreview().busy() && page->memoryPreview().formCurrent();
+            };
+            NIBBLER_VERIFY(runUntil([&] { return planned(); }));
+            std::vector<ExpanderHeader*> heads;
+            collect(page, heads);
+            for (ExpanderHeader* head : heads)
+                head->setOpen(true);
+            std::vector<ScrollArea*> areas;
+            collect(page, areas);
+            // The card of that name at the top of the page.
+            const auto shot = [&](size_t card, const std::string& name) {
+                settle();
+                ScrollArea* area = areas.front();
+                area->setScrollPosition(area->scrollPosition() + heads[card]->mapTo(area, Point(0, 0)).y);
+                settle(200);
+                NIBBLER_VERIFY(captureWindow(fixture.window, prefix + name + ".bmp"));
+            };
+            shot(3, "page-1-offered");
+            page->moveSlider("ctx", 4);
+            page->moveSlider("slots", 2);
+            NIBBLER_VERIFY(runUntil([&] { return planned() && !page->memoryCost("slots").empty(); }));
+            shot(2, "page-2-requests-at-once");
+            CascadeHub hub;
+            hub.serve(*controller);
+            hub.held = true;
+            page->draftButton().click();
+            shot(3, "page-3-downloading");
+            hub.held = false;
+            NIBBLER_VERIFY(runUntil([&] { return !controller->installing() && page->form().drafter; }));
+            NIBBLER_VERIFY(runUntil([&] { return planned() && !page->memoryCost("drafter").empty(); }));
+            shot(3, "page-4-downloaded");
+        }
+        TwoServers fresh;
+        NIBBLER_VERIFY(fresh.ready && fresh.makeCascade("slots"));
+        App setupApp(fresh);
+        setupApp.app->start();
+        SetupPage* setup = setupApp.app->setup();
+        ServerController* controller = setupApp.app->controller();
+        const auto shot = [&](const std::string& name) {
+            settle();
+            NIBBLER_VERIFY(captureWindow(setupApp.window, prefix + name + ".bmp"));
+        };
+        setup->tick(ServerKind::Qwen, false);
+        setup->tick(ServerKind::Cascade, true);
+        setup->clickNext();
+        NIBBLER_VERIFY(setupApp.passPc());
+        setup->clickNext();
+        setup->cascade()->useServerFolder(fresh.cascadeFolder);
+        NIBBLER_VERIFY(runUntil([&] { return setup->cascade()->serverReady(); }));
+        setup->clickNext();
+        shot("setup-1-offered");
+        CascadeHub hub;
+        hub.serve(*controller);
+        hub.held = true;
+        setup->cascade()->downloadModel();
+        setup->cascade()->useDraft(true);
+        shot("setup-2-waits-for-the-model");
+        hub.held = false;
+        NIBBLER_VERIFY(runUntil([&] { return setup->cascade()->modelReady() && !controller->installing(); }));
+        shot("setup-3-in-place");
+    }
+    look->setWindowStyle(static_cast<int>(WindowStyle::Dark));
+#endif
+}
+
+// Home where the settings know no Cascade server but one lies in the
+// application's own folder.
+NIBBLER_TEST_CASE(cascadeLeftHereScreenshot)
+{
+#ifndef _WIN32
+    NIBBLER_SKIP("Windows only");
+#else
+    const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
+    if (!folder || !*folder)
+        NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
+    Paths::makePath(folder);
+    TwoServers left;
+    NIBBLER_VERIFY(left.ready);
+    left.settings.server()->setSetupDone(true);
+    left.settings.server()->setStartOnLaunch(false);
+    App leftApp(left);
+    NIBBLER_VERIFY(left.installQwenModel(*leftApp.app->controller()));
+    NIBBLER_VERIFY(installCascadeAt(leftApp.app->controller()->cascadeRoot(), "plan"));
+    leftApp.app->start();
+    leftApp.window.present();
+    std::vector<ScrollArea*> leftAreas;
+    collect(leftApp.app->home(), leftAreas);
+    settle();
+    for (ScrollArea* area : leftAreas)
+        area->setScrollPosition(100000);
+    settle();
+    NIBBLER_VERIFY(captureWindow(leftApp.window, std::string(folder) + "/cascade-home-3-left-here.bmp"));
+#endif
+}
+
+// The setup's steps for it as drawn: alone with nothing there, then all
+// three models.
+NIBBLER_TEST_CASE(cascadeSetupScreenshots)
+{
+#ifndef _WIN32
+    NIBBLER_SKIP("Windows only");
+#else
+    const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
+    if (!folder || !*folder)
+        NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
+    Paths::makePath(folder);
+    TwoServers fresh;
+    NIBBLER_VERIFY(fresh.ready && fresh.makeCascade());
+    fresh.addQwenSideFile();
+    App setupApp(fresh);
+    setupApp.app->start();
+    SetupPage* setup = setupApp.app->setup();
+    ServerController* controller = setupApp.app->controller();
+    const auto setupShot = [&](const std::string& name) {
+        settle();
+        NIBBLER_VERIFY(captureWindow(setupApp.window, std::string(folder) + "/cascade-setup-" + name + ".bmp"));
+    };
+    setup->tick(ServerKind::Qwen, false);
+    setup->tick(ServerKind::Cascade, true);
+    setupShot("1-choose");
+    setup->clickNext();
+    NIBBLER_VERIFY(runUntil([&] { return !controller->pcCheckRunning(); }));
+    setupShot("2-pc");
+    controller->setPcCheck(passingPc());
+    // The release first, as once it is public; then none.
+    const std::string zip = makeMistralPackage(fresh.path(), "0.5.0", "Nibbler-Cascade", "fake-cascade");
+    const std::string bytes = fileText(zip);
+    MistralGitHub github(zip, Sha256::hex(bytes.data(), bytes.size()), true, "Nibbler-Cascade");
+    controller->setCascadeReleaseUrl(github.server->url("/latest"));
+    setup->clickNext();
+    NIBBLER_VERIFY(runUntil([&] { return controller->cascadeReleaseKnown(); }));
+    setupShot("3-server");
+    controller->setCascadeReleaseUrl(setupApp.github.url("/cascade"));
+    controller->fetchCascadeRelease();
+    NIBBLER_VERIFY(runUntil([&] { return !controller->cascadeReleaseFetching(); }));
+    setupShot("3b-server-no-release");
+    setup->cascade()->useServerFolder(fresh.nanoFolder);
+    NIBBLER_VERIFY(runUntil([&] { return !setup->cascade()->probing(); }));
+    setupShot("4-server-refused");
+    setup->cascade()->useServerFolder(fresh.cascadeFolder);
+    NIBBLER_VERIFY(runUntil([&] { return setup->cascade()->serverReady(); }));
+    setupShot("5-server-done");
+    setup->clickNext();
+    setupShot("6-model");
+    setup->clickBack();
+    setup->clickBack();
+    setup->clickBack();
+    setup->tick(ServerKind::Qwen, true);
+    setup->tick(ServerKind::Mistral, true);
+    setup->clickNext();
+    // Checked again: the others need more of the PC than Cascade alone.
+    NIBBLER_VERIFY(runUntil([&] { return !controller->pcCheckRunning(); }));
+    controller->setPcCheck(passingPc());
+    setup->clickNext();
+    NIBBLER_VERIFY(runUntil([&] { return controller->mistralReleaseKnown() && !controller->releaseFetching(); }));
+    setupShot("7-all-servers");
+    std::vector<ScrollArea*> steps;
+    collect(setup, steps);
+    steps.front()->setScrollPosition(100000);
+    setupShot("8-all-servers-end");
+    setup->mistral()->useServerFolder(fresh.nanoFolder);
+    NIBBLER_VERIFY(runUntil([&] { return setup->mistral()->serverReady(); }));
+    setup->clickNext();
+    setupShot("9-all-models");
+    NIBBLER_VERIFY(fresh.installQwenModel(*controller));
+    setup->mistral()->useModelFolder(fresh.nanoModel);
+    setup->cascade()->useModelFolder(fresh.cascadeModel);
+    setupShot("9b-all-models-there");
+    setup->clickNext();
+    setup->setActiveModel(ServerKind::Cascade);
+    setupShot("a-done");
+    // Done with the newer server, which says whether it fits; then not.
+    writeText(fresh.cascadeFolder + "/fake-cascade", "plan");
+    const std::filesystem::path exe = Paths::toFsPath(fresh.cascadeFolder + "/" + kServerExeName);
+    std::filesystem::last_write_time(exe, std::filesystem::last_write_time(exe) + std::chrono::hours(1));
+    controller->probeCascadeServer(fresh.cascadeFolder);
+    NIBBLER_VERIFY(runUntil([&] { return !controller->cascadeProbeRunning(); }));
+    setup->setActiveModel(ServerKind::Qwen);
+    setup->setActiveModel(ServerKind::Cascade);
+    NIBBLER_VERIFY(runUntil([&] { return controller->ownMemoryPlan(ServerKind::Cascade).has_value(); }));
+    setupShot("b-done-fits");
+    setVariable("FAKE_NIBBLER_PLAN", R"({"format":1,"ok":false,"error":"the model needs 19.5 GiB of GPU memory, )"
+                                     R"(12.0 GiB are free","need":{"device":20937965568,"deviceWeights":18790481920,)"
+                                     R"("deviceEngine":2147483648,"deviceVision":0,"pinned":0,"pinnedTables":0},)"
+                                     R"("advice":{"minShareGb":32,"maxShareGb":96,)"
+                                     R"("text":"Set the GPU's share to 32 to 96 GB in the NVIDIA app."}})");
+    controller->checkOwnMemory(ServerKind::Cascade);
+    NIBBLER_VERIFY(runUntil([&] { return !controller->ownMemoryCheckRunning(); }));
+    setVariable("FAKE_NIBBLER_PLAN", nullptr);
+    setupShot("c-done-does-not-fit");
+#endif
 }

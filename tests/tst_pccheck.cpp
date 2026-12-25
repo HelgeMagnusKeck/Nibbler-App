@@ -570,6 +570,36 @@ NIBBLER_TEST_CASE(limitsCanBeChanged)
     NIBBLER_VERIFY(PcCheck::allPassed(small));
 }
 
+// Nemotron Cascade-3 alone: a PC with 64 GB and a 24 GB share does, and
+// the rows of the Qwen server's pinned tables are left out.
+NIBBLER_TEST_CASE(cascadeAloneNeedsFarLess)
+{
+    PcFacts facts = passingFacts();
+#ifdef _WIN32
+    facts.installedMemoryBytes = 64 * kGiB;
+    facts.gpuShareBytes = 24 * kGiB;
+    // Too little beside the share for the Qwen server's tables.
+    facts.windowsMemoryBytes = 39 * kGiB;
+    facts.windowsFreeBytes = 20 * kGiB;
+    facts.sharedGpuMemoryBytes = 23 * kGiB;
+#endif
+    const std::vector<PcCheckItem> items = PcCheck::evaluate(facts, PcCheck::cascadeLimits());
+    for (const PcCheckItem& item : items) {
+        NIBBLER_DATA_ROW(item.id);
+        NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
+    }
+    NIBBLER_VERIFY(PcCheck::allPassed(items));
+    NIBBLER_VERIFY(!PcCheck::sixtyFourGb(items));
+    for (const char* tables : { "windowsMemory", "pagefile", "memoryFree" })
+        NIBBLER_VERIFY(!find(items, tables));
+#ifdef _WIN32
+    NIBBLER_VERIFY(!PcCheck::allPassed(PcCheck::evaluate(facts)));
+    facts.gpuShareBytes = 16 * kGiB;
+    NIBBLER_COMPARE(static_cast<int>(find(PcCheck::evaluate(facts, PcCheck::cascadeLimits()), "gpuShare")->status),
+                    static_cast<int>(Status::Failed));
+#endif
+}
+
 // ---------------------------------------------------------------------
 // This PC
 // ---------------------------------------------------------------------

@@ -12,6 +12,7 @@
 namespace nibbler {
 
 class Card;
+class CascadeSetupCards;
 class CheckBox;
 class InfoBar;
 class Label;
@@ -21,6 +22,7 @@ class ProgressRing;
 class PushButton;
 class RadioButton;
 class RadioGroup;
+class ScrollArea;
 class ServerAppSettings;
 class ServerController;
 class StatusGlyph;
@@ -29,14 +31,16 @@ class Window;
 
 // The setup, as a wizard in the main window: five steps, each with a
 // heading and a line under it, Back and Next at the foot -- and, where
-// Next waits, a line beside it that says what for. One wizard for both
-// servers, the Qwen server's and the Mistral 5 Nano server's: each step
-// carries a card (or a group of cards) for every model ticked, and is
-// through once each of them is.
+// Next waits, a line beside it that says what for. One wizard for the
+// three servers, Qwen's, Mistral 5 Nano's and Nemotron Cascade-3's: each
+// step carries a card (or a group of cards) for every model ticked, and is
+// through once each of them is. Two models' cards fit the window; with all
+// three the step scrolls.
 //
-//   0. Choose models -- Qwen4-35B-A3B and Mistral 5 Nano, a card each with
-//                  a line on what it is; those installed ticked to begin
-//                  with and marked so, Qwen where nothing is. At least one.
+//   0. Choose models -- Qwen4-35B-A3B, Mistral 5 Nano and Nemotron
+//                  Cascade-3, a card each with a line on what it is; those
+//                  installed ticked to begin with and marked so, Qwen where
+//                  nothing is. At least one.
 //                  The Qwen part works on ServerController::installation(),
 //                  which follows the active model: Next makes Qwen the
 //                  active model for the setup's length where it is ticked
@@ -46,13 +50,16 @@ class Window;
 //                  GPU's share of it and what that leaves Windows, the
 //                  disk. Next once nothing fails; a warning -- a setting
 //                  to change before the model loads -- lets the user on.
-//                  With Mistral 5 Nano ticked, a line on what it needs
-//                  besides (a 64 GB GPU share).
+//                  With Mistral 5 Nano or Nemotron Cascade-3 ticked, a
+//                  line on what each needs besides; with the latter alone,
+//                  the check is of what it needs (PcCheck::cascadeLimits()).
 //   2. Servers  -- Qwen: where it goes, and the server's program from its
 //                  latest release on GitHub, downloaded and installed with
-//                  a bar. Mistral 5 Nano: its card (MistralSetupCards), its
-//                  release or a server folder the user has.
-//   3. Models   -- Mistral 5 Nano: its card, downloaded or a folder. Qwen:
+//                  a bar. Mistral 5 Nano and Nemotron Cascade-3: a card each
+//                  (MistralSetupCards, CascadeSetupCards), the release or a
+//                  server folder the user has.
+//   3. Models   -- Mistral 5 Nano and Nemotron Cascade-3: a card each,
+//                  downloaded or a folder. Qwen:
 //                  the model's files, downloaded from Hugging Face with a
 //                  bar -- to Nibbler's own folder, or to one the user
 //                  picks -- or a folder of files the user already has:
@@ -71,22 +78,22 @@ class Window;
 //                  for the installed one to be picked again). A model
 //                  that is loaded is unloaded for the job: Windows does
 //                  not let a running server's files be replaced.
-//                  Under the files, the dense W4 side file, on unless the
+//                  In the files' card, the dense W4 side file, on unless the
 //                  user turns it off (settings.json w4, saved at the
 //                  click): off, it is neither downloaded nor needed, and
 //                  a file there stays; on again, the step offers its
 //                  download.
 //                  One download at a time: the second one asked for waits
 //                  for the first and starts by itself.
-//                  Next keeps what is through (the Mistral server's
-//                  folders; the setup marked done), so that a stop at Done
-//                  keeps it.
-//   4. Done     -- where Nibbler lives now, with both models there the
+//                  Next keeps what is through (the Mistral and Cascade
+//                  servers' folders; the setup marked done), so that a stop
+//                  at Done keeps it.
+//   4. Done     -- where Nibbler lives now, with several models there the
 //                  active model (the one that starts; one runs at a time),
 //                  whether the model fits this PC's memory as it is (the
 //                  server's dry run, where it has one; the PC check's word
-//                  otherwise; for Mistral 5 Nano, which has none, what it
-//                  takes), and whether to load it. On a PC with 64 GB the
+//                  otherwise; for an older one of the other two, what they
+//                  take), and whether to load it. On a PC with 64 GB the
 //                  setup saves the Qwen server's settings for it as soon as
 //                  the server is installed (unless the user has settings of
 //                  their own), and this step says so.
@@ -108,10 +115,10 @@ public:
     // where none is).
     void restart();
     // Starts over at the first step with these ticked: Home's "Add" ticks
-    // Mistral 5 Nano.
-    void restart(bool qwen, bool mistral);
-    // Home's "Update to <version>": the Server step, and the update started
-    // at once. A loaded model is unloaded first (Windows does not let a
+    // Mistral 5 Nano or Nemotron Cascade-3.
+    void restart(bool qwen, bool mistral, bool cascade);
+    // Home's "Update to <version>", of the active server: the Server step,
+    // and the update started at once. A loaded model is unloaded first (Windows does not let a
     // running server's files be replaced) and loaded again afterwards;
     // `serverUpdated` says when it is through.
     void updateServer();
@@ -137,11 +144,14 @@ public:
     CheckBox* choiceBox(ServerKind kind) const;
     bool withQwen() const { return ticked(ServerKind::Qwen); }
     bool withMistral() const { return ticked(ServerKind::Mistral); }
-    // The Mistral 5 Nano server's and model's cards.
+    bool withCascade() const { return ticked(ServerKind::Cascade); }
+    // The Mistral 5 Nano and the Nemotron Cascade-3 server's and model's
+    // cards.
     MistralSetupCards* mistral() const { return m_mistral.get(); }
+    CascadeSetupCards* cascade() const { return m_cascade.get(); }
     // The steps' names, as the indicator shows them now.
     const std::vector<std::string>& stepNames() const;
-    // The Done step's choice of active model, where both models are there:
+    // The Done step's choice of active model, where several are there:
     // the server that starts with Nibbler and on Load
     // (ServerController::kind()).
     void setActiveModel(ServerKind kind);
@@ -158,6 +168,8 @@ public:
     // runs. What is through is kept.
     bool canCancel() const;
     void clickCancel() { cancel(); }
+    // The height at which nothing of the step scrolls.
+    int heightForWidth(int width) const override;
     // The Done step's "Load the model now".
     CheckBox* loadNowBox() const { return m_loadNow; }
 
@@ -193,16 +205,23 @@ private:
     void next();
     void back();
     void cancel();
-    // The Models step's Next: the Mistral server's folders kept, the setup
-    // marked done. False where the folders could not be kept.
+    // The Models step's Next: the servers' folders kept, the setup marked
+    // done. False where the folders could not be kept.
     bool keepProgress();
     // Finish: the active model made the one that runs, the setup done.
     void finish();
-    // The Qwen model's job that waited for a Mistral one: started once no
+    // More than one model ticked; the first of them, in the order shown.
+    bool severalTicked() const;
+    ServerKind firstTicked() const;
+    // Set up already, as far as can be told; how many models are, or are
+    // ticked: the Done step's choices.
+    bool there(ServerKind kind) const;
+    int activeChoices() const;
+    // The Qwen model's job that waited for another one: started once no
     // job runs.
     void runQueuedModelJob();
     // The Qwen server's and model's own jobs (the controller runs the
-    // Mistral server's with the same installers).
+    // other servers' with the same installers).
     bool qwenServerInstalling() const;
     bool qwenModelRunning() const;
     // The Qwen part works on the controller's installation: true where it
@@ -224,6 +243,8 @@ private:
     void refreshCheckpoints();
     // The side file's choice: shown where the manifest has one, ticked as
     // settings.json says, and what it means said under it.
+    // Into the card that shows: the model in place, the choice or the job.
+    void placeSideFile(Card* card);
     void refreshSideFile(bool running);
     // The checkpoint the Model step works on: the one picked, else the
     // installation's; "" where the manifest offers no choice.
@@ -253,6 +274,15 @@ private:
     // Installs the release on offer, the model unloaded first where it is
     // loaded.
     void startServerJob();
+    // A server's installation ended: back to Home where the update came
+    // from there and went well.
+    void endServerJob(bool ok);
+    // Checks this PC for what is ticked: Nemotron Cascade-3 alone needs far
+    // less than the others.
+    void checkPc();
+    bool cascadeOnly() const { return withCascade() && !withQwen() && !withMistral(); }
+    // The Done step's memory check, by the server of `kind`.
+    void checkMemory(ServerKind kind);
     CheckRow& checkRow(size_t index);
 
     // Where the download on offer puts the checkpoint's files: the folder
@@ -277,10 +307,15 @@ private:
     Window* m_owner;
     Step m_step = ChooseStep;
     std::unique_ptr<MistralSetupCards> m_mistral;
+    std::unique_ptr<CascadeSetupCards> m_cascade;
 
     StepIndicator* m_steps;
     Label* m_title;
     Label* m_subtitle;
+    // The steps' pages, one of them on show, in an area that scrolls where
+    // the page is taller than the window has room for.
+    ScrollArea* m_stepArea;
+    Widget* m_stepContent;
     Widget* m_pages[StepCount] = {};
     PushButton* m_cancel;
     PushButton* m_aside;
@@ -301,6 +336,7 @@ private:
     };
     Choice m_qwenChoice;
     Choice m_mistralChoice;
+    Choice m_cascadeChoice;
     Label* m_choiceNote;
     // The active model as the setup began, put back by Cancel; and whether
     // there was an installation to go back to.
@@ -313,16 +349,16 @@ private:
     std::vector<CheckRow> m_checkRows;
     Widget* m_checking;
     InfoBar* m_pcInfo;
-    Widget* m_mistralPcNote;
+    Widget* m_pcNote;
+    Label* m_pcNoteText;
 
-    // Servers and Models: each model's group under its name, where both
-    // are ticked.
+    // Servers and Models: each model's group under its name, where several
+    // are ticked, with room between them, so each button reads as its own
+    // model's.
     Label* m_qwenServerHeading;
     Widget* m_qwenServer;
-    // Room between Qwen's group and Mistral's, so each button reads as
-    // its own model's.
-    // Whether the Qwen model was in place when the setup made Mistral 5
-    // Nano the one looked at (unset: not looked at in this run).
+    // Whether the Qwen model was in place when the setup made another
+    // model the one looked at (unset: not looked at in this run).
     std::optional<bool> m_qwenSeenReady;
     Widget* m_mistralServerGap;
     Label* m_mistralServerHeading;
@@ -332,6 +368,12 @@ private:
     Widget* m_mistralModelGap;
     Label* m_mistralModelHeading;
     Card* m_mistralModelCard;
+    Widget* m_cascadeServerGap;
+    Label* m_cascadeServerHeading;
+    Card* m_cascadeServerCard;
+    Widget* m_cascadeModelGap;
+    Label* m_cascadeModelHeading;
+    Card* m_cascadeModelCard;
 
     // Server.
     Label* m_folder;
@@ -416,9 +458,8 @@ private:
     // fullest has no room for in the setup's window.
     Label* m_modelActionNote;
     InfoBar* m_modelInfo;
-    // Model: the dense W4 side file, used or left out: a row of its own
-    // under the cards, as the Done step's choices are -- the step at its
-    // fullest has no room for another card.
+    // Model: the dense W4 side file, used or left out: the last row of the
+    // card that shows, as Mistral's 4-bit trunk is.
     Widget* m_sideFileRow;
     CheckBox* m_sideFileBox;
     Label* m_sideFileDetail;
@@ -459,7 +500,7 @@ private:
     // The model is being unloaded for the job the user asked for, which
     // starts once the server has stopped.
     bool m_modelJobAfterUnload = false;
-    // The job asked for while the Mistral model's download runs: it starts
+    // The job asked for while another model's download runs: it starts
     // once that is through.
     bool m_modelJobQueued = false;
 
@@ -475,8 +516,8 @@ private:
     std::string m_sixtyFourGbError;
     CheckBox* m_loadNow;
     CheckBox* m_loadOnStart;
-    // What the Done step's card says, and the active model where both
-    // models are there; whether the user picked it (else it follows what
+    // What the Done step's card says, and the active model where several
+    // are there; whether the user picked it (else it follows what
     // is ticked).
     Label* m_readyDetail;
     Card* m_activeCard;

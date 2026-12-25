@@ -495,6 +495,25 @@ std::optional<ModelManifest> ModelManifest::parse(const std::string& json, std::
     return manifest;
 }
 
+ModelManifest ModelManifest::ofRepo(const char* dir, const char* repo, const char* commit,
+                                    std::initializer_list<RepoFile> files)
+{
+    ModelManifest manifest;
+    manifest.format = 1;
+    for (const RepoFile& entry : files) {
+        ModelFile file;
+        file.dir = dir;
+        file.name = entry.name;
+        file.size = entry.size;
+        file.sha256 = entry.sha256;
+        file.repo = repo;
+        file.commit = commit;
+        file.path = entry.name;
+        manifest.files.push_back(std::move(file));
+    }
+    return manifest;
+}
+
 std::optional<ModelManifest> ModelManifest::load(const std::string& path, std::string* error)
 {
     std::string text;

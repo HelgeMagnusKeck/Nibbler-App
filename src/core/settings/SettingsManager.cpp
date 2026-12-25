@@ -119,6 +119,18 @@ void SettingsManager::loadAll(const std::string& databasePath)
           [&server](const Variant& v) { server.setMistralServerOptionsOf(toString(v)); } },
         { "Settings/Mistral/loadMilliseconds", "int", 0,
           [&server](const Variant& v) { server.setMistralLoadMilliseconds(toInt(v)); } },
+        { "Settings/Cascade/serverFolder", "string", "",
+          [&server](const Variant& v) { server.setCascadeServerFolder(toString(v)); } },
+        { "Settings/Cascade/modelFolder", "string", "",
+          [&server](const Variant& v) { server.setCascadeModelFolder(toString(v)); } },
+        { "Settings/Cascade/options", "string", "",
+          [&server](const Variant& v) { server.setCascadeOptions(toString(v)); } },
+        { "Settings/Cascade/serverOptions", "string", "",
+          [&server](const Variant& v) { server.setCascadeServerOptions(toString(v)); } },
+        { "Settings/Cascade/serverOptionsOf", "string", "",
+          [&server](const Variant& v) { server.setCascadeServerOptionsOf(toString(v)); } },
+        { "Settings/Cascade/loadMilliseconds", "int", 0,
+          [&server](const Variant& v) { server.setCascadeLoadMilliseconds(toInt(v)); } },
     };
 
     m_loading = true;

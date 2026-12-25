@@ -4,7 +4,8 @@
 // Qwen server's installation and the Mistral 5 Nano server's folder, each
 // with the stand-in (tests/fake_nibbler) as its program -- the Nano one
 // told so by the file fake-nano beside it -- and the Nano checkpoint's
-// files as small placeholders. Every stand-in a case started is ended with
+// files as small placeholders; and, where a case asks for it, the Nemotron
+// Cascade-3 server's folder and checkpoint the same way. Every stand-in a case started is ended with
 // the object, however the case ends.
 
 #include "TempDir.h"
@@ -15,6 +16,7 @@
 #include "core/settings/SettingsManager.h"
 #include "core/utils/Paths.h"
 #include "core/utils/Sha256.h"
+#include "server/CascadeServer.h"
 #include "server/MistralServer.h"
 
 #ifdef _WIN32
@@ -122,6 +124,18 @@ inline void writeNanoCheckpoint(const std::string& folder, const std::string& sh
     writeText(folder + "/" + shard + ".safetensors", std::string(4096, 'w'));
 }
 
+// The Cascade checkpoint's files a check looks for: two shards and the
+// index that names them.
+inline void writeCascadeCheckpoint(const std::string& folder)
+{
+    writeText(folder + "/config.json", R"({"architectures": ["NemotronHForCausalLM"]})");
+    writeText(folder + "/tokenizer.json", "{}");
+    writeText(folder + "/model.safetensors.index.json",
+              R"({"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}})");
+    writeText(folder + "/model-00001-of-00002.safetensors", std::string(4096, 'c'));
+    writeText(folder + "/model-00002-of-00002.safetensors", std::string(4096, 'd'));
+}
+
 class TwoServers
 {
 public:
@@ -189,7 +203,58 @@ public:
         settings.server()->setMistralOptions(options.toJson());
     }
 
+    // The Cascade server's folder (its program in it, not in a bin) and
+    // checkpoint on the disk, under a folder of their own. `stage`: which
+    // of its versions, as tests/fake_nibbler names them ("" 0.4.12, "plan",
+    // "draft", "slots").
+    bool makeCascade(const std::string& stage = {})
+    {
+        cascadeFolder = ModelFolder::normalized(m_dir.path() + "/Cascade server");
+        cascadeModel = ModelFolder::normalized(m_dir.path() + "/Cascade model");
+        cascadePort = unusedPort();
+        while (cascadePort == qwenPort || cascadePort == nanoPort)
+            cascadePort = unusedPort();
+        Paths::makePath(cascadeFolder);
+        std::error_code error;
+        std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE),
+                                   Paths::toFsPath(cascadeFolder + "/" + kServerExeName), error);
+        writeText(cascadeFolder + "/fake-cascade", stage);
+        writeCascadeCheckpoint(cascadeModel);
+        return !error;
+    }
+
+    // makeCascade(), and the server set up in the application's settings.
+    bool setUpCascade(const std::string& stage = {})
+    {
+        if (!makeCascade(stage))
+            return false;
+        settings.server()->setCascadeServerFolder(cascadeFolder);
+        settings.server()->setCascadeModelFolder(cascadeModel);
+        CascadeSettings options;
+        options.port = cascadePort;
+        options.ctx = 16384;
+        settings.server()->setCascadeOptions(options.toJson());
+        return true;
+    }
+
     // The Qwen server's model put in place by the controller's model job.
+    // The dense W4 side file in the Qwen server's manifest too, as public
+    // ones have it: before the App looks at it.
+    void addQwenSideFile()
+    {
+        const std::string manifest = ServerLayout(qwenRoot).manifestFile();
+        const std::string side(700, 'w');
+        std::string text;
+        Paths::readFile(manifest, &text);
+        text.insert(text.rfind(']'), R"(, {"dir": "w4", "name": "dense-nvfp4.safetensors", "size": )"
+                                         + std::to_string(side.size()) + R"(, "sha256": ")"
+                                         + Sha256::hex(side.data(), side.size())
+                                         + R"(", "source": {"repo": "example/test", "commit": "0123456789abcdef", )"
+                                           R"("path": "dense-nvfp4.safetensors"}})");
+        writeText(manifest, text);
+        writeText(m_source + "/models/w4/dense-nvfp4.safetensors", side);
+    }
+
     bool installQwenModel(ServerController& controller)
     {
         bool finished = false;
@@ -224,6 +289,9 @@ public:
     std::string nanoModel;
     int qwenPort = 0;
     int nanoPort = 0;
+    std::string cascadeFolder;
+    std::string cascadeModel;
+    int cascadePort = 0;
     bool ready = false;
 
 private:

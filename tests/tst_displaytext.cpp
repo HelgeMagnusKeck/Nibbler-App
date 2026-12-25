@@ -186,17 +186,18 @@ NIBBLER_TEST_CASE(theModelJobInWords)
     NIBBLER_COMPARE(DisplayText::modelFraction(progress), 1.0);
 }
 
-// The Mistral server's 4-bit side file's job, in its own words.
+// The jobs of the downloads beside a model, by their names.
 NIBBLER_TEST_CASE(theSideFilesJobInWords)
 {
     ModelInstallProgress progress;
-    NIBBLER_COMPARE(DisplayText::trunk4Phase(progress), std::string("Looking at the side file"));
+    NIBBLER_COMPARE(DisplayText::sidePhase(progress, "side file"), std::string("Looking at the side file"));
     progress.phase = ModelInstallProgress::Phase::Checking;
-    NIBBLER_COMPARE(DisplayText::trunk4Phase(progress), std::string("Checking the side file"));
+    NIBBLER_COMPARE(DisplayText::sidePhase(progress, "side file"), std::string("Checking the side file"));
     progress.phase = ModelInstallProgress::Phase::Downloading;
-    NIBBLER_COMPARE(DisplayText::trunk4Phase(progress), std::string("Downloading the side file"));
+    NIBBLER_COMPARE(DisplayText::sidePhase(progress, "side file"), std::string("Downloading the side file"));
     progress.phase = ModelInstallProgress::Phase::Done;
-    NIBBLER_COMPARE(DisplayText::trunk4Phase(progress), std::string("The side file is in place"));
+    NIBBLER_COMPARE(DisplayText::sidePhase(progress, "side file"), std::string("The side file is in place"));
+    NIBBLER_COMPARE(DisplayText::sidePhase(progress, "draft model"), std::string("The draft model is in place"));
 }
 
 // What a folder of the user's own model files holds, of what is still

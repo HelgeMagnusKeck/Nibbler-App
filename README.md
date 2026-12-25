@@ -1,20 +1,22 @@
 <!-- The mark comes from the Nibbler server repo's docs/readme (mark.py): copy it again when it changes. -->
 <h1><img src="docs/readme/mark.svg" height="26" alt=""> Nibbler App</h1>
 
-**The remote control for Nibbler, the NVFP4 inference engine for NVIDIA Blackwell, with both of its models:
-Qwen4-35B-A3B and Mistral 5 Nano.**
+**The remote control for Nibbler, the NVFP4 inference engine for NVIDIA Blackwell, with its models: Qwen4-35B-A3B,
+Mistral 5 Nano and, as a preview, Nemotron Cascade-3.**
 
 Nibbler App is a small, native app for Windows 11 on Arm and for Linux (DGX OS / Ubuntu 24.04 on arm64). It sets up
 the Nibbler servers and the models you choose for you: **[Nibbler](https://github.com/HelgeMagnusKeck/Nibbler)** for
 Qwen4-35B-A3B, **[Nibbler for Mistral 5 Nano](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano)** for
-Mistral 5 Nano, or both. It loads and unloads a model with one click, switches between the two, shows how fast each
-runs, and lets you change every setting without ever opening a config file.
+Mistral 5 Nano, **[Nibbler-Cascade](https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B)** for
+Nemotron Cascade-3 (a preview, Windows only so far), or several of them. It loads and unloads a model with one click,
+switches between them, shows how fast each runs, and lets you change every setting without ever opening a config file.
 The app runs no AI itself. The servers do the work, entirely on your own computer: an RTX Spark laptop under
 Windows or a DGX Spark under Linux.
 
 Nibbler is made for coding agents. On the Surface Laptop Ultra, Qwen4-35B-A3B writes new code at up to about 270
 tokens a second (a token is a piece of a word) and rewrites a file at up to 1,382; Mistral 5 Nano, a larger model
-(95B weights, 7B active per token), writes new code at up to about 135 and rewrites a file at up to 452
+(95B weights, 7B active per token), writes new code at up to about 135 and rewrites a file at up to 452; Nemotron
+Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewrites a file at about 870
 ([Speed](#speed)). The app itself is light: the Windows installer is under 5 MB, the Linux archive about 3 MB, and there is no browser inside.
 
 **To start,** check [What you need](#what-you-need), then follow [Getting started](#getting-started).
@@ -39,7 +41,7 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,38
 - [Getting started](#getting-started)
 - [Good to know](#good-to-know)
 - [Speed](#speed): [Qwen4-35B-A3B against other engines](#qwen4-35b-a3b-against-other-engines) ·
-  [Mistral 5 Nano](#mistral-5-nano)
+  [Mistral 5 Nano](#mistral-5-nano) · [Nemotron Cascade-3](#nemotron-cascade-3-preview)
 - [Fast without shrinking the model](#fast-without-shrinking-the-model)
 - [For developers](#for-developers) · [Contributing](#contributing) · [License](#license)
 
@@ -47,13 +49,17 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,38
 
 - **You choose the models.** The first page of the setup asks which to set up: Qwen4-35B-A3B
   (a 35B coding model, new code at about 250 tokens a second), Mistral 5 Nano (95B, 7B active,
-  new code at about 80, rewrites at 180-318), or both. With both, you pick the *active model*, the one that starts; Home
-  changes it later, and *Add* / *Remove* there sets up or forgets the second one at any time.
+  new code at about 80, rewrites at 180-318), Nemotron Cascade-3 (30B, 3B active, a preview: new code at about 140), or
+  several. With more than one, you pick the *active model*, the one that starts; Home changes it later, and *Add* /
+  *Remove* there sets up or forgets another one at any time.
 - **Sets everything up for you.** For each model you chose, a short setup checks your PC, installs
   its Nibbler server and fetches the model: Qwen4-35B-A3B about 45 GB, Mistral 5 Nano about 63 GB
   ([mistralai/NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview),
   Mistral's own release); the Mistral server comes from the releases of
-  [Nibbler for Mistral 5 Nano](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano). A download that stops picks up
+  [Nibbler for Mistral 5 Nano](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano). Nemotron Cascade-3 is about
+  21 GB ([Xylolabs/Nemotron-Labs-Cascade-3-30B-A3B-NVFP4](https://huggingface.co/Xylolabs/Nemotron-Labs-Cascade-3-30B-A3B-NVFP4)),
+  its server from the releases of
+  [Nibbler-Cascade](https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B). A download that stops picks up
   where it left off. If you already have the model files somewhere, it can use those instead,
   where they are: each file is checked, and one that is not the version the server needs is left
   as it is until you choose *Replace it*.
@@ -63,9 +69,9 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,38
   downloads NVIDIA's in their place.
 - **Loads and unloads the model with one click.** Loading takes about ten seconds. While the
   model is loaded, its server holds GPU memory: about 29 GB for Qwen4-35B-A3B (about 31 GB with
-  pictures on), 55-61 GB for Mistral 5 Nano. Unload it and that memory is free again for games or
+  pictures on), 55-61 GB for Mistral 5 Nano, about 20 GB for Nemotron Cascade-3. Unload it and that memory is free again for games or
   other work.
-- **Switches between the two models.** Only one server runs at a time, since each needs most of the
+- **Switches between the models.** Only one server runs at a time, since the models need much of the
   GPU's memory: *Switch to ...* on Home stops one and starts the other, and says why if the other
   cannot start. The tray panel names the active model under its title.
 - **Lives in the tray.** Click the Nibbler icon (next to the clock on Windows, in the top bar on
@@ -81,7 +87,8 @@ tokens a second (a token is a piece of a word) and rewrites a file at up to 1,38
   there for Qwen4-35B-A3B only.
 - **Puts every setting in a plain form.** Port, access from your local network, an API key, how
   long a conversation can be (Qwen4-35B-A3B: up to 1M tokens, 192K by default; Mistral 5 Nano: as
-  much as fits its GPU memory, about 200K tokens with 8 requests at once in a 64 GB share), how many requests run at once,
+  much as fits its GPU memory, about 200K tokens with 8 requests at once in a 64 GB share; Nemotron Cascade-3: up to
+  256K), how many requests run at once,
   pictures and videos, thinking and the server's speed options: each with a short explanation.
   Mistakes are pointed out as you type, and *Reset to defaults* puts every setting back to its
   default. Each model has its own settings page with the options its server knows.
@@ -132,9 +139,12 @@ Linux on the DGX Spark.
 it needs a **64 GB GPU share** on a 128 GB RTX Spark PC; a 64 GB PC is too small for it. There is no
 memory check in its setup yet.
 
+**For Nemotron Cascade-3** (a preview; Windows only so far, there is no Linux package of its server): about 20 GB of the GPU's
+share with the default 256K context, more with several requests at once. It reads text only, no pictures.
+
 On both:
 
-- About 50 GB of free disk space for Qwen4-35B-A3B, about 65 GB more for Mistral 5 Nano, and an internet connection for the downloads
+- About 50 GB of free disk space for Qwen4-35B-A3B, about 65 GB more for Mistral 5 Nano and 22 GB for Nemotron Cascade-3, and an internet connection for the downloads
 - For videos (optional): [FFmpeg](https://ffmpeg.org/download.html) on the PATH; the server reads
   pictures without it
 - For the *Model view*: Nibbler server 0.3.0 or newer (the setup installs the latest; with an
@@ -167,13 +177,13 @@ If the model still does not load, Home shows the server's own reason. The detail
 4. **Connect your coding tool.** Most coding agents and chat apps that work with the OpenAI or
    Anthropic APIs can use Nibbler, with tool calls, thinking, pictures and videos. Give them:
 
-   | Setting | Qwen4-35B-A3B | Mistral 5 Nano |
-   | --- | --- | --- |
-   | Address | `http://127.0.0.1:8085/v1` | `http://127.0.0.1:8086/v1` |
-   | Model | `qwen4-35b-a3b-nibbler` | `mistral-5-nano` |
-   | API key | none, unless you set one in Settings | the same |
+   | Setting | Qwen4-35B-A3B | Mistral 5 Nano | Nemotron Cascade-3 |
+   | --- | --- | --- | --- |
+   | Address | `http://127.0.0.1:8085/v1` | `http://127.0.0.1:8086/v1` | `http://127.0.0.1:8087/v1` |
+   | Model | `qwen4-35b-a3b-nibbler` | `mistral-5-nano` | `nemotron-cascade-3-30b-a3b-nibbler` |
+   | API key | none, unless you set one in Settings | the same | the same |
 
-   Each server has its own port, so a tool set up for one does not reach the other by mistake.
+   Each server has its own port, so a tool set up for one does not reach another by mistake.
 
    The [server's page](https://github.com/HelgeMagnusKeck/Nibbler#api-compatibility) lists
    everything it understands.
@@ -204,8 +214,8 @@ If the model still does not load, Home shows the server's own reason. The detail
 - **The server works without the app too.** The app just makes it easier. Both use the same
   folder, so either one can update or repair what the other installed.
 - **Where things are kept:** the Qwen4-35B-A3B server and its model in `%LOCALAPPDATA%\Nibbler` on Windows and
-  `~/.local/share/nibbler` on Linux, the Mistral 5 Nano server beside it in `Nibbler-Mistral` (unless you picked
-  other folders in the setup); the app's own
+  `~/.local/share/nibbler` on Linux, the Mistral 5 Nano server beside it in `Nibbler-Mistral` and the Nemotron Cascade-3
+  server in `Nibbler-Cascade` (unless you picked other folders in the setup); the app's own
   settings, its log and the Model view's learned order in `%APPDATA%\Nibbler` on Windows and
   `~/.config/nibbler` on Linux. The *App* card on Home opens the app's folders.
 
@@ -259,6 +269,23 @@ other engine has been measured with this model yet.
 The server fits the context to its GPU memory: in a 64 GB share about 200K tokens per request with 8 requests at once
 (221K with the 4-bit trunk), the whole 256K with 6 and the fastest options. Longer prompts are refused. The details are
 in [the server's README](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano).
+
+### Nemotron Cascade-3 (preview)
+
+On the same laptop, in tokens per second, with the server's own benchmark (`tools/cbench.py`, 2026-12-25, means of two
+runs): with its default options, and with the optional draft model, which the app downloads (0.8 GB).
+
+| Test | Default options | With the draft model |
+| --- | ---: | ---: |
+| Write new code | 143 | 163 |
+| Rewrite a whole file | 875 | 890 |
+| Edit a file | 846 | 826 |
+| Think, then code | 150 | 181 |
+| Write prose | 135 | 133 |
+| Prefill: read an 8K / 60K-token prompt | 16,741 / 12,793 | 15,803 / 12,442 |
+
+The tests differ from the ones above, so the tables do not compare the models with each other. The details are in
+[the server's benchmarks](https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B/blob/HEAD/BENCHMARKS.md).
 
 ## Fast without shrinking the model
 

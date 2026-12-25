@@ -46,9 +46,11 @@ bool localOnly(const std::string& listen)
     return t.empty() || t == "127.0.0.1" || t == "localhost" || t == "::1";
 }
 
-// The Mistral server's network keys as the Network part's form holds
-// them: the host names and web pages joined by commas.
-SettingsForm mistralNetwork(const MistralSettings& s)
+// The network keys of a server that keeps its options in Nibbler's own
+// settings (MistralSettings, CascadeSettings) as the Network part's form
+// holds them: the host names and web pages joined by commas.
+template <typename Settings>
+SettingsForm ownNetwork(const Settings& s)
 {
     const auto joined = [](const std::vector<std::string>& items) {
         std::string out;
@@ -68,7 +70,8 @@ SettingsForm mistralNetwork(const MistralSettings& s)
 
 // The form's network keys over `s`; false, `s` as it was, where the port
 // is no number.
-bool applyMistralNetwork(const SettingsForm& form, MistralSettings& s)
+template <typename Settings>
+bool applyOwnNetwork(const SettingsForm& form, Settings& s)
 {
     const std::string text = trimmed(form.port);
     int port = 0;
@@ -92,8 +95,8 @@ bool applyMistralNetwork(const SettingsForm& form, MistralSettings& s)
     return true;
 }
 
-// A row's field in mistralProblems().
-const char* mistralField(SettingsField field)
+// A row's field in mistralProblems() and cascadeProblems().
+const char* ownField(SettingsField field)
 {
     switch (field) {
     case SettingsField::Port: return "port";
@@ -105,9 +108,9 @@ const char* mistralField(SettingsField field)
     }
 }
 
-// The option the Mistral server takes a row's value by; nullptr for one
-// it always takes.
-const char* mistralFlag(SettingsField field)
+// The option such a server takes a row's value by; nullptr for one it
+// always takes.
+const char* ownFlag(SettingsField field)
 {
     switch (field) {
     case SettingsField::ApiKey: return "--api-key";
@@ -275,14 +278,27 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
     }
 
     // Models: the default one -- the one that runs, and starts with
-    // Nibbler -- the switch to the other, which makes it the default, and
-    // the Mistral 5 Nano server added or taken away again.
+    // Nibbler -- the switches to the others, which make one the default, and
+    // the Mistral 5 Nano and Nemotron Cascade-3 servers added or taken away
+    // again.
     {
         CardBuilder card(cards);
         card.setCollapsible(true);
         card.header("Models");
-        m_switch = new PushButton("", PushButton::Kind::Standard);
-        m_running = card.detailRow("Active model", m_switch, true);
+        Widget* switches = PageKit::column(m_page, 8);
+        for (size_t i = 0; i < m_switches.size(); ++i) {
+            const ServerKind kind = ServerKinds::kAll[i];
+            m_switches[i] = new PushButton(std::string("Switch to ") + ServerKinds::modelName(kind),
+                                           PushButton::Kind::Standard, switches);
+            switches->layout()->addWidget(m_switches[i], 0, AlignRight);
+            m_switches[i]->clicked.connect(this, [this, kind] {
+                m_modelsError.clear();
+                m_cascadeError.clear();
+                m_controller->switchTo(kind);
+                refresh();
+            });
+        }
+        m_running = card.detailRow("Active model", switches, true);
         Widget* buttons = PageKit::row(m_page, 8);
         m_mistralAdd = new PushButton("Add", PushButton::Kind::Standard, buttons);
         m_mistralAdd->setIcon(":/nibbler/icons/folder.svg");
@@ -290,6 +306,12 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         buttons->layout()->addWidget(m_mistralAdd);
         buttons->layout()->addWidget(m_mistralRemove);
         m_mistralLine = card.detailRow(ServerKinds::modelName(ServerKind::Mistral), buttons, true);
+        buttons = PageKit::row(m_page, 8);
+        m_cascadeOpen = new PushButton("Add", PushButton::Kind::Standard, buttons);
+        m_cascadeRemove = new PushButton("Remove", PushButton::Kind::Standard, buttons);
+        buttons->layout()->addWidget(m_cascadeOpen);
+        buttons->layout()->addWidget(m_cascadeRemove);
+        m_cascadeLine = card.detailRow(ServerKinds::modelName(ServerKind::Cascade), buttons, true);
         cards->layout()->addWidget(card.finish());
     }
 
@@ -344,15 +366,10 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         if (m_controller->updateAvailable())
             serverUpdateRequested.emit();
         else
-            m_controller->fetchRelease();
+            m_controller->checkForUpdate();
     });
     m_dashboard->clicked.connect(this, [this] { ShellOpen::openUrl(m_controller->dashboardUrl()); });
     openFolder->clicked.connect(this, [this] { ShellOpen::openFolder(m_controller->serverFolder()); });
-    m_switch->clicked.connect(this, [this] {
-        m_modelsError.clear();
-        m_controller->switchTo(ServerKinds::other(m_controller->kind()));
-        refresh();
-    });
     m_mistralAdd->clicked.connect(this, [this] {
         m_modelsError.clear();
         addMistralRequested.emit();
@@ -361,6 +378,18 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         // Its folders are left as they are: only Nibbler forgets them.
         std::string error;
         m_modelsError = m_controller->forgetMistral(&error) ? std::string() : error;
+        refresh();
+    });
+    m_cascadeOpen->clicked.connect(this, [this] {
+        m_cascadeError.clear();
+        if (cascadeKept())
+            cascadeRequested.emit();
+        else
+            addCascadeRequested.emit();
+    });
+    m_cascadeRemove->clicked.connect(this, [this] {
+        std::string error;
+        m_cascadeError = m_controller->forgetCascade(&error) ? std::string() : error;
         refresh();
     });
     m_controller->kindChanged.connect(this, [this] { refresh(); });
@@ -372,6 +401,10 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
     m_info->actionClicked.connect(this, [this] {
         if (m_controller->updateAvailable() && m_controller->installation().ready())
             serverUpdateRequested.emit();
+        else if (!m_controller->installation().ready() && m_controller->installation().isCascade())
+            // What the application installed is put back by the setup; the
+            // user's own folders are chosen on the server's page.
+            m_controller->cascadeInstalledHere() ? addCascadeRequested.emit() : cascadeRequested.emit();
         else if (!m_controller->installation().ready())
             setupRequested.emit();
         else
@@ -389,6 +422,8 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
             networkChanged();
     });
     m_controller->releaseChanged.connect(this, [this] { refresh(); });
+    m_controller->mistralReleaseChanged.connect(this, [this] { refresh(); });
+    m_controller->cascadeReleaseChanged.connect(this, [this] { refresh(); });
     m_controller->statsUpdated.connect(this, [this](const ServerStats&) { refreshCache(); });
     reloadNetwork();
     refresh();
@@ -476,9 +511,10 @@ void HomePage::buildNetwork(CardBuilder& card)
 void HomePage::reloadNetwork()
 {
     const ServerController::Installation& installed = m_controller->installation();
-    m_netMistral = installed.isMistral();
-    m_netSaved = m_netMistral ? mistralNetwork(m_controller->mistralSettings())
-                              : SettingsForm::fromSettings(installed.settings);
+    m_netKind = installed.kind;
+    m_netSaved = installed.isMistral() ? ownNetwork(m_controller->mistralSettings())
+               : installed.isCascade() ? ownNetwork(m_controller->cascadeSettings())
+                                       : SettingsForm::fromSettings(installed.settings);
     m_netForm = m_netSaved;
     m_netLoading = true;
     m_port->setText(m_netForm.port);
@@ -501,9 +537,9 @@ void HomePage::networkChanged()
         const std::string problem = networkProblem(field);
         const std::string caution = m_netForm.caution(field);
         valid = valid && problem.empty();
-        // An option the Mistral server's --help does not list: greyed, as
-        // on its settings page.
-        const char* flag = m_netMistral ? mistralFlag(field) : nullptr;
+        // An option the Mistral or Cascade server's --help does not list:
+        // greyed, as on its settings page.
+        const char* flag = m_netKind != ServerKind::Qwen ? ownFlag(field) : nullptr;
         const bool unlisted = flag && options.known && !options.supports(flag);
         if (box) {
             box->setInvalid(!problem.empty());
@@ -519,11 +555,15 @@ void HomePage::networkChanged()
     };
     // The port typed where it will do, the one saved until then.
     int port = 0;
-    if (m_netMistral) {
-        const MistralSettings saved = m_controller->mistralSettings();
-        MistralSettings typed = saved;
-        port = networkProblem(SettingsField::Port).empty() && applyMistralNetwork(m_netForm, typed) ? typed.port
-                                                                                                    : saved.port;
+    const auto portOf = [this](auto settings) {
+        const int saved = settings.port;
+        return networkProblem(SettingsField::Port).empty() && applyOwnNetwork(m_netForm, settings) ? settings.port
+                                                                                                   : saved;
+    };
+    if (m_netKind == ServerKind::Mistral) {
+        port = portOf(m_controller->mistralSettings());
+    } else if (m_netKind == ServerKind::Cascade) {
+        port = portOf(m_controller->cascadeSettings());
     } else {
         const ServerSettings saved = m_controller->installation().settings;
         SettingsForm merged = SettingsForm::fromSettings(saved);
@@ -568,32 +608,42 @@ void HomePage::networkChanged()
 std::string HomePage::networkProblem(SettingsField field) const
 {
     const std::string problem = m_netForm.problem(field);
-    if (!problem.empty() || !m_netMistral)
+    if (!problem.empty() || m_netKind == ServerKind::Qwen)
         return problem;
-    // The Mistral server's own checks too: its port not the Qwen server's.
-    MistralSettings typed = m_controller->mistralSettings();
-    if (!applyMistralNetwork(m_netForm, typed))
-        return problem;
-    for (const MistralProblem& p : mistralProblems(typed, m_controller->qwenPort()))
-        if (p.field == mistralField(field))
+    // The server's own checks too: its port not another server's.
+    std::vector<MistralProblem> problems;
+    if (m_netKind == ServerKind::Mistral) {
+        MistralSettings typed = m_controller->mistralSettings();
+        if (applyOwnNetwork(m_netForm, typed))
+            problems = mistralProblems(typed, m_controller->qwenPort(), m_controller->cascadePort());
+    } else {
+        CascadeSettings typed = m_controller->cascadeSettings();
+        if (applyOwnNetwork(m_netForm, typed))
+            problems = cascadeProblems(typed, m_controller->qwenPort(), m_controller->mistralPort());
+    }
+    for (const MistralProblem& p : problems)
+        if (p.field == ownField(field))
             return p.message;
     return problem;
 }
 
 void HomePage::saveNetwork()
 {
-    if (m_netMistral) {
+    if (m_netKind != ServerKind::Qwen) {
         // The rest as Nibbler keeps it now: a save here never undoes one
-        // made on the Mistral server's settings page.
-        MistralSettings settings = m_controller->mistralSettings();
+        // made on the server's settings page.
+        MistralSettings mistral = m_controller->mistralSettings();
+        CascadeSettings cascade = m_controller->cascadeSettings();
+        const bool isMistral = m_netKind == ServerKind::Mistral;
         const bool valid = std::all_of(std::begin(kNetworkFields), std::end(kNetworkFields),
                                        [this](SettingsField f) { return networkProblem(f).empty(); });
-        if (!valid || !applyMistralNetwork(m_netForm, settings)) {
+        if (!valid || !(isMistral ? applyOwnNetwork(m_netForm, mistral) : applyOwnNetwork(m_netForm, cascade))) {
             networkChanged();
             return;
         }
         std::string error;
-        if (!m_controller->saveMistralSettings(settings, &error)) {
+        if (!(isMistral ? m_controller->saveMistralSettings(mistral, &error)
+                        : m_controller->saveCascadeSettings(cascade, &error))) {
             m_netError = error.empty() ? std::string("The settings could not be saved.") : error;
             m_netJustSaved = false;
             networkChanged();
@@ -703,17 +753,20 @@ void HomePage::refresh(const ServerStatus& status)
     } else if (!installed.ready()) {
         m_info->setSeverity(InfoBar::Severity::Warning);
         m_info->setTitle("Something is missing");
-        m_info->setMessage("The server or its model's files are not all there. The setup puts "
-                           "them back.");
-        m_info->setAction("Repair");
+        const bool folders = installed.isCascade() && !m_controller->cascadeInstalledHere();
+        m_info->setMessage(folders ? "The server or its model's files are not where they were. "
+                                     "Choose their folders again."
+                                   : "The server or its model's files are not all there. The setup "
+                                     "puts them back.");
+        m_info->setAction(folders ? "Choose folders" : "Repair");
         m_info->show();
     } else if (m_controller->updateAvailable()) {
         m_info->setSeverity(InfoBar::Severity::Informational);
         m_info->setTitle("An update is available");
         m_info->setMessage(m_controller->serverActive()
-                               ? "Nibbler server " + m_controller->release()->version
+                               ? "Nibbler server " + m_controller->updateVersion()
                                    + " is out. The update unloads the model and loads it again."
-                               : "Nibbler server " + m_controller->release()->version + " is out.");
+                               : "Nibbler server " + m_controller->updateVersion() + " is out.");
         m_info->setAction("Update");
         m_info->show();
     } else {
@@ -726,9 +779,9 @@ void HomePage::refresh(const ServerStatus& status)
     // A new server out: the button says so, in the accent colour, one
     // click from the setup that brings it.
     const bool serverUpdate = m_controller->updateAvailable();
-    m_checkUpdates->setEnabled(!m_controller->releaseFetching());
-    m_checkUpdates->setText(m_controller->releaseFetching() ? "Checking"
-                            : serverUpdate ? "Update to " + m_controller->release()->version
+    m_checkUpdates->setEnabled(!m_controller->updateChecking());
+    m_checkUpdates->setText(m_controller->updateChecking() ? "Checking"
+                            : serverUpdate ? "Update to " + m_controller->updateVersion()
                                            : "Check for updates");
     m_checkUpdates->setKind(serverUpdate ? PushButton::Kind::Accent : PushButton::Kind::Standard);
     if (serverUpdate)
@@ -738,19 +791,19 @@ void HomePage::refresh(const ServerStatus& status)
     m_address->setText(DisplayText::serverAddress(port));
     m_dashboard->setEnabled(running);
     m_location->setText(Paths::toNative(m_controller->serverFolder()));
-    const bool mistral = installed.isMistral();
-    // The Mistral server has no release to check here: the button goes.
-    m_checkUpdates->setVisible(!mistral);
-    const bool sideFileOff = !mistral && installed.ready() && m_controller->sideFileOff();
+    const bool qwen = installed.isQwen();
+    // A server in a folder of the user's own is the user's to update.
+    m_checkUpdates->setVisible(m_controller->updatable());
+    const bool sideFileOff = qwen && installed.ready() && m_controller->sideFileOff();
     auto* serverHeader = static_cast<ExpanderHeader*>(m_serverHeader);
     serverHeader->setPartShown(m_sideFilePart, sideFileOff);
     serverHeader->setPartShown(m_w4WrongPart,
-                               !mistral && installed.ready() && !sideFileOff && installed.w4FileWrong());
+                               qwen && installed.ready() && !sideFileOff && installed.w4FileWrong());
     // The Network part is the active server's: the Qwen server's
-    // settings.json, or the Mistral server's options in Nibbler's own
+    // settings.json, or the other servers' options in Nibbler's own
     // settings. Taken up anew after a switch, what was typed for the other
     // left behind.
-    if (mistral != m_netMistral)
+    if (installed.kind != m_netKind)
         reloadNetwork();
     refreshCache();
     refreshModels();
@@ -759,8 +812,16 @@ void HomePage::refresh(const ServerStatus& status)
 void HomePage::refreshModels()
 {
     const ServerKind kind = m_controller->kind();
-    const ServerKind other = ServerKinds::other(kind);
-    const bool both = m_controller->bothInstalled();
+    // Each other one that is there has its switch.
+    bool others = false;
+    for (size_t i = 0; i < m_switches.size(); ++i) {
+        const ServerKind other = ServerKinds::kAll[i];
+        const bool shown = other != kind && m_controller->kindInstalled(other);
+        m_switches[i]->setVisible(shown);
+        m_switches[i]->setEnabled(m_controller->canSwitchTo(other));
+        others = others || shown;
+    }
+    const bool activeThere = m_controller->kindInstalled(kind);
     if (m_controller->switching()) {
         m_running->setText(std::string("Switching to ") + ServerKinds::modelName(m_controller->switchTarget()) + ".");
         m_running->setTextRole(TextRole::Secondary);
@@ -770,14 +831,12 @@ void HomePage::refreshModels()
         m_running->setTextRole(TextRole::Caution);
     } else {
         m_running->setText(std::string(ServerKinds::modelName(kind))
-                           + (both ? ": the one Nibbler loads. One runs at a time: a switch unloads it, loads "
+                           + (others && activeThere
+                                   ? ": the one Nibbler loads. One runs at a time: a switch unloads it, loads "
                                      "the other and makes that the default."
                                    : "."));
         m_running->setTextRole(TextRole::Secondary);
     }
-    m_switch->setText(std::string("Switch to ") + ServerKinds::modelName(other));
-    m_switch->setVisible(both);
-    m_switch->setEnabled(m_controller->canSwitchTo(other));
 
     const bool mistralThere = m_controller->kindInstalled(ServerKind::Mistral);
     const bool mistralRuns = kind == ServerKind::Mistral && m_controller->serverActive();
@@ -786,7 +845,7 @@ void HomePage::refreshModels()
     // Not the one that runs, and not the only one there: Nibbler would be
     // left with no server.
     m_mistralRemove->setEnabled(!mistralRuns && !m_controller->switching()
-                                && (kind == ServerKind::Qwen || m_controller->kindInstalled(ServerKind::Qwen)));
+                                && (kind != ServerKind::Mistral || m_controller->kindInstalled(ServerKind::Qwen)));
     if (!m_modelsError.empty()) {
         m_mistralLine->setText(m_modelsError);
         m_mistralLine->setTextRole(TextRole::Critical);
@@ -799,6 +858,34 @@ void HomePage::refreshModels()
                                "you already have, used where they are.");
         m_mistralLine->setTextRole(TextRole::Secondary);
     }
+
+    const std::string cascadeFolder = m_controller->cascadeServerFolder();
+    const bool cascadeRuns = kind == ServerKind::Cascade && m_controller->serverActive();
+    const bool kept = cascadeKept();
+    m_cascadeOpen->setText(kept ? "Settings" : "Add");
+    if (kept)
+        m_cascadeOpen->setIcon(IconSpec {});
+    else
+        m_cascadeOpen->setIcon(std::string(":/nibbler/icons/folder.svg"));
+    m_cascadeRemove->setVisible(kept);
+    m_cascadeRemove->setEnabled(!cascadeRuns && !m_controller->switching()
+                                && (kind != ServerKind::Cascade || m_controller->kindInstalled(ServerKind::Qwen)
+                                    || m_controller->kindInstalled(ServerKind::Mistral)));
+    m_cascadeLine->setTextRole(m_cascadeError.empty() ? TextRole::Secondary : TextRole::Critical);
+    m_cascadeLine->setText(!m_cascadeError.empty() ? m_cascadeError
+                           : !cascadeFolder.empty()
+                               ? Paths::toNative(cascadeFolder) + (cascadeRuns ? "\nUnload it to remove it." : "")
+                           : m_controller->cascadeLeftHere()
+                               ? "Its server is on this PC already, in " + Paths::toNative(m_controller->cascadeRoot())
+                                   + ". Add uses it."
+                               : std::string("A smaller, fast model, about 20 GB of the GPU's memory: its server and "
+                                             "model installed, or folders you already have."));
+}
+
+bool HomePage::cascadeKept() const
+{
+    // A folder that lost its program too: it can be put right or forgotten.
+    return !m_controller->cascadeServerFolder().empty() || !m_controller->cascadeModelFolder().empty();
 }
 
 void HomePage::refreshCache()

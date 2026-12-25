@@ -8,6 +8,7 @@ set(NIBBLER_TESTS
     tst_backdrop
     tst_backgroundtask
     tst_benchmark
+    tst_cascadeserver
     tst_consoleprogram
     tst_displaytext
     tst_flyoutplacement
@@ -58,6 +59,7 @@ else()
 set(NIBBLER_TESTS
     tst_backdrop
     tst_backgroundtask
+    tst_cascadeserver
     tst_consoleprogram
     tst_displaytext
     tst_flyoutplacement
@@ -116,7 +118,8 @@ if(NOT WIN32)
     # of the application's code.
     add_executable(fake_nibbler fake_nibbler/main.cpp)
     target_link_libraries(fake_nibbler PRIVATE Threads::Threads)
-    foreach(test IN ITEMS tst_serverprocess tst_servercommand tst_servermemory tst_mistralserver)
+    foreach(test IN ITEMS tst_serverprocess tst_servercommand tst_servermemory tst_mistralserver
+                         tst_cascadeserver)
         add_dependencies(${test} fake_nibbler)
         target_compile_definitions(${test} PRIVATE FAKE_NIBBLER_EXE="$<TARGET_FILE:fake_nibbler>")
     endforeach()
@@ -148,7 +151,7 @@ set_property(TARGET fake_nibbler PROPERTY
 # install a complete model with it, so nothing lies over the flyout's graph.
 foreach(test IN ITEMS tst_serverprocess tst_servercommand tst_settingspage tst_servermemory
                      tst_servercontroller tst_homepage tst_mistralserver tst_flyoutview
-                     tst_mistralpages tst_benchmark tst_trayicon tst_modelview)
+                     tst_mistralpages tst_benchmark tst_trayicon tst_modelview tst_cascadeserver)
     add_dependencies(${test} fake_nibbler)
     target_compile_definitions(${test} PRIVATE FAKE_NIBBLER_EXE="$<TARGET_FILE:fake_nibbler>")
 endforeach()

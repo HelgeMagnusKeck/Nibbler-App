@@ -238,6 +238,46 @@ NIBBLER_TEST_CASE(aPlanThatFitsIsTwoBars)
     NIBBLER_COMPARE(bare.bars[0].needBytes(), 32212254720.0);
 }
 
+// The Nemotron Cascade-3 server's answer in the same form, as it gave it on
+// the laptop at its defaults: every part of it lands in a bar, and each
+// setting's cost is found.
+NIBBLER_TEST_CASE(theCascadeServersPlanIsReadAsTheOthers)
+{
+    const MemoryPlan plan = parsed(
+        R"({"format":1,"ok":true,"error":"","system":{"gpuShare":68704796672,"gpuShareUsed":871587840,)"
+        R"("sharedGpuMemory":49905668096,"sharedGpuMemoryUsed":14794752,"ramTotal":67085537280,"ramFree":49083527168,)"
+        R"("ramInstalled":137438953472,"unified":false},"need":{"device":19438399744,"deviceWeights":17580839424,)"
+        R"("deviceExperts":16524836864,"deviceStaging":0,"deviceTables":0,"deviceEngine":1857560320,"deviceVision":0,)"
+        R"("deviceHeadroom":629145600,"engineKvPool":830472192,"engineSlots":49930240,"enginePrompt":659262720,)"
+        R"("engineDrafter":0,"engineOther":317895168,"pinned":1012737632,"pinnedTables":704643072,"pinnedExperts":0,)"
+        R"("pinnedSnapshots":299581440,"pinnedHostTier":0,"pinnedBuffers":8513120,"pinnedStaging":198180864,)"
+        R"("hostNgramCache":0,"freeShare":48394809088},"plan":{"context":262144,"contextAsked":262144,"slots":1,)"
+        R"("snapshots":6,"snapshotsAuto":true,"snapshotBytes":49930240,"kvTokens":262144,"kvGib":0.7734375,)"
+        R"("kvPool":false,"kvAuto":false,"kv8":true,"promptChunk":16384,"bytesPerToken":3168,"hostCacheTokens":0,)"
+        R"("expertsGpu":2944,"expertsTotal":2944,"why":""},"advice":{"minShareGb":32,"maxShareGb":96,)"
+        R"("installedGib":128.0,"text":""}})");
+    NIBBLER_VERIFY(plan.ok && plan.hasParts);
+    NIBBLER_COMPARE(plan.contextTokens, int64_t(262144));
+    const MemoryPicture picture = MemoryView::picture(plan);
+    NIBBLER_VERIFY(picture.fits);
+    NIBBLER_COMPARE(picture.bars.size(), size_t(2));
+    const MemoryBarModel& gpu = picture.bars[0];
+    NIBBLER_COMPARE(part(gpu, "Model")->bytes, 17580839424.0);
+    NIBBLER_COMPARE(part(gpu, "Conversation cache")->bytes, 830472192.0);
+    NIBBLER_VERIFY(part(gpu, "Pictures") == nullptr);
+    // The headroom beside the sum the server gives.
+    NIBBLER_VERIFY(near(gpu.needBytes(), 19438399744.0 + 629145600.0));
+    const MemoryBarModel& ram = picture.bars[1];
+    NIBBLER_COMPARE(part(ram, "Resume points")->bytes, 299581440.0);
+    NIBBLER_VERIFY(near(ram.needBytes(), 1012737632.0));
+    using MemoryView::MemoryCost;
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Context), std::string("Takes 0.8 GB of GPU memory"));
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Prompt), std::string("Takes 0.6 GB of GPU memory"));
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Snapshots), std::string("Takes 0.3 GB of RAM"));
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::HostTier), std::string());
+    NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Drafter), std::string());
+}
+
 // Newer servers name the CUDA graphs and the driver's headroom beside the
 // device figure: shown as parts of the GPU's bar, in its sums and in the
 // verdict with the model loaded (the display's 1 GiB beside them rather
@@ -817,6 +857,15 @@ NIBBLER_TEST_CASE(finerPartsAreUsedWhereNamed)
     MemoryPlan bare = plan;
     bare.hasParts = false;
     NIBBLER_COMPARE(MemoryView::costText(bare, MemoryCost::Pictures), std::string());
+    // What the requests beyond the first take, each with a cache of its
+    // own: three quarters of the caches and states of four, nothing of one.
+    MemoryPlan several = plan;
+    several.slots = 4;
+    several.engineKvPoolBytes = 4.0 * MemoryView::kGiB;
+    several.engineSlotsBytes = 0.4 * MemoryView::kGiB;
+    NIBBLER_COMPARE(MemoryView::costText(several, MemoryCost::MoreRequests), std::string("Takes 3.3 GB of GPU memory"));
+    several.slots = 1;
+    NIBBLER_COMPARE(MemoryView::costText(several, MemoryCost::MoreRequests), std::string());
     // Both memories, and one memory.
     MemoryPlan pinned = plan;
     pinned.pinnedBuffersBytes = 0.5 * MemoryView::kGiB;

@@ -62,12 +62,13 @@ struct PackageProgress;
 // the routes are asked for only while the flyout is up with the grid on
 // show; a server without the route leaves the grid empty, unsaid.
 //
-// Under the title the chart names the active model -- the Qwen server's or
-// the Mistral 5 Nano server's -- or, while the application switches between
+// Under the title the chart names the active model -- the Qwen server's, the
+// Mistral 5 Nano or the Nemotron Cascade-3 server's -- or, while the
+// application switches between
 // them (in Settings or on Home; ServerController::switchTo()), the one that
 // is coming, the footer's progress bar showing it; a switch that could not
-// start the other says why in the info bar. The Mistral server has no
-// routes: its graph is the speeds'.
+// start the other says why in the info bar. Only the Qwen server has
+// routes: with another one the graph is the speeds'.
 class FlyoutView : public Widget
 {
 public:

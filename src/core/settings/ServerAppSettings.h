@@ -54,7 +54,7 @@ public:
     void setServerOptionsOf(const std::string& value);
 
     // Which server the application runs: "qwen" (also for nothing kept,
-    // as before the choice) or "mistral" (ServerKinds::key()).
+    // as before the choice), "mistral" or "cascade" (ServerKinds::key()).
     const std::string& serverKind() const { return m_serverKind; }
     void setServerKind(const std::string& value);
 
@@ -79,6 +79,21 @@ public:
     int mistralLoadMilliseconds() const { return m_mistralLoadMilliseconds; }
     void setMistralLoadMilliseconds(int value);
 
+    // The same for the Nemotron Cascade-3 server (its options are
+    // CascadeSettings::toJson()).
+    const std::string& cascadeServerFolder() const { return m_cascadeServerFolder; }
+    void setCascadeServerFolder(const std::string& value);
+    const std::string& cascadeModelFolder() const { return m_cascadeModelFolder; }
+    void setCascadeModelFolder(const std::string& value);
+    const std::string& cascadeOptions() const { return m_cascadeOptions; }
+    void setCascadeOptions(const std::string& value);
+    const std::string& cascadeServerOptions() const { return m_cascadeServerOptions; }
+    void setCascadeServerOptions(const std::string& value);
+    const std::string& cascadeServerOptionsOf() const { return m_cascadeServerOptionsOf; }
+    void setCascadeServerOptionsOf(const std::string& value);
+    int cascadeLoadMilliseconds() const { return m_cascadeLoadMilliseconds; }
+    void setCascadeLoadMilliseconds(int value);
+
     // Any change: the key it is stored under and the new value.
     Signal<std::string, Variant> settingChanged;
 
@@ -96,6 +111,12 @@ private:
     std::string m_mistralServerOptions;
     std::string m_mistralServerOptionsOf;
     int m_mistralLoadMilliseconds = 0;
+    std::string m_cascadeServerFolder;
+    std::string m_cascadeModelFolder;
+    std::string m_cascadeOptions;
+    std::string m_cascadeServerOptions;
+    std::string m_cascadeServerOptionsOf;
+    int m_cascadeLoadMilliseconds = 0;
 };
 
 } // namespace nibbler

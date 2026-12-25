@@ -177,7 +177,7 @@ NIBBLER_TEST_CASE(theSettingsGoThereAndBack)
     s.trustedOrigins = { "*" };
     s.buildInfo = "mine";
     s.mtpAuto = true;
-    s.copyWide = true;
+    s.copyWide = false;
     s.expertS2 = false;
     s.ctxStrict = true;
     s.trunk4Skip = "0-2,38-39";
@@ -190,6 +190,8 @@ NIBBLER_TEST_CASE(theSettingsGoThereAndBack)
     s.copyCorpusMib = 64;
     s.expertsHostGib = 12;
     s.kvPool = true;
+    s.kvDiskDir = "D:/Kept/kv";
+    s.kvDiskGib = 16;
     std::string warning;
     const MistralSettings back = MistralSettings::fromJson(s.toJson(), &warning);
     NIBBLER_COMPARE(back, s);
@@ -327,6 +329,37 @@ NIBBLER_TEST_CASE(theCorpusThePoolAndTheExpertsInRamAreKeptAndChecked)
     }
 }
 
+// The conversations kept across a restart: off by default and then not
+// kept; the folder trimmed, the size checked.
+NIBBLER_TEST_CASE(theKeptConversationsAreKeptAndChecked)
+{
+    const MistralSettings d;
+    NIBBLER_VERIFY(d.kvDiskDir.empty());
+    NIBBLER_VERIFY(!d.kvDiskGib);
+    NIBBLER_VERIFY(!contains(d.toJson(), "kvDisk"));
+    MistralSettings s = MistralSettings::fromJson(R"({"kvDiskDir": "  /data/kv  ", "kvDiskGib": 16})");
+    NIBBLER_COMPARE(s.kvDiskDir, std::string("/data/kv"));
+    NIBBLER_VERIFY(s.kvDiskGib == 16);
+    NIBBLER_VERIFY(contains(s.toJson(), R"("kvDiskDir":"/data/kv","kvDiskGib":16)"));
+    for (const int good : { 1, 1024 }) {
+        s.kvDiskGib = good;
+        NIBBLER_VERIFY(mistralProblems(s).empty());
+    }
+    for (const int bad : { -1, 0, 1025 }) {
+        NIBBLER_DATA_ROW(std::to_string(bad));
+        s.kvDiskGib = bad;
+        const std::vector<MistralProblem> problems = mistralProblems(s);
+        NIBBLER_COMPARE(problems.size(), size_t(1));
+        NIBBLER_COMPARE(problems.front().field, std::string("kvDiskGib"));
+    }
+    std::string warning;
+    const MistralSettings wrong = MistralSettings::fromJson(R"({"kvDiskDir": true, "kvDiskGib": "lots"})", &warning);
+    NIBBLER_VERIFY(wrong == d);
+    NIBBLER_VERIFY(contains(warning, "kvDiskDir") && contains(warning, "kvDiskGib"));
+    // Each server's folder is its own.
+    NIBBLER_VERIFY(ServerLayout::defaultMistralKvDiskDir() != ServerLayout::defaultKvDiskDir());
+}
+
 // ---------------------------------------------------------------------
 // The command line
 // ---------------------------------------------------------------------
@@ -337,7 +370,7 @@ NIBBLER_TEST_CASE(theDefaultsMakeTheBestCommandLine)
     NIBBLER_COMPARE(joined(MistralCommand::arguments(MistralSettings(), kModels, ServerOptions())),
                     "--port 8086 --slots 8 --host 127.0.0.1 --models " + models
                         + " --ctx 262144 --trunk8 --head8 --head-screen --mtp 1 --mtp-hot 32768 --copy 32"
-                          " --snap-stride 8192 --snapshots 3 --prompt-a8 2 --prompt-moe4"
+                          " --copy-wide 128 --snap-stride 8192 --snapshots 3 --prompt-a8 2 --prompt-moe4"
                           " --kv8 --moe-sparse");
 }
 
@@ -377,14 +410,17 @@ NIBBLER_TEST_CASE(theNewerOptionsGoOnlyWhereTheyAct)
     };
     MistralSettings s;
     const std::string defaults = line(s);
-    for (const char* never : { "--copy-wide", "--mtp-auto", "--no-expert-s2", "--ctx-strict", "--trunk4-skip",
+    for (const char* never : { "--mtp-auto", "--no-expert-s2", "--ctx-strict", "--trunk4-skip",
                                "--unknown-calls-as-text", "--no-vision", "--no-image-fetch", "--image-fetch-private",
                                "--image-size", "--image-cache-mib" })
         NIBBLER_VERIFY(!contains(defaults, never));
 
-    // Wide copy rounds with 16 copy drafts or more.
+    // Wide copy rounds, on by default, with 16 copy drafts or more; off
+    // is said by leaving the option out, the server's own default.
+    NIBBLER_VERIFY(contains(defaults, "--copy 32 --copy-wide 128 "));
+    s.copyWide = false;
+    NIBBLER_VERIFY(!contains(line(s), "--copy-wide"));
     s.copyWide = true;
-    NIBBLER_VERIFY(contains(line(s), "--copy 32 --copy-wide 128 "));
     s.copy = 16;
     NIBBLER_VERIFY(contains(line(s), "--copy 16 --copy-wide 128 "));
     s.copy = 15;
@@ -449,7 +485,7 @@ NIBBLER_TEST_CASE(theCorpusThePoolAndTheExpertsInRamGoOnlyWhereTheyAct)
     s.copyCorpusMib = 64;
     s.expertsHostGib = 8;
     s.kvPool = true;
-    NIBBLER_VERIFY(contains(line(s), "--copy 32 --copy-corpus 64 "));
+    NIBBLER_VERIFY(contains(line(s), "--copy 32 --copy-wide 128 --copy-corpus 64 "));
     NIBBLER_VERIFY(contains(line(s), "--kv8 --kv-pool --moe-sparse --experts-host-gib 8 "));
     // Copy drafts off: no corpus; the sparse experts off: none in RAM.
     s.copy = 0;
@@ -481,6 +517,34 @@ NIBBLER_TEST_CASE(theCorpusThePoolAndTheExpertsInRamGoOnlyWhereTheyAct)
         NIBBLER_VERIFY(std::find(left.begin(), left.end(), flag) != left.end());
         NIBBLER_VERIFY(std::find(taken.begin(), taken.end(), flag) == taken.end());
     }
+}
+
+// The kept conversations' folder goes only with the cache, its size only
+// with the folder; and only to a server that lists them.
+NIBBLER_TEST_CASE(theKeptConversationsGoOnlyWhereTheyAct)
+{
+    const auto line = [](const MistralSettings& s, const ServerOptions& options = ServerOptions()) {
+        return joined(MistralCommand::arguments(s, kModels, options)) + " ";
+    };
+    MistralSettings s;
+    s.kvDiskGib = 16;
+    NIBBLER_VERIFY(!contains(line(s), "--kv-disk"));
+    s.kvDiskDir = "D:/Kept/kv";
+    const std::string folder = "--kv-disk-dir " + Paths::toNative(s.kvDiskDir) + " ";
+    NIBBLER_VERIFY(contains(line(s), folder + "--kv-disk-gib 16 "));
+    s.kvDiskGib.reset();
+    NIBBLER_VERIFY(contains(line(s), folder));
+    NIBBLER_VERIFY(!contains(line(s), "--kv-disk-gib"));
+    s.kvDiskGib = 16;
+    s.cache = false;
+    NIBBLER_VERIFY(!contains(line(s), "--kv-disk"));
+    s.cache = true;
+    const ServerOptions older = ServerOptions::parseHelp("nibbler 0.4.14 - the Nibbler server for Mistral 5 Nano\n"
+                                                         "  --host ADDR   x\n  --port N   x\n  --models DIR  x\n"
+                                                         "  --slots N  x\n  --kv-pool  x\n");
+    NIBBLER_VERIFY(!contains(line(s, older), "--kv-disk"));
+    const std::vector<std::string> left = MistralCommand::leftOut(s, older);
+    NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--kv-disk-dir") != left.end());
 }
 
 // The prompt budget is off by default (a whole chunk per round); one the
@@ -518,6 +582,28 @@ NIBBLER_TEST_CASE(theTmaTilesAreNeverTurnedOff)
         NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--no-k8-tma") == left.end());
     }
     NIBBLER_VERIFY(contains(joined(MistralCommand::arguments(fromOld, kModels, takesIt)), "--prompt-a8 2"));
+}
+
+// An older build names the Qwen options it accepts without effect, a line
+// of them starting with --copy-wide: not options it takes. What follows the
+// sentence is still read.
+NIBBLER_TEST_CASE(theIgnoredQwenOptionsAreNotTheServers)
+{
+    const std::string usage = "nibbler 0.4.11 - the Nibbler server for Mistral 5 Nano\n"
+                              "  --host ADDR   x\n  --copy N   x\n";
+    const std::string ignored = "Images and video are not served (text only). The Qwen engine's options (--prompt-*,\n"
+                                "--copy-wide, --host-cache-gib, --image-*,\n"
+                                "--no-vision, --no-image-fetch) are accepted and change nothing (one note);\n"
+                                "--snapshots auto keeps Nano's default; --no-kv8 keeps Nano's caches 16-bit.\n";
+    const ServerOptions older = ServerOptions::parseHelp(usage + ignored);
+    for (const char* flag : { "--copy-wide", "--no-vision", "--no-image-fetch" })
+        NIBBLER_VERIFY(!older.supports(flag));
+    for (const char* flag : { "--host", "--copy", "--snapshots", "--no-kv8" })
+        NIBBLER_VERIFY(older.supports(flag));
+    NIBBLER_VERIFY(!contains(joined(MistralCommand::arguments(MistralSettings(), kModels, older)), "--copy-wide"));
+    // A build that has it lists it above the sentence.
+    const ServerOptions newer = ServerOptions::parseHelp(usage + "  --copy-wide R  x\n" + ignored);
+    NIBBLER_VERIFY(newer.supports("--copy-wide"));
 }
 
 NIBBLER_TEST_CASE(aServerIsGivenOnlyWhatItTakes)
@@ -837,8 +923,7 @@ NIBBLER_TEST_CASE(theNewerOptionsGoOnlyToAServerThatTakesThem)
         s.imageFetchPrivate = true;
         s.imageSize = 1024;
         s.imageCacheMib = 64;
-        if (newer)
-            s.copyWide = true;
+        NIBBLER_VERIFY(s.copyWide);
         NIBBLER_VERIFY(controller.saveMistralSettings(s));
         NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
         NIBBLER_COMPARE(controller.serverOptions().supports("--mtp-auto"), newer);
@@ -853,6 +938,34 @@ NIBBLER_TEST_CASE(theNewerOptionsGoOnlyToAServerThatTakesThem)
         controller.stop();
         NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
     }
+}
+
+// The conversations kept across a restart: the server that takes the
+// folder (fake-nano says kvdisk) is given it, and a stop asks it for its
+// clean stop, in which it would write them.
+NIBBLER_TEST_CASE(aStopLetsTheMistralServerKeepItsConversations)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    writeText(two.nanoFolder + "/bin/fake-nano", "kvdisk");
+    two.settings.server()->setServerKind("mistral");
+    ServerController controller(two.settings.server());
+    MistralSettings s = controller.mistralSettings();
+    s.kvDiskDir = two.path() + "/kept";
+    s.kvDiskGib = 4;
+    NIBBLER_VERIFY(controller.saveMistralSettings(s));
+    NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+    NIBBLER_VERIFY(controller.serverOptions().supports("--kv-disk-dir"));
+    controller.start();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+    two.track(controller);
+    NIBBLER_VERIFY(contains(two.logOfMistral(),
+                            "--kv-disk-dir [" + Paths::toNative(s.kvDiskDir) + "] --kv-disk-gib [4]"));
+    NIBBLER_VERIFY(!contains(two.logOfMistral(), "fake: clean stop"));
+    controller.stop();
+    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    NIBBLER_VERIFY(contains(two.logOfMistral(), "fake: clean stop"));
 }
 
 // Ultra mode, its 16-bit state and block verification are the Qwen

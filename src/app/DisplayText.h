@@ -77,10 +77,10 @@ std::string cacheCounts(const CacheCounts& counts);
 // "Checking the model's files", "Looking at the model's files", "The
 // model is in place".
 std::string modelPhase(const ModelInstallProgress& progress);
-// The same for the Mistral server's 4-bit side file: "Downloading the
-// side file", "Checking the side file", "Looking at the side file", "The
-// side file is in place".
-std::string trunk4Phase(const ModelInstallProgress& progress);
+// The same for a download beside the model, by its name ("side file",
+// "draft model"): "Downloading the side file", "Checking the side file",
+// "Looking at the side file", "The side file is in place".
+std::string sidePhase(const ModelInstallProgress& progress, const std::string& noun);
 
 // The line under the bar: how much of how much, how fast, how long still
 // -- "12.1 GB of 45.3 GB · 112 MB/s · About 12 minutes left" -- and
@@ -188,6 +188,10 @@ std::string w4FileWrongDetail();
 std::string packagePhase(const PackageProgress& progress);
 std::string packageDetail(const PackageProgress& progress);
 double packageFraction(const PackageProgress& progress);
+
+// The note of the conversations kept across a restart (both servers'
+// pages), with the folder they go to.
+std::string keptConversations(const std::string& folder);
 
 // The day of a GitHub timestamp, "2026-12-20T10:00:00Z", as "20 December
 // 2026"; empty where it is not one.

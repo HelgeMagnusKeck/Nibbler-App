@@ -171,6 +171,7 @@ bool charted(BenchmarkGroup group)
 BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
     : Widget(parent)
     , m_controller(controller)
+    , m_kind(controller->kind())
 {
     const NavigationStyle style = navigationStyle();
     const std::vector<BenchmarkTest>& tests = benchmarkTests();
@@ -384,6 +385,7 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
         refresh();
     });
     m_controller->installationChanged.connect(this, [this] { refresh(); });
+    m_controller->kindChanged.connect(this, [this] { refresh(); });
     m_probeTimer.setInterval(3000);
     m_probeTimer.timeout.connect(this, [this] { probe(); });
     m_probeTimer.start();
@@ -876,6 +878,54 @@ void BenchmarkPage::showAgentSummary()
     showHeadFigure(g.peak, any ? session : -1.0, 1);
 }
 
+void BenchmarkPage::showKind()
+{
+    if (m_run || m_controller->kind() == m_kind)
+        return;
+    Kept out;
+    out.results = m_results;
+    out.written = m_written;
+    out.tests = m_tests;
+    out.done = m_done;
+    out.elapsed = m_elapsed;
+    for (size_t g = 0; g < m_groups.size(); ++g) {
+        out.highest[g] = m_groups[g].highest;
+        if (m_groups[g].chart)
+            out.charts[g] = m_groups[g].chart->data();
+    }
+    m_kept[static_cast<size_t>(m_kind)] = std::move(out);
+
+    m_kind = m_controller->kind();
+    std::optional<Kept>& kept = m_kept[static_cast<size_t>(m_kind)];
+    if (!kept) {
+        kept.emplace();
+        kept->results.resize(m_results.size());
+        kept->written.resize(m_written.size(), 0);
+        kept->highest.fill(-1.0);
+    }
+    m_results = kept->results;
+    m_written = kept->written;
+    m_tests = kept->tests;
+    m_done = kept->done;
+    m_elapsed = kept->elapsed;
+    for (size_t g = 0; g < m_groups.size(); ++g) {
+        m_groups[g].highest = kept->highest[g];
+        if (m_groups[g].chart)
+            m_groups[g].chart->setData(kept->charts[g]);
+    }
+    for (size_t i = 0; i < m_rows.size(); ++i) {
+        if (m_results[i]) {
+            showResult(static_cast<int>(i));
+            continue;
+        }
+        m_rows[i].figure->setText("");
+        m_rows[i].peak->setText("");
+        m_rows[i].detail->setText("");
+    }
+    m_current = -1;
+    updateSummary();
+}
+
 bool BenchmarkPage::serverReady() const
 {
     return m_controller->status().state == ServerState::Running || m_otherServer;
@@ -943,6 +993,7 @@ void BenchmarkPage::probe()
 
 void BenchmarkPage::refresh()
 {
+    showKind();
     const ServerStatus& status = m_controller->status();
     const bool own = status.state == ServerState::Running;
     const bool running = own || m_otherServer;

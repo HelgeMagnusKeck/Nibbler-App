@@ -133,6 +133,25 @@
 //                                   --experts-host-gib G, --copy-corpus N
 //                                   and --no-copy-corpus; its plan names
 //                                   kvPool and pinnedExperts
+//   FAKE_NIBBLER_HELP=nano-kvdisk   is the Mistral 5 Nano server of
+//                                   2026-12-25 (fake-nano: kvdisk): all of
+//                                   pool's, --kv-disk-dir DIR,
+//                                   --kv-disk-gib G, and the clean stop as
+//                                   kvdisk's
+//   FAKE_NIBBLER_HELP=cascade       is the Nemotron Cascade-3 server 0.4.12
+//                                   (also where a file fake-cascade lies
+//                                   beside the program): the Qwen server's
+//                                   first line, its options listed and
+//                                   ignored, a plan without figures
+//   FAKE_NIBBLER_HELP=cascade-plan  is the one after it (fake-cascade:
+//                                   plan): its first line names the model,
+//                                   --help lists what it acts on alone, a
+//                                   plan with the parts, the clean stop
+//   FAKE_NIBBLER_HELP=cascade-draft is that one with --copy-wide N and
+//                                   --drafter-dir DIR (fake-cascade: draft)
+//   FAKE_NIBBLER_HELP=cascade-slots is that one with --slots N, each request
+//                                   with a cache of its own in the plan
+//                                   (fake-cascade: slots)
 //   FAKE_NIBBLER_PLAN=<json>        what --plan prints (with 0 for an
 //                                   answer with "ok":true, 1 otherwise);
 //                                   without it, a plan that fits
@@ -397,6 +416,11 @@ constexpr Known kNano[] = {
     { L"--answer-room", true, kAlways },    { L"--thinking-loop", true, kAlways },
     { L"--allowed-host", true, kAlways },   { L"--trusted-origin", true, kAlways },
 };
+// The Qwen option an App may pass by default before it has read the list:
+// every released build takes it, those before 0.4.13 without effect.
+constexpr Known kNanoIgnored[] = {
+    { L"--copy-wide", true, kAlways },
+};
 // And those of its build of 2026-12-21 (pr-nano-1).
 constexpr Known kNanoK8Tma[] = {
     { L"--no-k8-tma", false, kAlways }, { L"--k8-tma", false, kAlways },
@@ -416,11 +440,95 @@ constexpr Known kNanoPool[] = {
     { L"--experts-host-gib", true, kAlways }, { L"--copy-corpus", true, kAlways },
     { L"--no-copy-corpus", false, kAlways },
 };
+// And those of its build of 2026-12-25, besides the above.
+constexpr Known kNanoKvDisk[] = {
+    { L"--kv-disk-dir", true, kAlways },     { L"--kv-disk-gib", true, kAlways },
+};
 
 // Which Mistral 5 Nano server it is, if one: FAKE_NIBBLER_HELP=nano,
 // nano-k8tma or nano-current, or a file fake-nano beside the program
 // (saying k8tma or current for the newer ones).
-enum class Nano { None, NoPlan, First, K8Tma, Current, Plan, Pool };
+enum class Nano { None, NoPlan, First, K8Tma, Current, Plan, Pool, KvDisk };
+
+// The Nemotron Cascade-3 server's, all of its versions'.
+constexpr Known kCascade[] = {
+    { L"--host", true, kAlways },         { L"--port", true, kAlways },
+    { L"--alias", true, kAlways },        { L"--model-dir", true, kAlways },
+    { L"--api-key", true, kAlways },      { L"--ctx", true, kAlways },
+    { L"--warm-hold", true, kAlways },
+    { L"--answer-room", true, kAlways },  { L"--thinking-loop", true, kAlways },
+    { L"--allowed-host", true, kAlways }, { L"--trusted-origin", true, kAlways },
+    { L"--prompt-chunk", true, kAlways }, { L"--plan", false, kAlways },
+};
+// The Qwen engine's that 0.4.12 lists, and does nothing with.
+constexpr Known kCascadeIgnored[] = {
+    { L"--kv8", false, kAlways },         { L"--no-kv8", false, kAlways },
+    { L"--snapshots", true, kAlways },    { L"--snap-stride", true, kAlways },
+    { L"--host-cache-gib", true, kAlways }, { L"--tables-gpu", false, kAlways },
+    { L"--copy-wide", true, kAlways },    { L"--drafter-dir", true, kAlways },
+    { L"--slots", true, kAlways },
+};
+// What the one after it acts on besides.
+constexpr Known kCascadePlan[] = {
+    { L"--kv8", false, kAlways },         { L"--no-kv8", false, kAlways },
+    { L"--snapshots", true, kAlways },    { L"--snap-stride", true, kAlways },
+    { L"--host-cache-gib", true, kAlways }, { L"--copy", false, kAlways },
+    { L"--no-copy", false, kAlways },     { L"--unknown-calls-as-text", false, kAlways },
+};
+constexpr Known kCascadeDraft[] = {
+    { L"--copy-wide", true, kAlways },    { L"--drafter-dir", true, kAlways },
+    { L"--prompt-4bit", false, kAlways }, { L"--no-prompt-4bit", false, kAlways },
+};
+constexpr Known kCascadeSlots[] = {
+    { L"--slots", true, kAlways },
+};
+
+// Which Nemotron Cascade-3 server it is, if one: by FAKE_NIBBLER_HELP or a
+// file fake-cascade beside the program (see the list above).
+enum class Cascade { None, First, Plan, Draft, Slots };
+
+Cascade cascadeKind()
+{
+    static const Cascade kind = [] {
+        const char* help = std::getenv("FAKE_NIBBLER_HELP");
+        if (help && std::string(help) == "cascade")
+            return Cascade::First;
+        if (help && std::string(help) == "cascade-plan")
+            return Cascade::Plan;
+        if (help && std::string(help) == "cascade-draft")
+            return Cascade::Draft;
+        if (help && std::string(help) == "cascade-slots")
+            return Cascade::Slots;
+#ifdef _WIN32
+        std::wstring path(32768, L'\0');
+        path.resize(GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size())));
+        path = path.substr(0, path.find_last_of(L"\\/") + 1) + L"fake-cascade";
+        std::FILE* file = _wfopen(path.c_str(), L"rb");
+#else
+        char path[4096] = {};
+        const ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);
+        std::string self(path, n > 0 ? static_cast<size_t>(n) : 0);
+        self = self.substr(0, self.find_last_of('/') + 1) + "fake-cascade";
+        std::FILE* file = n > 0 ? std::fopen(self.c_str(), "rb") : nullptr;
+#endif
+        if (!file)
+            return Cascade::None;
+        char text[16] = {};
+        const size_t got = std::fread(text, 1, sizeof(text) - 1, file);
+        std::fclose(file);
+        const std::string_view said(text, got);
+        return said.starts_with("slots")   ? Cascade::Slots
+               : said.starts_with("draft") ? Cascade::Draft
+               : said.starts_with("plan")  ? Cascade::Plan
+                                           : Cascade::First;
+    }();
+    return kind;
+}
+
+bool cascade()
+{
+    return cascadeKind() != Cascade::None;
+}
 
 Nano nanoKind()
 {
@@ -436,6 +544,8 @@ Nano nanoKind()
             return Nano::Plan;
         if (help && std::string(help) == "nano-pool")
             return Nano::Pool;
+        if (help && std::string(help) == "nano-kvdisk")
+            return Nano::KvDisk;
         if (help && std::string(help) == "nano-noplan")
             return Nano::NoPlan;
 #ifdef _WIN32
@@ -460,6 +570,7 @@ Nano nanoKind()
         std::fclose(file);
         const std::string_view said(text, got);
         return said.starts_with("noplan")    ? Nano::NoPlan
+             : said.starts_with("kvdisk")    ? Nano::KvDisk
              : said.starts_with("pool")      ? Nano::Pool
              : said.starts_with("plan")      ? Nano::Plan
              : said.starts_with("current") ? Nano::Current
@@ -483,10 +594,31 @@ bool optionalValue(const std::wstring& name)
 
 const Known* known(const std::wstring& name)
 {
+    if (cascade()) {
+        for (const Known& option : kCascade)
+            if (name == option.name)
+                return &option;
+        for (const Known& option : kCascadeIgnored)
+            if (name == option.name && cascadeKind() == Cascade::First)
+                return &option;
+        for (const Known& option : kCascadePlan)
+            if (name == option.name && cascadeKind() >= Cascade::Plan)
+                return &option;
+        for (const Known& option : kCascadeDraft)
+            if (name == option.name && cascadeKind() >= Cascade::Draft)
+                return &option;
+        for (const Known& option : kCascadeSlots)
+            if (name == option.name && cascadeKind() >= Cascade::Slots)
+                return &option;
+        return nullptr;
+    }
     if (nano()) {
         if (nanoKind() == Nano::NoPlan && name == L"--plan")
             return nullptr;
         for (const Known& option : kNano)
+            if (name == option.name)
+                return &option;
+        for (const Known& option : kNanoIgnored)
             if (name == option.name)
                 return &option;
         for (const Known& option : kNanoK8Tma)
@@ -497,6 +629,9 @@ const Known* known(const std::wstring& name)
                 return &option;
         for (const Known& option : kNanoPool)
             if (name == option.name && nanoKind() >= Nano::Pool)
+                return &option;
+        for (const Known& option : kNanoKvDisk)
+            if (name == option.name && nanoKind() >= Nano::KvDisk)
                 return &option;
         return nullptr;
     }
@@ -567,6 +702,10 @@ void nanoUsage()
                         "                         from pinned host memory instead of the GPU share (0 off)\n"
                         "  --copy-corpus N        Nano engine, with --copy: keep N MiB (1..4096; 0 off, the default; --no-copy-corpus)\n"
                         "                         of what earlier requests wrote, for later requests to copy drafts from\n");
+        if (nanoKind() >= Nano::KvDisk)
+            std::printf("  --kv-disk-dir DIR      Nano engine: keep the cached conversations across a restart: a clean stop writes\n"
+                        "                         them to DIR, a later start reads one back when a request continues it\n"
+                        "  --kv-disk-gib G        the most DIR holds, newest conversations first (default 8)\n");
         std::printf("Video is not served. The Qwen engine's options (--prompt-*, --host-cache-gib,\n"
                     "--qsa-key16, --tables-gpu, --kv-gib, --w4-file, --drafter-dir, --image-max-pixels) are\n"
                     "accepted and change nothing.\n");
@@ -579,6 +718,69 @@ void nanoUsage()
 
 void usage()
 {
+    if (cascadeKind() >= Cascade::Plan) {
+        // Laid out as the real one's: a switch's two forms in one line, the
+        // text below a long name.
+        std::printf("nibbler 0.4.14 - the Nibbler server for Nemotron Cascade-3 (fake)\n"
+                    "\nThe server:\n"
+                    "  --host ADDR              listen address (127.0.0.1; 0.0.0.0 for the LAN)\n"
+                    "  --port N                 port (8086)\n"
+                    "  --alias NAME             model id\n"
+                    "  --api-key KEY            require this key on every route but /health\n"
+                    "  --allowed-host NAME      without a key: a Host name to answer (\"*\" any)\n"
+                    "  --trusted-origin URL     without a key: a web page origin allowed to POST (\"*\" any)\n"
+                    "  --model-dir DIR          the checkpoint's folder\n"
+                    "  --plan                   print what a start takes as one line of JSON and end\n"
+                    "\nReplies:\n"
+                    "  --answer-room N          tokens of a thinking request's cap kept for the answer\n"
+                    "  --thinking-loop N        this many equal tokens in a row end the thinking (256; 0 off)\n"
+                    "  --unknown-calls-as-text\n"
+                    "                           a call to a tool the request does not offer goes out as text\n"
+                    "\nMemory (--plan shows what each takes):\n"
+                    "  --ctx N                  context in tokens (262144)\n");
+        if (cascadeKind() >= Cascade::Slots)
+            std::printf("  --slots N                requests written at the same time (1; at most 8), further ones wait\n");
+        std::printf("  --kv8, --no-kv8          the conversation cache as 8-bit codes (default on)\n"
+                    "  --snapshots N|auto       resume points (auto: 6)\n"
+                    "  --snap-stride N          a resume point every N tokens of a long read too (0: none)\n"
+                    "  --host-cache-gib N       pinned system RAM for conversations (0 off)\n"
+                    "\nPerformance:\n"
+                    "  --copy, --no-copy        speculation from the text itself (default on)\n");
+        if (cascadeKind() >= Cascade::Draft)
+            std::printf("  --copy-wide N            rows a round of a confirmed copy may check (64; 0 off)\n"
+                        "  --drafter-dir DIR        DFlash 2 draft model\n"
+                        "  --prompt-4bit, --no-prompt-4bit\n"
+                        "                           prompts read faster, slightly different numbers (default off)\n");
+        std::printf("  --prompt-chunk N         largest prompt chunk in tokens (16384)\n"
+                    "  --warm-hold S            keep the GPU at full clocks for S seconds after each request\n");
+        return;
+    }
+    if (cascade()) {
+        // Its first line does not name the model; the options of its own do.
+        std::printf("nibbler 0.4.12 - the Nibbler server (fake)\n"
+                    "  --host ADDR            listen address (127.0.0.1; 0.0.0.0 for the LAN)\n"
+                    "  --port N               port (8086)\n"
+                    "  --alias NAME           model id\n"
+                    "  --model-dir DIR        checkpoint folder\n"
+                    "  --api-key KEY          require this key on every route but /health\n"
+                    "  --ctx N                context (262144)\n"
+                    "  --slots N              requests at once\n"
+                    "  --plan                 print what a start with these options would take on this PC\n"
+                    "  --drafter-dir DIR      DFlash 2 drafter folder\n"
+                    "  --warm-hold S          Cascade-3: keep the GPU at full clocks for S seconds after a request\n"
+                    "  --prompt-chunk N       largest prompt chunk in tokens (default 16384)\n"
+                    "  --kv8                  the conversation cache as 8-bit codes (--no-kv8: 16-bit)\n"
+                    "  --copy-wide N          a round may verify up to N tokens of a copy\n"
+                    "  --snap-stride N        long prompts also keep a snapshot every N tokens\n"
+                    "  --host-cache-gib N     keep conversations the GPU cache evicts in N GiB\n"
+                    "  --tables-gpu           experimental, for machines with 64 GB\n"
+                    "  --snapshots N|auto     resume points of the conversation cache\n"
+                    "  --answer-room N        tokens of a thinking request's cap kept for the answer\n"
+                    "  --thinking-loop N      this many equal tokens in a row end the thinking (256; 0 off)\n"
+                    "  --allowed-host NAME    without a key: a Host name to answer (\"*\" any)\n"
+                    "  --trusted-origin URL   without a key: a web page origin allowed to POST (\"*\" any)\n");
+        return;
+    }
     if (nano()) {
         nanoUsage();
         return;
@@ -1057,7 +1259,9 @@ void onStop(int)
 // The newer servers' clean stop, from the start on (see the list above).
 void armCleanStop()
 {
-    if (nano() || newest() < kKvDisk)
+    if (cascade()  ? cascadeKind() < Cascade::Plan
+        : nano()   ? nanoKind() < Nano::KvDisk
+                   : newest() < kKvDisk)
         return;
 #ifdef _WIN32
     const std::wstring name = L"Local\\nibbler-stop-" + std::to_wstring(GetCurrentProcessId());
@@ -1106,6 +1310,10 @@ int run(int argc, wchar_t** argv)
         int mtp = 0;
         bool kvPool = false;
         double expertsHostGib = 0;
+        // The Cascade server's.
+        bool no8Bit = false;
+        bool drafter = false;
+        int promptChunk = 16384;
     } memory;
     for (int i = 1; i < argc; ++i) {
         const std::wstring name = argv[i];
@@ -1128,6 +1336,8 @@ int run(int argc, wchar_t** argv)
             memory.vision = false;
         else if (name == L"--kv8")
             memory.kv8 = true;
+        else if (name == L"--no-kv8")
+            memory.no8Bit = true;
         else if (name == L"--qsa-key16")
             memory.qsaKey16 = true;
         else if (name == L"--tables-gpu")
@@ -1154,7 +1364,7 @@ int run(int argc, wchar_t** argv)
             options.slots = static_cast<int>(std::wcstol(value.c_str(), nullptr, 10));
         else if (name == L"--api-key")
             options.apiKey = narrow(value);
-        else if (name == L"--models" || (nano() && name == L"--model-dir"))
+        else if (name == L"--models" || ((nano() || cascade()) && name == L"--model-dir"))
             options.models = value;
         else if (name == L"--w4-file")
             options.w4File = value;
@@ -1166,6 +1376,8 @@ int run(int argc, wchar_t** argv)
             memory.imageCacheMib = std::wcstod(value.c_str(), nullptr);
         else if (name == L"--copy-wide")
             memory.copyWide = true;
+        else if (name == L"--drafter-dir")
+            memory.drafter = true;
         else if (name == L"--mtp")
             memory.mtp = static_cast<int>(std::wcstol(value.c_str(), nullptr, 10));
         else if (name == L"--kv-disk-dir")
@@ -1213,9 +1425,10 @@ int run(int argc, wchar_t** argv)
         }
         else if (name == L"--prompt-chunk") {
             memory.largeChunks = value == L"16384";
+            memory.promptChunk = static_cast<int>(std::wcstol(value.c_str(), nullptr, 10));
             // As the real one: any other value ends it.
             const std::wstring_view allowed[] = { L"64", L"256", L"1024", L"4096", L"8192", L"16384" };
-            if (std::find(std::begin(allowed), std::end(allowed), value) == std::end(allowed)) {
+            if (!cascade() && std::find(std::begin(allowed), std::end(allowed), value) == std::end(allowed)) {
                 std::fprintf(stderr, "nibbler: --prompt-chunk must be 64, 256, 1024, 4096, 8192 or 16384\n");
                 return 2;
             }
@@ -1277,6 +1490,82 @@ int run(int argc, wchar_t** argv)
                     slotsBytes * gib, drafter * gib, other * gib, (experts + snapshots + buffers) * gib,
                     experts * gib, expertsPart, snapshots * gib, buffers * gib, kvPool, kvTokens, snapshotCount,
                     context, options.slots, poolPart);
+        return 0;
+    }
+    if (cascade()) {
+        // As the real one: no model, no start.
+        const std::string folder = narrow(options.models);
+        std::FILE* config = nullptr;
+#ifdef _WIN32
+        config = _wfopen((options.models + L"\\config.json").c_str(), L"rb");
+#else
+        config = std::fopen((folder + "/config.json").c_str(), "rb");
+#endif
+        if (!config) {
+            std::fprintf(stderr, "nibbler: no checkpoint in %s\n", folder.c_str());
+            return 1;
+        }
+        std::fclose(config);
+    }
+    if (cascade() && plan) {
+        std::fprintf(stderr, "fake: arguments: %s\n", arguments.c_str());
+        if (const char* log = std::getenv("FAKE_NIBBLER_PLAN_LOG"); log && *log) {
+            if (FILE* file = std::fopen(log, "ab")) {
+                std::fprintf(file, "%s\n", arguments.c_str());
+                std::fclose(file);
+            }
+        }
+        if (cascadeKind() == Cascade::First) {
+            // As the real 0.4.12: no figures.
+            std::printf("{\"ok\":true,\"engine\":\"nemotron-h\",\"model_dir\":\"\",\"max_context\":%d}\n", options.ctx);
+            return 0;
+        }
+        if (const char* answer = std::getenv("FAKE_NIBBLER_PLAN"); answer && *answer) {
+            std::printf("%s\n", answer);
+            return std::string(answer).find("\"ok\":true") != std::string::npos ? 0 : 1;
+        }
+        // In the real one's parts: weights 17.5 GiB, 3,168 bytes a token of
+        // context (6,144 with --no-kv8) and the live state of 0.1 GiB, both
+        // for each request at once, 0.9 GiB for a prompt chunk of 16384
+        // rows, a draft model of 0.8 GiB, 0.5 GiB of buffers; pinned: the
+        // embedding table of 0.7 GiB, 48 MiB a snapshot (unless said 4 and 2
+        // for each request at once), the host tier and 0.1 GiB of buffers.
+        const double gib = 1073741824.0;
+        const int bytesPerToken = memory.no8Bit ? 6144 : 3168;
+        const int slots = cascadeKind() >= Cascade::Slots ? std::clamp(options.slots, 1, 8) : 1;
+        const double kv = static_cast<double>(slots) * options.ctx * bytesPerToken;
+        const double prompt = 0.9 * gib * std::clamp(memory.promptChunk, 64, 16384) / 16384.0;
+        const double drafter = memory.drafter ? 0.8 * gib : 0.0;
+        const double state = slots * 0.1 * gib, other = 0.5 * gib, weights = 17.5 * gib, embedding = 0.7 * gib;
+        const double engine = kv + state + prompt + drafter + other;
+        const int count = memory.snapshots >= 0 ? memory.snapshots : 4 + 2 * slots;
+        const double each = 48.0 * 1048576.0;
+        const double hostTier = memory.hostCacheGib * gib, buffers = 0.1 * gib;
+        char running[256] = "";
+        if (const char* on = std::getenv("FAKE_NIBBLER_RUNNING"); on && *on && std::atoi(on) == options.port)
+            std::snprintf(running, sizeof(running), ",\"runningServer\":{\"pid\":4242,\"port\":%d,\"counted\":true,"
+                          "\"device\":20000000000,\"pinned\":1100000000,\"ram\":1200000000}", options.port);
+        std::printf("{\"format\":1,\"ok\":true,\"error\":\"\",\"system\":{\"gpuShare\":68719476736,"
+                    "\"gpuShareUsed\":1610612736,\"sharedGpuMemory\":49905668096,\"sharedGpuMemoryUsed\":85899345,"
+                    "\"ramTotal\":67085537280,\"ramFree\":53687091200,\"ramInstalled\":137438953472,"
+                    "\"unified\":false%s},"
+                    "\"need\":{\"device\":%.0f,\"deviceWeights\":%.0f,\"deviceExperts\":%.0f,\"deviceStaging\":0,"
+                    "\"deviceTables\":0,\"deviceEngine\":%.0f,\"deviceVision\":0,\"deviceHeadroom\":268435456,"
+                    "\"engineKvPool\":%.0f,\"engineSlots\":%.0f,\"enginePrompt\":%.0f,\"engineDrafter\":%.0f,"
+                    "\"engineOther\":%.0f,\"pinned\":%.0f,\"pinnedTables\":%.0f,\"pinnedExperts\":0,"
+                    "\"pinnedSnapshots\":%.0f,\"pinnedHostTier\":%.0f,\"pinnedBuffers\":%.0f,\"pinnedStaging\":268435456,"
+                    "\"hostNgramCache\":0,\"freeShare\":%.0f},",
+                    running, weights + engine, weights, 14.6 * gib, engine, kv, state, prompt, drafter, other,
+                    embedding + count * each + hostTier + buffers, embedding, count * each, hostTier, buffers,
+                    68719476736.0 - 1610612736.0 - weights - engine);
+        std::printf("\"plan\":{\"context\":%d,\"contextAsked\":%d,\"slots\":%d,\"snapshots\":%d,\"snapshotsAuto\":%s,"
+                    "\"snapshotBytes\":%.0f,\"kvTokens\":%d,\"kvGib\":%.3f,\"kvPool\":false,\"kvAuto\":false,"
+                    "\"kv8\":%s,\"promptChunk\":%d,\"bytesPerToken\":%d,\"hostCacheTokens\":%.0f,\"expertsGpu\":2944,"
+                    "\"expertsTotal\":2944,\"why\":\"\"},"
+                    "\"advice\":{\"minShareGb\":24,\"maxShareGb\":104,\"installedGib\":128,\"text\":\"\"}}\n",
+                    contextTaken({ .ctx = options.ctx, .slots = slots }), options.ctx, slots, count,
+                    memory.snapshots >= 0 ? "false" : "true", each, options.ctx * slots, kv / gib,
+                    memory.no8Bit ? "false" : "true", memory.promptChunk, bytesPerToken, hostTier / bytesPerToken);
         return 0;
     }
     if (nano() && plan) {
@@ -1395,7 +1684,7 @@ int run(int argc, wchar_t** argv)
     // The real one's line, with the side file as it names one given apart.
     const std::string side = options.w4File.empty() ? std::string()
                                                     : ", side file " + narrow(options.w4File) + " (--w4-file)";
-    if (!nano())
+    if (!nano() && !cascade())
         std::printf("nibbler: model files: %s (--models)%s\n", narrow(options.models).c_str(), side.c_str());
     // What it was given, each value in brackets, for the tests.
     std::printf("fake: arguments: %s\n", arguments.c_str());

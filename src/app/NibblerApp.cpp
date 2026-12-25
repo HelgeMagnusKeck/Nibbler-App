@@ -2,6 +2,7 @@
 
 #include "AppUpdater.h"
 #include "BenchmarkPage.h"
+#include "CascadeSettingsPage.h"
 #include "FlyoutView.h"
 #include "HomePage.h"
 #include "MainWindow.h"
@@ -70,6 +71,8 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
     m_settingsPage->hide();
     m_mistralSettings = new MistralSettingsPage(m_controller.get(), pages);
     m_mistralSettings->hide();
+    m_cascadeSettings = new CascadeSettingsPage(m_controller.get(), m_window, pages);
+    m_cascadeSettings->hide();
     m_benchmark = new BenchmarkPage(m_controller.get(), pages);
     m_benchmark->hide();
     m_modelView = new ModelViewPage(m_controller.get(), pages, m_routes);
@@ -77,6 +80,7 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
     pages->layout()->addWidget(m_home, 1);
     pages->layout()->addWidget(m_settingsPage, 1);
     pages->layout()->addWidget(m_mistralSettings, 1);
+    pages->layout()->addWidget(m_cascadeSettings, 1);
     pages->layout()->addWidget(m_benchmark, 1);
     pages->layout()->addWidget(m_modelView, 1);
     m_nav->addItem("Home", ":/nibbler/icons/home.svg");
@@ -104,9 +108,22 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
     // Mistral 5 Nano added: the same wizard, Mistral ticked, Qwen too where
     // it is there (its cards then say it is done).
     m_home->addMistralRequested.connect(this, [this] {
-        showSetup(m_controller->kindInstalled(ServerKind::Qwen), true);
+        showSetup(m_controller->kindInstalled(ServerKind::Qwen), true, false);
     });
-    m_controller->kindChanged.connect(this, [this] { applyKind(); });
+    // Nemotron Cascade-3 the same, Qwen only where it is the active model:
+    // its part of the setup would make it that, and ask for the server that
+    // runs to be unloaded first.
+    m_home->addCascadeRequested.connect(this, [this] {
+        showSetup(m_controller->installation().isQwen() && m_controller->kindInstalled(ServerKind::Qwen), false,
+                  true);
+    });
+    m_home->cascadeRequested.connect(this, [this] { showCascade(); });
+    m_controller->kindChanged.connect(this, [this] {
+        applyKind();
+        // The other server's release, looked for once as the start's was.
+        if (m_ui && m_ui->checkUpdatesOnStart() && m_updatesAsked && !m_controller->updateChecked())
+            m_controller->checkForUpdate();
+    });
     m_controller->installationChanged.connect(this, [this] { applyKind(); });
     // The side file off: the setup's Model step, where it is turned on and
     // downloaded.
@@ -166,6 +183,8 @@ NibblerApp::NibblerApp(MainWindow* window, TrayIcon* tray, ServerAppSettings* se
 
     m_updater->changed.connect(this, [this] { refreshAttention(); });
     m_controller->releaseChanged.connect(this, [this] { refreshAttention(); });
+    m_controller->mistralReleaseChanged.connect(this, [this] { refreshAttention(); });
+    m_controller->cascadeReleaseChanged.connect(this, [this] { refreshAttention(); });
     m_controller->installationChanged.connect(this, [this] { refreshAttention(); });
     m_controller->statusChanged.connect(this, [this](const ServerStatus&) { refreshAttention(); });
     if (m_ui)
@@ -197,8 +216,9 @@ void NibblerApp::start()
     // the app's own update and the server's.
     if (m_ui && m_ui->checkUpdatesOnStart()) {
         Timer::singleShot(3000, this, [this] {
+            m_updatesAsked = true;
             m_updater->check();
-            m_controller->fetchRelease();
+            m_controller->checkForUpdate();
         });
     }
 
@@ -243,20 +263,26 @@ void NibblerApp::showSetup()
     m_window->present();
 }
 
-void NibblerApp::showSetup(bool qwen, bool mistral)
+void NibblerApp::showSetup(bool qwen, bool mistral, bool cascade)
 {
     m_nav->hide();
     m_setup->show();
-    m_setup->restart(qwen, mistral);
+    m_setup->restart(qwen, mistral, cascade);
     m_window->setFixedWindowSize(kSetupWindowSize);
     m_window->present();
 }
 
 void NibblerApp::applyKind()
 {
-    const bool mistral = m_controller->installation().isMistral();
-    m_nav->setItemHidden(kModelViewItem, mistral);
+    m_nav->setItemHidden(kModelViewItem, !m_controller->installation().isQwen());
     showPage(m_nav->selectedIndex());
+}
+
+void NibblerApp::showCascade()
+{
+    m_cascadeAsked = true;
+    m_nav->setSelectedIndex(kSettingsItem);
+    showPage(kSettingsItem);
 }
 
 void NibblerApp::showHome()
@@ -282,15 +308,19 @@ void NibblerApp::showHomeFromFlyout()
 
 void NibblerApp::showPage(int index)
 {
-    // The Mistral server's settings are a page of their own, in the Qwen
-    // server's place.
+    // The Mistral and Cascade servers' settings are pages of their own, in
+    // the Qwen server's place.
     const bool settings = index == kSettingsItem;
-    const bool mistral = m_controller->installation().isMistral();
+    if (!settings)
+        m_cascadeAsked = false;
+    const ServerController::Installation& installed = m_controller->installation();
+    const bool cascade = installed.isCascade() || m_cascadeAsked;
     m_home->setVisible(index <= kHomeItem);
     m_benchmark->setVisible(index == kBenchmarkItem);
-    m_modelView->setVisible(index == kModelViewItem && !mistral);
-    m_settingsPage->setVisible(settings && !mistral);
-    m_mistralSettings->setVisible(settings && mistral);
+    m_modelView->setVisible(index == kModelViewItem && installed.isQwen());
+    m_settingsPage->setVisible(settings && installed.isQwen() && !cascade);
+    m_mistralSettings->setVisible(settings && installed.isMistral() && !cascade);
+    m_cascadeSettings->setVisible(settings && cascade);
 }
 
 void NibblerApp::toggleFlyout()

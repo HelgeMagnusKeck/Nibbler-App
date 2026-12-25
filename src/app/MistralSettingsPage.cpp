@@ -10,6 +10,7 @@
 #include "MemoryBar.h"
 #include "PageKit.h"
 #include "ServerController.h"
+
 #include "core/utils/Paths.h"
 #include "core/utils/StringUtils.h"
 #include "server/ModelInstaller.h"
@@ -20,7 +21,7 @@
 #include "ui/Layout.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
-#include "widgets/ProgressBar.h"
+
 #include "widgets/PushButton.h"
 #include "widgets/ScrollArea.h"
 #include "widgets/Separator.h"
@@ -42,7 +43,8 @@ constexpr int kTextMaxLength = 1024;
 // Context and Slots: a number on a slider, as the Qwen server's page has them.
 // The network has no rows here: it is on Home's Server card, as the Qwen
 // server's is.
-enum class Kind { Toggle, Number, OptionalNumber, Text, Context, Slots };
+// FolderSwitch: a switch whose setting is a folder, empty for off.
+enum class Kind { Toggle, FolderSwitch, Number, OptionalNumber, Text, Context, Slots };
 
 // Whether a row acts, as far as the other settings go.
 using Active = bool (*)(const MistralSettings&);
@@ -56,6 +58,7 @@ bool withCopy(const MistralSettings& s) { return s.copy > 0; }
 bool withWideCopy(const MistralSettings& s) { return s.copy >= MistralLimits::kCopyWideMinCopy; }
 bool withMoeSparse(const MistralSettings& s) { return s.moeSparse; }
 bool withCache(const MistralSettings& s) { return s.cache; }
+bool withKvDisk(const MistralSettings& s) { return s.cache && !s.kvDiskDir.empty(); }
 bool withVision(const MistralSettings& s) { return s.vision; }
 bool withImageFetch(const MistralSettings& s) { return s.vision && s.imageFetch; }
 
@@ -102,6 +105,8 @@ struct MistralSettingsPage::Row {
 MistralSettingsPage::MistralSettingsPage(ServerController* controller, Widget* parent)
     : Widget(parent)
     , m_controller(controller)
+    , m_trunk4(std::make_unique<SideDownloadButton>(controller, SideDownload::mistralTrunk4(controller),
+                                                    "Use downloaded"))
 {
     const NavigationStyle style = navigationStyle();
     auto* layout = new VBoxLayout(this);
@@ -161,29 +166,9 @@ MistralSettingsPage::MistralSettingsPage(ServerController* controller, Widget* p
         else
             refresh();
     });
-    // The side file's download, whoever started it; its end fills the
-    // field only where this page started it.
-    m_controller->mistralTrunk4Progress.connect(this, [this](const ModelInstallProgress& progress) {
-        m_trunk4Line = DisplayText::trunk4Phase(progress);
-        const std::string detail = DisplayText::modelDetail(progress);
-        if (!detail.empty())
-            m_trunk4Line += " \xc2\xb7 " + detail;
-        const double fraction = DisplayText::modelFraction(progress);
-        m_trunk4Progress->setIndeterminate(fraction < 0);
-        if (fraction >= 0)
-            m_trunk4Progress->setValue(fraction);
-        refreshTrunk4();
-    });
-    m_controller->mistralTrunk4Finished.connect(this, [this](const ModelInstallResult& result) {
-        const bool mine = m_trunk4Mine;
-        m_trunk4Mine = false;
-        m_trunk4Line.clear();
-        if (!result.ok && !result.cancelled)
-            m_trunk4Error = result.error.empty() ? std::string("The download failed.") : result.error;
-        if (result.ok && mine)
-            typeInto("trunk4File", Paths::toNative(m_controller->mistralTrunk4File()));
-        refresh();
-    });
+    m_trunk4->take.connect(
+        this, [this] { typeInto("trunk4File", Paths::toNative(m_controller->mistralTrunk4File())); });
+    m_trunk4->changed.connect(this, [this] { refresh(); });
     m_controller->mistralTrunk4Checked.connect(this, [this](const std::string&) { refresh(); });
     // Another job's end lets the button act again.
     m_controller->mistralModelFinished.connect(this, [this](const ModelInstallResult&) { refresh(); });
@@ -323,7 +308,7 @@ void MistralSettingsPage::buildRows(Widget* page)
                &S::copy),
         toggle("copyWide", "Performance", "Wide copy rounds",
                "A long verbatim copy checks up to 128 tokens a round: faster rewrites, the same output. "
-               "Only with 16 or more copy drafts. Default: off.",
+               "Only with 16 or more copy drafts. Default: on.",
                "--copy-wide", &S::copyWide, withWideCopy),
         number("copyCorpusMib", "Performance", "Drafts from earlier requests",
                "MiB of RAM that keep what earlier requests wrote as drafts: a retried request comes faster, with "
@@ -333,6 +318,12 @@ void MistralSettingsPage::buildRows(Widget* page)
         number("snapStride", "Performance", "Snapshot stride",
                "A snapshot every this many tokens of a long read; 0 off.", "--snap-stride", &S::snapStride,
                withCache),
+        // Its line names the folder: refresh() writes it.
+        text("kvDiskDir", "Performance", "Keep conversations across restarts", "", "--kv-disk-dir", &S::kvDiskDir,
+             withCache, Kind::FolderSwitch),
+        optional("kvDiskGib", "Performance", "Disk space for kept conversations",
+                 "The most the folder holds, in GiB; the newest conversations stay. Empty: 8.", "--kv-disk-gib",
+                 &S::kvDiskGib, "8", withKvDisk),
         number("promptChunk", "Performance", "Prompt rows per pass", "0 the engine's own.",
                "--prompt-chunk", &S::promptChunk),
         number("promptBudget", "Performance", "Prompt rows per round",
@@ -404,7 +395,7 @@ void MistralSettingsPage::buildRows(Widget* page)
             };
             r.slider->valueChanged.connect(this, take);
             r.slider->released.connect(this, take);
-        } else if (r.kind == Kind::Toggle) {
+        } else if (r.kind == Kind::Toggle || r.kind == Kind::FolderSwitch) {
             r.toggle = new ToggleSwitch;
             r.control = r.toggle;
             const std::string field = r.field;
@@ -430,30 +421,11 @@ void MistralSettingsPage::buildRows(Widget* page)
             cell = PageKit::row(nullptr, controlStyle().spacingSmall);
             r.box->setParent(cell);
             cell->layout()->addWidget(r.box, 0, AlignVCenter);
-            m_trunk4Button = new PushButton("Download", PushButton::Kind::Standard, cell);
-            // As wide as its widest word, so that the field stays put as
-            // the word changes.
-            int widest = 0;
-            for (const char* word : { "Download", "Resume", "Check", "Cancel", "Checking", "Downloaded",
-                                      "Use downloaded" }) {
-                m_trunk4Button->setText(word);
-                widest = std::max(widest, m_trunk4Button->sizeHint().width);
-            }
-            m_trunk4Button->setText("Download");
-            m_trunk4Button->setMinimumSize(widest, 0);
-            cell->layout()->addWidget(m_trunk4Button, 0, AlignVCenter);
-            m_trunk4Button->clicked.connect(this, [this] { clickTrunk4Button(); });
+            m_trunk4->buildButton(cell);
         }
         r.line = card->detailRow(r.name, cell, true);
-        if (sideFile) {
-            Widget* texts = r.line->parentWidget();
-            m_trunk4Progress = new ProgressBar(texts);
-            m_trunk4Progress->hide();
-            texts->layout()->addWidget(m_trunk4Progress);
-            m_trunk4Status = PageKit::label(texts, "", TextStyle::Caption, TextRole::Secondary, true);
-            m_trunk4Status->hide();
-            texts->layout()->addWidget(m_trunk4Status);
-        }
+        if (sideFile)
+            m_trunk4->buildTexts(r.line->parentWidget());
         if (r.costPart) {
             Widget* texts = r.line->parentWidget();
             r.cost = PageKit::label(texts, "", TextStyle::Caption, TextRole::Secondary);
@@ -522,13 +494,15 @@ void MistralSettingsPage::requestMemory()
     const auto ask = [&](MistralSettings settings) {
         settings.port = port;
         MemoryPreview::Ask out;
-        // The network is no part of what a plan costs.
+        // The network is no part of what a plan costs, nor are the
+        // conversations kept on the disk.
         MistralSettings memory = settings;
         memory.port = 0;
         memory.listen.clear();
         memory.apiKey.clear();
         memory.allowedHosts.clear();
         memory.trustedOrigins.clear();
+        memory.kvDiskDir.clear();
         for (const std::string& argument : MistralCommand::arguments(memory, models, options))
             out.key += argument + "\n";
         out.run = [exe = m.exe, arguments = MistralCommand::arguments(settings, models, options)](
@@ -695,6 +669,9 @@ void MistralSettingsPage::fill()
         case Kind::Toggle:
             r.toggle->setOn(m_form.*r.flagMember);
             break;
+        case Kind::FolderSwitch:
+            r.toggle->setOn(!(m_form.*r.text).empty());
+            break;
         case Kind::Number:
             r.box->setText(std::to_string(m_form.*r.number));
             break;
@@ -823,15 +800,25 @@ void MistralSettingsPage::switchTo(const std::string& field, bool on)
     }
     m_justSaved = false;
     m_error.clear();
-    m_form.*r->flagMember = on;
+    if (r->kind == Kind::FolderSwitch)
+        m_form.*r->text = on ? kvDiskFolder() : std::string();
+    else
+        m_form.*r->flagMember = on;
     refresh();
+}
+
+std::string MistralSettingsPage::kvDiskFolder() const
+{
+    if (!m_form.kvDiskDir.empty())
+        return m_form.kvDiskDir;
+    return m_saved.kvDiskDir.empty() ? Paths::toNative(ServerLayout::defaultMistralKvDiskDir()) : m_saved.kvDiskDir;
 }
 
 bool MistralSettingsPage::canSave() const
 {
     // Only this page's rows: the network is Home's, which says what is
     // wrong with it there.
-    for (const MistralProblem& p : mistralProblems(m_form, m_controller->qwenPort()))
+    for (const MistralProblem& p : mistralProblems(m_form, m_controller->qwenPort(), m_controller->cascadePort()))
         if (row(p.field))
             return false;
     return m_typed.empty() && !(m_form == m_saved);
@@ -850,6 +837,7 @@ bool MistralSettingsPage::save()
     settings.apiKey = kept.apiKey;
     settings.allowedHosts = kept.allowedHosts;
     settings.trustedOrigins = kept.trustedOrigins;
+    settings.others = kept.others;
     std::string error;
     if (!m_controller->saveMistralSettings(settings, &error)) {
         m_error = error.empty() ? std::string("The settings could not be saved.") : error;
@@ -884,6 +872,8 @@ void MistralSettingsPage::resetToDefaults()
     defaults.apiKey = m_form.apiKey;
     defaults.allowedHosts = m_form.allowedHosts;
     defaults.trustedOrigins = m_form.trustedOrigins;
+    // A newer application's settings are not this page's to reset.
+    defaults.others = m_form.others;
     m_form = defaults;
     m_typed.clear();
     m_justSaved = false;
@@ -949,7 +939,7 @@ void MistralSettingsPage::refresh()
                                  + "\nKept in Nibbler's own settings, read as the server starts."
                            : std::string("Kept in Nibbler's own settings, read as the server starts."));
 
-    const std::vector<MistralProblem> problems = mistralProblems(m_form, m_controller->qwenPort());
+    const std::vector<MistralProblem> problems = mistralProblems(m_form, m_controller->qwenPort(), m_controller->cascadePort());
     const ServerOptions& options = m_controller->serverOptions();
     for (Row& r : m_rows) {
         std::string problem;
@@ -971,7 +961,8 @@ void MistralSettingsPage::refresh()
             r.line->setText(std::string("This server does not take ") + r.flag + ".");
         } else {
             r.line->setTextRole(TextRole::Secondary);
-            r.line->setText(r.note);
+            r.line->setText(r.kind == Kind::FolderSwitch ? DisplayText::keptConversations(kvDiskFolder())
+                                                         : std::string(r.note));
         }
     }
 
@@ -1023,111 +1014,23 @@ void MistralSettingsPage::refresh()
 
 void MistralSettingsPage::refreshTrunk4()
 {
-    if (!m_trunk4Button)
-        return;
+    using Has = SideDownloadButton::Row::Has;
+    using Match = ServerController::Trunk4Match;
     const Row* r = row("trunk4File");
-    const bool running = m_controller->mistralTrunk4InstallRunning();
-    // The row's own state: the 4-bit trunk on, the server taking the option.
-    const bool rowOn = r && r->control->isEnabled();
     const std::string typed = trimmed(m_form.trunk4File);
-    std::string text = "Download";
-    bool can = rowOn && !m_controller->installing();
-    m_trunk4Action = Trunk4Action::Fetch;
-    if (running) {
-        // A download under way can be stopped wherever the switch stands.
-        text = "Cancel";
-        can = true;
-        m_trunk4Action = Trunk4Action::Cancel;
-    } else {
-        const ServerController::Trunk4Match match = m_controller->mistralTrunk4Match(typed);
-        if (match == ServerController::Trunk4Match::Unknown)
-            m_controller->checkMistralTrunk4File(typed);
-        if (match == ServerController::Trunk4Match::Yes) {
-            text = "Downloaded";
-            can = false;
-            m_trunk4Action = Trunk4Action::None;
-        } else if (match == ServerController::Trunk4Match::Unknown) {
-            text = "Checking";
-            can = false;
-            m_trunk4Action = Trunk4Action::None;
-        } else {
-            const ModelInstaller::Status status = m_controller->inspectMistralTrunk4();
-            if (status.complete()) {
-                text = "Use downloaded";
-                m_trunk4Action = Trunk4Action::Use;
-            } else if (status.files > 0 && status.present == status.files) {
-                // There, not yet vouched for: the job hashes it.
-                text = "Check";
-            } else if (status.bytesPartial > 0) {
-                text = "Resume";
-            }
-        }
-    }
-    m_trunk4Button->setText(text);
-    m_trunk4Button->setEnabled(can);
-
-    m_trunk4Progress->setVisible(running);
-    std::string line;
-    TextRole role = TextRole::Secondary;
-    if (running) {
-        line = m_trunk4Line.empty() ? std::string("Looking at the side file") : m_trunk4Line;
-    } else if (!m_trunk4Error.empty()) {
-        line = m_trunk4Error;
-        role = TextRole::Critical;
-    } else if (!typed.empty() && typed != trimmed(m_saved.trunk4File)
-               && ModelFolder::same(typed, m_controller->mistralTrunk4File())) {
-        line = "Downloaded. Save keeps its path.";
-    }
-    m_trunk4Status->setTextRole(role);
-    m_trunk4Status->setText(line);
-    m_trunk4Status->setVisible(!line.empty());
-}
-
-void MistralSettingsPage::clickTrunk4Button()
-{
-    if (!m_trunk4Button || !m_trunk4Button->isEnabled())
-        return;
-    switch (m_trunk4Action) {
-    case Trunk4Action::None:
-        return;
-    case Trunk4Action::Cancel:
-        m_controller->cancelModelInstall();
-        break;
-    case Trunk4Action::Use:
-        m_trunk4Error.clear();
-        typeInto("trunk4File", Paths::toNative(m_controller->mistralTrunk4File()));
-        break;
-    case Trunk4Action::Fetch:
-        m_trunk4Error.clear();
-        m_trunk4Line.clear();
-        m_trunk4Progress->setIndeterminate(true);
-        if (m_controller->installMistralTrunk4())
-            m_trunk4Mine = true;
-        else
-            m_trunk4Error = "Another download is under way: try again once it is done.";
-        break;
-    }
-    refresh();
-}
-
-std::string MistralSettingsPage::trunk4ButtonText() const
-{
-    return m_trunk4Button ? m_trunk4Button->text() : std::string();
-}
-
-bool MistralSettingsPage::trunk4ButtonEnabled() const
-{
-    return m_trunk4Button && m_trunk4Button->isEnabled();
-}
-
-std::string MistralSettingsPage::trunk4Status() const
-{
-    return m_trunk4Status && !m_trunk4Status->isHidden() ? m_trunk4Status->text() : std::string();
-}
-
-bool MistralSettingsPage::trunk4ProgressShown() const
-{
-    return m_trunk4Progress && !m_trunk4Progress->isHidden();
+    SideDownloadButton::Row now;
+    // The row's own state: the 4-bit trunk on, the server taking the option.
+    now.on = r && r->control->isEnabled();
+    const Match match = m_controller->mistralTrunk4Match(typed);
+    // Not hashed while the download runs: its end may be the answer.
+    if (match == Match::Unknown && !m_controller->mistralTrunk4InstallRunning())
+        m_controller->checkMistralTrunk4File(typed);
+    now.has = match == Match::Yes ? Has::This : match == Match::Unknown ? Has::Checking : Has::Other;
+    now.there = m_controller->inspectMistralTrunk4().complete();
+    if (!typed.empty() && typed != trimmed(m_saved.trunk4File)
+        && ModelFolder::same(typed, m_controller->mistralTrunk4File()))
+        now.note = "Downloaded. Save keeps its path.";
+    m_trunk4->refresh(now);
 }
 
 } // namespace nibbler

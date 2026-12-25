@@ -2,6 +2,7 @@
 
 #include "core/BackgroundTask.h"
 #include "core/Object.h"
+#include "server/CascadeServer.h"
 #include "server/MistralServer.h"
 #include "server/ModelInstaller.h"
 #include "server/ModelManifest.h"
@@ -102,11 +103,12 @@ public:
         bool w4FileWrong() const { return !w4FileProblem.empty(); }
 
         // Which server this is: the Qwen server, installed in its layout
-        // as above, or the Mistral 5 Nano server, a folder of the user's
-        // own (`mistral`). For Mistral, `server.present` says its program
-        // is there and `settings` holds its port, listen address, key,
-        // context and slots (for the polls, the stop and the pages); the
-        // rest above stays empty: no manifest, no side file.
+        // as above, or the Mistral 5 Nano or Nemotron Cascade-3 server, a
+        // folder of the user's own (`mistral`, `cascade`). For those two,
+        // `server.present` says the program is there and `settings` holds
+        // its port, listen address, key, context and slots (for the polls,
+        // the stop and the pages); the rest above stays empty: no manifest,
+        // no side file.
         ServerKind kind = ServerKind::Qwen;
         struct Mistral {
             // The folder picked, its program (in it or in its bin), and
@@ -119,10 +121,23 @@ public:
             // What the kept settings had wrong, read as defaults.
             std::string settingsWarning;
         } mistral;
+        struct Cascade {
+            std::string serverFolder;
+            std::string exe;
+            std::string modelFolder;
+            MistralCheck::ModelCheck model;
+            CascadeSettings settings;
+            std::string settingsWarning;
+        } cascade;
+        bool isQwen() const { return kind == ServerKind::Qwen; }
         bool isMistral() const { return kind == ServerKind::Mistral; }
+        bool isCascade() const { return kind == ServerKind::Cascade; }
 
         bool serverPresent() const { return server.present; }
-        bool modelsComplete() const { return isMistral() ? mistral.model.ok : manifest && models.complete(); }
+        bool modelsComplete() const
+        {
+            return isMistral() ? mistral.model.ok : isCascade() ? cascade.model.ok : manifest && models.complete();
+        }
         bool ready() const { return serverPresent() && modelsComplete(); }
     };
 
@@ -149,8 +164,8 @@ public:
     // serverKind()); Qwen where nothing else is chosen.
     ServerKind kind() const;
     // Whether a server of `kind` is there to run: the Qwen server's program
-    // in its installation folder; the Mistral server's folder chosen, with
-    // its program in it.
+    // in its installation folder; the Mistral or Cascade server's folder
+    // chosen, with its program in it.
     bool kindInstalled(ServerKind kind) const;
     bool bothInstalled() const
     {
@@ -161,8 +176,9 @@ public:
     // under way.
     bool setKind(ServerKind kind);
     // The tray's and Home's switch: stops the server that runs (whichever
-    // it is), makes `kind` the one the application runs, and starts it. The
-    // two cannot run at once: each takes nearly all of the GPU's memory.
+    // it is), makes `kind` the one the application runs, and starts it. One
+    // runs at a time: Qwen's and Mistral's take nearly all of the GPU's
+    // memory each.
     // False, doing nothing, where `kind` is not installed, a job runs, or a
     // switch is under way already.
     bool switchTo(ServerKind kind);
@@ -205,6 +221,82 @@ public:
     // Mistral server's folder.
     std::string serverFolder() const;
 
+    // ---- the Nemotron Cascade-3 server ----
+    // As setMistralFolders(), forgetMistral() and the settings above, for
+    // the Cascade server. Set up on a port another server has, it takes the
+    // next free of theirs. Forgotten while it was the one the application
+    // runs, the Qwen server is from now on, or the Mistral server where that
+    // alone is there.
+    bool setCascadeFolders(const std::string& serverFolder, const std::string& modelFolder,
+                           std::string* error = nullptr);
+    bool forgetCascade(std::string* error = nullptr);
+    CascadeSettings cascadeSettings() const;
+    bool saveCascadeSettings(const CascadeSettings& settings, std::string* error = nullptr);
+    // The folders as kept, whichever server runs.
+    std::string cascadeServerFolder() const;
+    std::string cascadeModelFolder() const;
+    // What its program takes, whichever server is the active one; not known
+    // where it was never asked, which this then does
+    // (cascadeServerProbed).
+    ServerOptions cascadeOptions();
+    // No Cascade server is set up, but its program lies in its own folder
+    // (cascadeRoot()): one the application installed and forgot since, or
+    // installed for another user's settings.
+    bool cascadeLeftHere() const;
+    // Its server or its model is in the application's own folder for it,
+    // where the setup can put it back.
+    bool cascadeInstalledHere() const;
+    // Runs `--help` of the program in `folder` on a thread and says what it
+    // is: cascadeServerProbed(folder, answer).
+    void probeCascadeServer(const std::string& folder);
+    bool cascadeProbeRunning() const { return m_cascadeProbing; }
+    Signal<std::string, CascadeCheck::ServerProbe> cascadeServerProbed;
+    // Its checkpoint downloaded from Hugging Face (CascadeModel), as the
+    // Mistral one below is. Its own folder: <cascadeRoot>/models/cascade-3,
+    // "Nibbler-Cascade" beside the Qwen server's installation, where the
+    // server's release goes too.
+    std::string cascadeRoot() const;
+    std::string cascadeOwnModelFolder() const;
+    std::string cascadeModelFolderFor(const std::string& picked) const;
+    ModelInstaller::Status inspectCascadeModel(const std::string& folder) const;
+    bool installCascadeModel(const std::string& folder, const std::vector<std::string>& replace = {});
+    bool cascadeModelInstallRunning() const { return m_cascadeModelJob && modelInstallRunning(); }
+    Signal<ModelInstallProgress> cascadeModelProgress;
+    Signal<ModelInstallResult> cascadeModelFinished;
+    // For the tests: the checkpoint's files and where they come from.
+    void setCascadeManifest(ModelManifest manifest) { m_cascadeManifest = std::move(manifest); }
+    void setCascadeModelBaseUrl(std::string url) { m_cascadeModelBaseUrl = std::move(url); }
+    // Its DFlash 2 draft model (CascadeModel::draftManifest()), downloaded
+    // as the Mistral server's side file below is, into its own folder:
+    // <cascadeRoot>/models/cascade-3-dflash2.
+    std::string cascadeOwnDraftFolder() const;
+    ModelInstaller::Status inspectCascadeDraft() const;
+    // The draft model there is already: the own folder's where it is whole,
+    // else one beside the checkpoint in `modelFolder`; "" for none.
+    std::string cascadeDraftThere(const std::string& modelFolder) const;
+    bool installCascadeDraft();
+    bool cascadeDraftInstallRunning() const { return m_cascadeDraftJob && modelInstallRunning(); }
+    Signal<ModelInstallProgress> cascadeDraftProgress;
+    Signal<ModelInstallResult> cascadeDraftFinished;
+    // For the tests: its files (the base URL is the checkpoint's).
+    void setCascadeDraftManifest(ModelManifest manifest) { m_cascadeDraftManifest = std::move(manifest); }
+    // Its release (CascadeRelease) looked up and installed into
+    // cascadeRoot(), as the Mistral server's below.
+    void fetchCascadeRelease();
+    void setCascadeReleaseUrl(std::string url) { m_cascadeReleaseUrl = std::move(url); }
+    bool cascadeReleaseFetching() const { return m_cascadeReleaseFetching; }
+    const MistralRelease::Lookup& cascadeRelease() const { return m_cascadeRelease; }
+    bool cascadeReleaseKnown() const { return m_cascadeReleaseKnown; }
+    Signal<> cascadeReleaseChanged;
+    bool installCascadeServer();
+    bool cascadeInstallRunning() const { return m_cascadePackage; }
+    Signal<PackageProgress> cascadeInstallProgress;
+    Signal<PackageResult> cascadeInstallFinished;
+    // The other two servers' ports, where they are set up; 0 where not.
+    int mistralPort() const;
+    int cascadePort() const;
+
+    // ---- the Mistral 5 Nano server's package and model ----
     // The Mistral server's release and package: installed by the setup as
     // the Qwen server's is, into the application's own folder for it,
     // beside the Qwen server's installation ("Nibbler-Mistral" next to
@@ -291,8 +383,12 @@ public:
     Signal<> installationChanged;
 
     // ---- this PC ----
-    void checkPc();
+    // Checked for the Qwen server's needs; `cascadeOnly`: for Nemotron
+    // Cascade-3's, which are far smaller (PcCheck::cascadeLimits()).
+    void checkPc(bool cascadeOnly = false);
     bool pcCheckRunning() const { return m_pcCheckRunning; }
+    // The last check, or the one under way, was for Cascade-3 alone.
+    bool pcCheckForCascade() const { return m_pcCheckForCascade; }
     // The last check's items; empty before the first.
     const std::vector<PcCheckItem>& pcCheck() const { return m_pcCheck; }
     // Takes `items` as the last check's answer, as a check does: for the
@@ -323,6 +419,13 @@ public:
     bool memoryCheckRunning() const { return m_memoryChecking; }
     // The last answer; nothing before the first, or where none was had.
     const std::optional<MemoryPlan>& memoryPlan() const { return m_memoryPlan; }
+    // The same of the Mistral or the Cascade server with its kept settings,
+    // whichever is the active one. Its plan only where it has figures: the
+    // older servers have none.
+    void checkOwnMemory(ServerKind kind);
+    bool ownMemoryCheckRunning() const { return m_ownMemoryChecking; }
+    const std::optional<MemoryPlan>& ownMemoryPlan(ServerKind kind) const;
+    // Of either.
     Signal<> memoryChecked;
 
     // ---- the server's release ----
@@ -334,9 +437,23 @@ public:
     bool releaseFetching() const { return m_releaseFetching; }
     const std::optional<ServerReleaseInfo>& release() const { return m_release; }
     const std::string& releaseError() const { return m_releaseError; }
-    // A release newer than the installed server is known.
-    bool updateAvailable() const;
     Signal<> releaseChanged;
+
+    // ---- the active server's update, whichever it is ----
+    // Whether its program is the application's to update: the Qwen server's
+    // installation, another server in its own folder (mistralRoot(),
+    // cascadeRoot()), not one in a folder of the user's.
+    bool updatable() const;
+    // Asks for its latest release (releaseChanged, mistralReleaseChanged,
+    // cascadeReleaseChanged); nothing where it is not updatable().
+    void checkForUpdate();
+    bool updateChecking() const;
+    // Asked before, whatever the answer.
+    bool updateChecked() const;
+    // The latest release's version; "" before one is found.
+    std::string updateVersion() const;
+    // It is newer than the installed server.
+    bool updateAvailable() const;
 
     // ---- installing the server ----
     // Installs the release fetched. False, doing nothing, where there is
@@ -506,10 +623,37 @@ private:
     // memory moves while a plan is made.
     bool canPlanBesideServer() const;
 
+    // The options kept of the Mistral or the Cascade server's program, with
+    // its version, and how they are kept: under what tells the program from
+    // any other.
+    ServerOptions keptOptions(ServerKind kind, std::string* version = nullptr) const;
+    void keepOptions(ServerKind kind, const std::string& key, const std::string& version,
+                     const ServerOptions& options);
+    // What its program `exe` takes, whether that server is the active one
+    // or not; not known where it was not asked yet.
+    ServerOptions ownOptions(ServerKind kind, const std::string& exe) const;
     // The Mistral server's part of reinspect(), and its program for the
     // process.
     void inspectMistral(Installation& found);
     std::optional<ServerProgram> mistralProgram() const;
+    // The same for the Cascade server.
+    void inspectCascade(Installation& found);
+    std::optional<ServerProgram> cascadeProgram() const;
+    // The two downloads that go beside a checkpoint, the Mistral server's
+    // side file and the Cascade server's draft model, into <root>/models;
+    // the cache keeps its word on the files of that checkpoint.
+    struct SideJob {
+        // For the log.
+        const char* what;
+        std::string root;
+        const ModelManifest& files;
+        const ModelManifest& checkpoint;
+        const std::string& baseUrl;
+        bool& running;
+        Signal<ModelInstallProgress>& progress;
+        Signal<ModelInstallResult>& finished;
+    };
+    bool installBeside(const SideJob& job);
     // The switch's second half, once the old server has stopped.
     void finishSwitch();
     // The application's settings' kind, without a look at the files.
@@ -553,14 +697,43 @@ private:
     // What the Mistral server that runs was started with, as far as the
     // application knows: the settings it last configured the process with.
     MistralSettings m_mistralRunning;
+    // The same for the Cascade server.
+    BackgroundTask m_cascadeProbeTask;
+    bool m_cascadeProbing = false;
+    // The program cascadeOptions() asked, once.
+    std::string m_cascadeAsked;
+    std::string m_cascadeVersion;
+    CascadeSettings m_cascadeRunning;
+    std::string m_cascadeReleaseUrl = CascadeRelease::kLatestUrl;
+    BackgroundTask m_cascadeReleaseTask;
+    bool m_cascadeReleaseFetching = false;
+    bool m_cascadeReleaseKnown = false;
+    MistralRelease::Lookup m_cascadeRelease;
+    // The package installer runs for the Cascade server.
+    bool m_cascadePackage = false;
+    // A port another server has: the next free of theirs instead, as the
+    // Cascade server is set up.
+    void takeFreeCascadePort();
+    // The model installer runs for its checkpoint.
+    bool m_cascadeModelJob = false;
+    ModelManifest m_cascadeManifest = CascadeModel::manifest();
+    std::string m_cascadeModelBaseUrl = "https://huggingface.co";
+    // And for its draft model.
+    bool m_cascadeDraftJob = false;
+    ModelManifest m_cascadeDraftManifest = CascadeModel::draftManifest();
 
     std::vector<PcCheckItem> m_pcCheck;
     bool m_pcCheckRunning = false;
+    bool m_pcCheckForCascade = false;
     BackgroundTask m_pcPlanTask;
 
     BackgroundTask m_memoryTask;
     bool m_memoryChecking = false;
     std::optional<MemoryPlan> m_memoryPlan;
+    BackgroundTask m_ownMemoryTask;
+    bool m_ownMemoryChecking = false;
+    ServerKind m_ownPlanOf = ServerKind::Qwen;
+    std::optional<MemoryPlan> m_ownPlan;
 
     BackgroundTask m_releaseTask;
     bool m_releaseFetching = false;

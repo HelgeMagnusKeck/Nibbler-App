@@ -32,12 +32,13 @@ struct ServerOptions {
     // (ServerSettings::defaultsFor).
     bool newDefaults() const;
 
-    // The options in `text`, the output of --help: every line that starts,
+    // The options in `help`, the output of --help: every line that starts,
     // after its indent, with "--" names one (its first word), and so does
     // every "--no-..." anywhere -- the newer servers name their off
     // switches in their on switches' lines ("default: on; --no-kv8 keeps
-    // it 16-bit"). Known when there is at least one.
-    static ServerOptions parseHelp(std::string_view text);
+    // it 16-bit"). The Qwen options the Mistral server says it accepts
+    // without effect are not listed. Known when there is at least one.
+    static ServerOptions parseHelp(std::string_view help);
 
     // Runs `exe --help` -- without a window, at most `timeoutMs` -- and
     // reads its list. Not known, `error` saying why, where it does not

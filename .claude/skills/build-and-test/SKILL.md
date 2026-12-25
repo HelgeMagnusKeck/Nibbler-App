@@ -159,7 +159,8 @@ A test executable that aborts leaves its `TempDir`s and
   `--kv-disk-gib G`, `--kv-on-demand`, and the clean stop: the event
   `Local\nibbler-stop-<pid>` on Windows, SIGTERM on Linux, has it print
   `fake: clean stop` and end; `FAKE_NIBBLER_STOP=ignore` has it ignore
-  that, so only a kill ends it); a test of "passed only where `--help`
+  that, so only a kill ends it; the Mistral stand-in's stage
+  `nano-kvdisk` has the same options and stop); a test of "passed only where `--help`
   names it" starts the stage before too.
   The fake prints `fake: arguments: ...` and the `NIBBLER_PROMPT_K8` it
   was given, for the tests to read. `tst_servercommand` and

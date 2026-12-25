@@ -137,6 +137,9 @@ struct PcCheckLimits {
     std::string computeCap = "12.1";
     std::string defaultCuda = "13.0";
 #endif
+    // The rows of the memory the Qwen server's pinned tables need
+    // ("windowsMemory" and "pagefile"; "memoryFree" on Linux).
+    bool pinnedTables = true;
 };
 
 // The checks of this PC the server's own installer (install.ps1) makes
@@ -170,6 +173,10 @@ PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
 // The checks, from the facts alone.
 std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& limits = {});
 
+// The limits for Nemotron Cascade-3 alone, which takes far less than the
+// other models: a PC with 64 GB runs it as it is.
+PcCheckLimits cascadeLimits();
+
 // nvidia-smi's answer to --query-gpu=name,compute_cap,driver_version,
 // memory.total --format=csv,noheader,nounits. A row without a compute
 // capability is no GPU and is left out: the N1X lists its NPU as well,
@@ -202,7 +209,7 @@ bool sixtyFourGb(const std::vector<PcCheckItem>& items);
 // waits for it, nvidia-smi ended at once, rather than leave a thread
 // posting into a main loop that is being torn down.
 void runAsync(Object* context, const ServerLayout& target, int64_t modelBytesPresent,
-              std::function<void(std::vector<PcCheckItem>)> done);
+              std::function<void(std::vector<PcCheckItem>)> done, const PcCheckLimits& limits = {});
 
 } // namespace PcCheck
 } // namespace nibbler

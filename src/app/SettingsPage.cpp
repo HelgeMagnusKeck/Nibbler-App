@@ -162,14 +162,6 @@ constexpr UltraToggle kUltraToggles[] = {
 };
 static_assert(std::size(kUltraToggles) == kUltraPartCount);
 
-// The note of the conversations kept across a restart, with the folder
-// they go to.
-std::string kvDiskText(const std::string& folder)
-{
-    return "Saves cached conversations when the server stops, so after a restart they go on without reading the "
-           "whole prompt again; same answers. The files, in " + folder + ", hold what users wrote. Default: off.";
-}
-
 } // namespace
 
 SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* parent)
@@ -494,7 +486,7 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
     // No preset's: off by default, since the files keep what users wrote.
     // The note names the folder (formChanged()).
     addSwitchRow(speed, SettingsField::KvDisk, "Keep conversations across restarts",
-                 kvDiskText(Paths::toNative(ServerLayout::defaultKvDiskDir())).c_str());
+                 DisplayText::keptConversations(Paths::toNative(ServerLayout::defaultKvDiskDir())).c_str());
     // Shown only with the switch on (refreshRows()).
     addTextRow(speed, SettingsField::KvDiskGib, "Disk space for kept conversations",
                "The most the folder holds, in GiB; the newest conversations stay. Empty: 8.", kNumberWidth,
@@ -950,7 +942,7 @@ void SettingsPage::formChanged()
                             + (m_form.lan ? ", and on this PC's address on the network." : "."));
     }
     if (m_kvDiskNote)
-        m_kvDiskNote->setText(kvDiskText(m_form.kvDiskFolder()));
+        m_kvDiskNote->setText(DisplayText::keptConversations(m_form.kvDiskFolder()));
     if (m_preset) {
         const auto& presets = SettingsForm::performancePresets();
         const auto at = std::find(presets.begin(), presets.end(), m_form.performancePreset());
@@ -1605,9 +1597,9 @@ void SettingsPage::refreshMemory()
         verdictRole = !now.fits ? TextRole::Critical : now.loaded ? TextRole::Primary : TextRole::Success;
         detail = now.detail;
         for (size_t i = 0; i < 2; ++i) {
-            const bool shown = i < now.bars.size();
-            m_bars[i]->setVisible(shown);
-            if (shown)
+            const bool there = i < now.bars.size();
+            m_bars[i]->setVisible(there);
+            if (there)
                 m_bars[i]->setModel(now.bars[i]);
             m_bars[i]->setMarker(-1.0);
         }

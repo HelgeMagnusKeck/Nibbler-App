@@ -96,6 +96,11 @@ std::string ServerLayout::defaultKvDiskDir()
     return defaultRoot() + "/kv-disk";
 }
 
+std::string ServerLayout::defaultMistralKvDiskDir()
+{
+    return defaultRoot() + "/kv-disk-mistral";
+}
+
 ServerSettings ServerSettings::defaultsFor(bool newDefaults, bool tablesGpu)
 {
     ServerSettings s;

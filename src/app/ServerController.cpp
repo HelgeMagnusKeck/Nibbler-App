@@ -14,6 +14,7 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <system_error>
 
 namespace nibbler {
@@ -94,6 +95,18 @@ std::string programKey(const ServerLayout& layout, const InstalledServer& server
            + std::to_string(time.time_since_epoch().count()) + "|2";
 }
 
+// What the polls, the stop, the pages and the benchmark go by, from the
+// Cascade server's own settings: one request at a time where the server
+// (`options`) does not take more, whatever is kept.
+void takeOver(ServerSettings& to, const CascadeSettings& from, const ServerOptions& options)
+{
+    to.port = from.port;
+    to.listen = from.listen;
+    to.apiKey = from.apiKey;
+    to.ctx = from.ctx;
+    to.slots = options.supports(CascadeFlags::kSlots) ? from.slots : 1;
+}
+
 } // namespace
 
 const ModelInstaller::Status& ServerController::Installation::modelsFor(const std::string& id) const
@@ -133,9 +146,12 @@ ServerController::~ServerController()
     m_scanTask.stop();
     m_optionsTask.stop();
     m_memoryTask.stop();
+    m_ownMemoryTask.stop();
     m_pcPlanTask.stop();
     m_mistralProbeTask.stop();
+    m_cascadeProbeTask.stop();
     m_mistralReleaseTask.stop();
+    m_cascadeReleaseTask.stop();
     m_trunk4CheckTask.stop();
 }
 
@@ -269,9 +285,12 @@ int64_t ServerController::Installation::sideFileBytes() const
 
 void ServerController::reinspect()
 {
-    if (kind() == ServerKind::Mistral) {
+    if (kind() != ServerKind::Qwen) {
         Installation found;
-        inspectMistral(found);
+        if (kind() == ServerKind::Cascade)
+            inspectCascade(found);
+        else
+            inspectMistral(found);
         m_installation = std::move(found);
         configureProcess();
         detectServerOptions();
@@ -292,22 +311,79 @@ void ServerController::reinspect()
     installationChanged.emit();
 }
 
+namespace {
+
+// What tells a server's program in a folder of its own from another, or
+// from itself after an update: its path, size and time, with the kind; ""
+// where it is not there.
+std::string ownProgramKey(ServerKind kind, const std::string& program)
+{
+    if (program.empty())
+        return {};
+    std::error_code error;
+    const std::filesystem::path exe = Paths::toFsPath(program);
+    const auto size = std::filesystem::file_size(exe, error);
+    const auto time = error ? std::filesystem::file_time_type() : std::filesystem::last_write_time(exe, error);
+    return error ? std::string()
+                 : std::string(ServerKinds::key(kind)) + "|" + program + "|" + std::to_string(size) + "|"
+                       + std::to_string(time.time_since_epoch().count());
+}
+
+} // namespace
+
+ServerOptions ServerController::keptOptions(ServerKind which, std::string* version) const
+{
+    // Kept as "<version>\t<options>".
+    const bool cascade = which == ServerKind::Cascade;
+    const std::string text = !m_settings ? std::string()
+                           : cascade     ? m_settings->cascadeServerOptions()
+                                         : m_settings->mistralServerOptions();
+    const size_t tab = text.find('\t');
+    if (version)
+        *version = tab == std::string::npos ? std::string() : text.substr(0, tab);
+    const ServerOptions listed = ServerOptions::fromText(tab == std::string::npos ? text : text.substr(tab + 1));
+    return cascade ? CascadeCheck::actedOn(listed) : listed;
+}
+
+void ServerController::keepOptions(ServerKind which, const std::string& key, const std::string& version,
+                                   const ServerOptions& options)
+{
+    if (!m_settings)
+        return;
+    const std::string text = version + "\t" + options.toText();
+    if (which == ServerKind::Cascade) {
+        m_settings->setCascadeServerOptions(text);
+        m_settings->setCascadeServerOptionsOf(key);
+    } else {
+        m_settings->setMistralServerOptions(text);
+        m_settings->setMistralServerOptionsOf(key);
+    }
+}
+
+ServerOptions ServerController::ownOptions(ServerKind which, const std::string& exe) const
+{
+    if (m_installation.kind == which)
+        return m_serverOptions;
+    const std::string key = m_settings ? ownProgramKey(which, exe) : std::string();
+    if (key.empty()
+        || key != (which == ServerKind::Cascade ? m_settings->cascadeServerOptionsOf()
+                                                : m_settings->mistralServerOptionsOf()))
+        return {};
+    return keptOptions(which);
+}
+
 void ServerController::detectServerOptions()
 {
     const ServerLayout where = layout();
-    const bool mistral = m_installation.isMistral();
+    // One in a folder of the user's own, whose --help says what it is.
+    const bool own = !m_installation.isQwen();
     std::string key;
-    if (mistral && m_installation.server.present) {
+    if (own && m_installation.server.present) {
         // Its folder is the user's: the program's path, size and time, with
-        // the kind, so that neither list is taken for the other's.
-        std::error_code error;
-        const std::filesystem::path exe = Paths::toFsPath(m_installation.mistral.exe);
-        const auto size = std::filesystem::file_size(exe, error);
-        const auto time = error ? std::filesystem::file_time_type() : std::filesystem::last_write_time(exe, error);
-        key = error ? std::string()
-                    : "mistral|" + m_installation.mistral.exe + "|" + std::to_string(size) + "|"
-                          + std::to_string(time.time_since_epoch().count());
-    } else if (!mistral && m_installation.server.present) {
+        // the kind, so that no list is taken for another's.
+        key = ownProgramKey(m_installation.kind,
+                            m_installation.isCascade() ? m_installation.cascade.exe : m_installation.mistral.exe);
+    } else if (!own && m_installation.server.present) {
         key = programKey(where, m_installation.server);
     }
     // Known, or being asked, for this program already.
@@ -321,7 +397,9 @@ void ServerController::detectServerOptions()
             return;
         m_serverOptions = options;
         m_process.setServerOptions(options);
-        if (m_installation.isMistral()) {
+        if (!m_installation.isQwen()) {
+            if (m_installation.isCascade())
+                takeOver(m_installation.settings, m_installation.cascade.settings, options);
             // Its command line leaves out what it does not take.
             if (!serverActive())
                 configureProcess();
@@ -345,41 +423,50 @@ void ServerController::detectServerOptions()
         apply(ServerOptions());
         return;
     }
-    if (mistral) {
-        // Kept as "<version>\t<options>".
-        if (m_settings && m_settings->mistralServerOptionsOf() == key) {
-            const std::string& text = m_settings->mistralServerOptions();
-            const size_t tab = text.find('\t');
-            const ServerOptions kept =
-                ServerOptions::fromText(tab == std::string::npos ? text : text.substr(tab + 1));
+    if (own) {
+        const bool cascade = m_installation.isCascade();
+        std::string& version = cascade ? m_cascadeVersion : m_mistralVersion;
+        if (m_settings
+            && (cascade ? m_settings->cascadeServerOptionsOf() : m_settings->mistralServerOptionsOf()) == key) {
+            std::string of;
+            const ServerOptions kept = keptOptions(m_installation.kind, &of);
             if (kept.known) {
-                m_mistralVersion = tab == std::string::npos ? std::string() : text.substr(0, tab);
-                m_installation.server.version = m_mistralVersion;
+                version = of;
+                m_installation.server.version = version;
                 apply(kept);
                 return;
             }
         }
         apply(ServerOptions());
-        const std::string exe = m_installation.mistral.exe;
-        m_optionsTask.start([this, exe, key, apply](const std::atomic<bool>& cancelled) {
-            const MistralCheck::ServerProbe found = MistralCheck::probe(exe);
+        const std::string exe = cascade ? m_installation.cascade.exe : m_installation.mistral.exe;
+        m_optionsTask.start([this, exe, key, apply, cascade](const std::atomic<bool>& cancelled) {
+            struct Answer {
+                ServerOptions options;
+                std::string version;
+                std::string problem;
+            } found;
+            if (cascade) {
+                const CascadeCheck::ServerProbe probe = CascadeCheck::probe(exe);
+                found = { probe.options, probe.version, probe.problem };
+            } else {
+                const MistralCheck::ServerProbe probe = MistralCheck::probe(exe);
+                found = { probe.options, probe.version, probe.problem };
+            }
             if (cancelled.load())
                 return;
-            postSelf([this, key, found, apply] {
+            postSelf([this, key, found, apply, cascade] {
                 if (key != m_serverOptionsOf)
                     return;
+                const char* name = ServerKinds::modelName(cascade ? ServerKind::Cascade : ServerKind::Mistral);
                 if (!found.options.known) {
-                    logWarning(lcServer) << "the Mistral server's options could not be read:" << found.problem;
+                    logWarning(lcServer) << name << "server: its options could not be read:" << found.problem;
                     m_serverOptionsOf.clear();
                     return;
                 }
-                logInfo(lcServer) << "the Mistral server" << found.version << "takes" << found.options.toText();
-                m_mistralVersion = found.version;
+                logInfo(lcServer) << name << "server" << found.version << "takes" << found.options.toText();
+                (cascade ? m_cascadeVersion : m_mistralVersion) = found.version;
                 m_installation.server.version = found.version;
-                if (m_settings) {
-                    m_settings->setMistralServerOptions(found.version + "\t" + found.options.toText());
-                    m_settings->setMistralServerOptionsOf(key);
-                }
+                keepOptions(cascade ? ServerKind::Cascade : ServerKind::Mistral, key, found.version, found.options);
                 apply(found.options);
                 installationChanged.emit();
             });
@@ -422,9 +509,10 @@ void ServerController::detectServerOptions()
 
 bool ServerController::saveSettings(const ServerSettings& settings, std::string* error)
 {
-    if (m_installation.isMistral()) {
+    if (!m_installation.isQwen()) {
         if (error)
-            *error = "The Mistral 5 Nano server keeps its settings in Nibbler's own.";
+            *error = std::string(ServerKinds::modelName(m_installation.kind))
+                   + "'s server keeps its settings in Nibbler's own.";
         return false;
     }
     const ServerLayout where = layout();
@@ -459,6 +547,8 @@ bool ServerController::restartNeeded() const
         return false;
     if (m_installation.isMistral())
         return m_mistralRunning != m_installation.mistral.settings;
+    if (m_installation.isCascade())
+        return m_cascadeRunning != m_installation.cascade.settings;
     // Which generation the settings were read for is no setting: the
     // server learned to be newer is running what it ran.
     ServerSettings running = m_process.settings();
@@ -492,16 +582,21 @@ std::string ServerController::servingApiKey() const
 
 void ServerController::configureProcess()
 {
-    if (m_installation.isMistral()) {
+    if (!m_installation.isQwen()) {
         // No layout of the Qwen server's: the program as the settings make
         // its line.
+        const bool cascade = m_installation.isCascade();
         m_process.setLayout(ServerLayout());
         m_process.setSettings(m_installation.settings);
-        m_process.setProgram(mistralProgram());
+        m_process.setProgram(cascade ? cascadeProgram() : mistralProgram());
         m_mistralRunning = m_installation.mistral.settings;
-        m_process.setExpectedLoadBytes(m_installation.mistral.model.bytes);
+        m_cascadeRunning = m_installation.cascade.settings;
+        m_process.setExpectedLoadBytes(cascade ? m_installation.cascade.model.bytes
+                                               : m_installation.mistral.model.bytes);
         if (m_settings)
-            m_process.setPreviousLoadSeconds(m_settings->mistralLoadMilliseconds() / 1000.0);
+            m_process.setPreviousLoadSeconds((cascade ? m_settings->cascadeLoadMilliseconds()
+                                                      : m_settings->mistralLoadMilliseconds())
+                                             / 1000.0);
         m_monitor.setEndpoint(m_installation.settings.port, m_installation.settings.apiKey);
         return;
     }
@@ -523,17 +618,19 @@ bool ServerController::busy() const
 // This PC
 // ---------------------------------------------------------------------
 
-void ServerController::checkPc()
+void ServerController::checkPc(bool cascadeOnly)
 {
     if (m_pcCheckRunning)
         return;
     m_pcCheckRunning = true;
+    m_pcCheckForCascade = cascadeOnly;
     pcChecked.emit();
     // What a download would not have to write again: the files there, and
     // the parts of those it stopped in.
-    const ModelInstaller::Status& models = m_installation.models;
+    const ModelInstaller::Status models = cascadeOnly ? inspectCascadeModel({}) : m_installation.models;
     PcCheck::runAsync(this, layout(), models.bytesPresent + models.bytesPartial,
-                      [this](std::vector<PcCheckItem> items) { finishPcCheck(std::move(items)); });
+                      [this](std::vector<PcCheckItem> items) { finishPcCheck(std::move(items)); },
+                      cascadeOnly ? PcCheck::cascadeLimits() : PcCheckLimits());
 }
 
 void ServerController::setPcCheck(std::vector<PcCheckItem> items)
@@ -552,7 +649,8 @@ void ServerController::finishPcCheck(std::vector<PcCheckItem> items)
 #endif
     const bool hasRow = std::any_of(items.begin(), items.end(),
                                     [](const PcCheckItem& item) { return item.id == kMemoryRow; });
-    if (m_installation.isMistral() || !PcCheck::sixtyFourGb(items) || !hasRow || !m_installation.ready() || busy() || !canPlanBesideServer()
+    if (m_pcCheckForCascade || !m_installation.isQwen() || !PcCheck::sixtyFourGb(items) || !hasRow
+        || !m_installation.ready() || busy() || !canPlanBesideServer()
         || !m_serverOptions.supports("--plan") || !m_serverOptions.supports("--tables-gpu")) {
         m_pcCheck = std::move(items);
         m_pcCheckRunning = false;
@@ -611,7 +709,7 @@ void ServerController::checkMemory()
     // 64 GB are its. The Mistral 5 Nano server's settings page asks its
     // own plans, where its --plan answers with the parts (older ones have
     // none: their engine fits the context to the free GPU memory).
-    if (m_installation.isMistral() || !m_installation.ready() || busy() || !canPlanBesideServer()
+    if (!m_installation.isQwen() || !m_installation.ready() || busy() || !canPlanBesideServer()
         || !m_serverOptions.supports("--plan")) {
         if (m_memoryPlan) {
             m_memoryPlan.reset();
@@ -658,9 +756,122 @@ void ServerController::checkMemory()
     });
 }
 
+void ServerController::checkOwnMemory(ServerKind which)
+{
+    if (m_ownMemoryChecking && m_ownPlanOf == which)
+        return;
+    m_ownMemoryTask.cancel();
+    m_ownMemoryChecking = false;
+    m_ownPlan.reset();
+    m_ownPlanOf = which;
+    const bool cascade = which == ServerKind::Cascade;
+    const std::string exe = which == ServerKind::Qwen || !m_settings
+        ? std::string()
+        : MistralCheck::findExe(cascade ? m_settings->cascadeServerFolder() : m_settings->mistralServerFolder());
+    const ServerOptions options = ownOptions(which, exe);
+    MistralCheck::ModelCheck model;
+    if (!exe.empty() && (!options.known || options.supports("--plan")))
+        model = cascade ? CascadeCheck::checkModel(m_settings->cascadeModelFolder())
+                        : MistralCheck::checkModel(m_settings->mistralModelFolder());
+    if (model.ok && !busy() && canPlanBesideServer()) {
+        m_ownMemoryChecking = true;
+        // The port of a server that runs, whichever it is: one that would
+        // be stopped for this start is counted as stopped.
+        std::function<std::vector<std::string>(const ServerOptions&)> arguments;
+        if (cascade) {
+            CascadeSettings settings = cascadeSettings();
+            settings.port = servingPort();
+            arguments = [settings, folder = model.folder](const ServerOptions& taken) {
+                return CascadeCommand::arguments(settings, folder, taken);
+            };
+        } else {
+            MistralSettings settings = mistralSettings();
+            settings.port = servingPort();
+            arguments = [settings, folder = model.folder](const ServerOptions& taken) {
+                return MistralCommand::arguments(settings, folder, taken);
+            };
+        }
+        const bool running = serverActive();
+        m_ownMemoryTask.start([this, which, cascade, running, exe, options,
+                               arguments = std::move(arguments)](const std::atomic<bool>& cancelled) {
+            // What it takes, where that is not known yet: asked first.
+            const ServerOptions taken = options.known ? options
+                                      : cascade       ? CascadeCheck::probe(exe).options
+                                                      : MistralCheck::probe(exe).options;
+            std::string error = "it lists no --plan";
+            std::optional<MemoryPlan> plan;
+            if (taken.supports("--plan") && !cancelled.load())
+                plan = ServerMemory::runPlanWith(exe, arguments(taken), &error,
+                                                 [&cancelled] { return cancelled.load(); });
+            if (cancelled.load())
+                return;
+            postSelf([this, which, running, plan = std::move(plan), error = std::move(error)] {
+                if (which != m_ownPlanOf)
+                    return;
+                m_ownMemoryChecking = false;
+                if (!plan)
+                    logWarning(lcServer) << "the server's memory plan could not be had:" << error;
+                // Only figures: a refusal without them may be a server that
+                // has no plan (Mistral's up to 0.4.13), not one that would
+                // not start. And none that hold a running server's.
+                if (plan && plan->hasParts && (!running || plan->runningCounted))
+                    m_ownPlan = plan;
+                memoryChecked.emit();
+            });
+        });
+    }
+    memoryChecked.emit();
+}
+
+const std::optional<MemoryPlan>& ServerController::ownMemoryPlan(ServerKind which) const
+{
+    static const std::optional<MemoryPlan> none;
+    return which == m_ownPlanOf ? m_ownPlan : none;
+}
+
 // ---------------------------------------------------------------------
 // The release
 // ---------------------------------------------------------------------
+
+bool ServerController::updatable() const
+{
+    return m_installation.isQwen()
+        || ModelFolder::same(serverFolder(), m_installation.isCascade() ? cascadeRoot() : mistralRoot());
+}
+
+void ServerController::checkForUpdate()
+{
+    if (!updatable())
+        return;
+    if (m_installation.isCascade())
+        fetchCascadeRelease();
+    else if (m_installation.isMistral())
+        fetchMistralRelease();
+    else
+        fetchRelease();
+}
+
+bool ServerController::updateChecking() const
+{
+    return m_installation.isCascade()   ? m_cascadeReleaseFetching
+           : m_installation.isMistral() ? m_mistralReleaseFetching
+                                        : m_releaseFetching;
+}
+
+bool ServerController::updateChecked() const
+{
+    return m_installation.isCascade()   ? m_cascadeReleaseKnown
+           : m_installation.isMistral() ? m_mistralReleaseKnown
+                                        : m_release.has_value() || !m_releaseError.empty();
+}
+
+std::string ServerController::updateVersion() const
+{
+    const std::optional<ServerReleaseInfo>& found = m_installation.isCascade()   ? m_cascadeRelease.release
+                                                  : m_installation.isMistral() ? m_mistralRelease.release
+                                                                               : m_release;
+    return found ? found->version : std::string();
+}
 
 void ServerController::fetchRelease()
 {
@@ -688,13 +899,15 @@ void ServerController::fetchRelease()
 
 bool ServerController::updateAvailable() const
 {
-    // The releases are the Qwen server's.
-    if (m_installation.isMistral() || !m_release || !m_installation.serverPresent())
+    // A server in a folder of the user's own is the user's to update.
+    const std::string found = updateVersion();
+    if (found.empty() || !updatable() || !m_installation.serverPresent())
         return false;
-    // A server that does not say its version is taken as older.
+    // A Qwen server that does not say its version is taken as older; the
+    // others' come with their --help, a moment after the look at them.
     if (m_installation.server.version.empty())
-        return true;
-    return ServerRelease::compareVersions(m_release->version, m_installation.server.version) > 0;
+        return m_installation.isQwen();
+    return ServerRelease::compareVersions(found, m_installation.server.version) > 0;
 }
 
 // ---------------------------------------------------------------------
@@ -703,7 +916,7 @@ bool ServerController::updateAvailable() const
 
 bool ServerController::installServer()
 {
-    if (m_installation.isMistral() || !m_release || busy() || serverActive())
+    if (!m_installation.isQwen() || !m_release || busy() || serverActive())
         return false;
     m_packageInstaller = std::make_unique<ServerPackageInstaller>(*m_release, layout());
     m_packageInstaller->progress.connect(this, [this](const PackageProgress& progress) {
@@ -881,7 +1094,7 @@ bool ServerController::installModels(const std::string& sourceFolder, const std:
                                      const std::optional<std::string>& modelFolder,
                                      const std::vector<std::string>& replace)
 {
-    if (m_installation.isMistral() || !m_installation.manifest || busy() || serverActive())
+    if (!m_installation.isQwen() || !m_installation.manifest || busy() || serverActive())
         return false;
     const std::string chosen = checkpoint.empty() ? m_installation.checkpoint : checkpoint;
     {
@@ -1058,6 +1271,8 @@ void ServerController::onStatusChanged(const ServerStatus& status)
                 const int ms = static_cast<int>(std::lround(status.loadSeconds * 1000.0));
                 if (m_installation.isMistral())
                     m_settings->setMistralLoadMilliseconds(ms);
+                else if (m_installation.isCascade())
+                    m_settings->setCascadeLoadMilliseconds(ms);
                 else
                     m_settings->setLoadMilliseconds(ms);
             }
@@ -1094,9 +1309,12 @@ void ServerController::shutdown()
     m_scanTask.cancel();
     m_optionsTask.cancel();
     m_memoryTask.cancel();
+    m_ownMemoryTask.cancel();
     m_pcPlanTask.cancel();
     m_mistralProbeTask.cancel();
+    m_cascadeProbeTask.cancel();
     m_mistralReleaseTask.cancel();
+    m_cascadeReleaseTask.cancel();
     m_trunk4CheckTask.cancel();
     m_restartPending = false;
     m_switching = false;
@@ -1129,6 +1347,9 @@ bool ServerController::kindInstalled(ServerKind which) const
     if (which == ServerKind::Mistral)
         return m_settings && !m_settings->mistralServerFolder().empty()
             && !MistralCheck::findExe(m_settings->mistralServerFolder()).empty();
+    if (which == ServerKind::Cascade)
+        return m_settings && !m_settings->cascadeServerFolder().empty()
+            && !MistralCheck::findExe(m_settings->cascadeServerFolder()).empty();
     return ServerInstallation::inspect(ServerLayout(installFolder())).present;
 }
 
@@ -1238,8 +1459,13 @@ std::optional<ServerProgram> ServerController::mistralProgram() const
     program.exe = m.exe;
     program.workingDir = Paths::parentDir(m.exe);
     const std::string models = m.model.folder.empty() ? m.modelFolder : m.model.folder;
-    program.arguments = MistralCommand::arguments(m.settings, models, m_serverOptions);
-    program.commandForLog = MistralCommand::commandLine(m.exe, m.settings, models, m_serverOptions, true);
+    const auto line = [exe = m.exe, settings = m.settings, models](ServerProgram& p, const ServerOptions& options) {
+        p.arguments = MistralCommand::arguments(settings, models, options);
+        p.commandForLog = MistralCommand::commandLine(exe, settings, models, options, true);
+    };
+    line(program, m_serverOptions);
+    if (!m_serverOptions.known)
+        program.resolve = [line, exe = m.exe](ServerProgram& p) { line(p, MistralCheck::probe(exe).options); };
     // The application's own logs: the server's folder is the user's.
     program.logFile = Paths::appData() + "/logs/mistral-" + std::to_string(m.settings.port) + ".log";
     program.startTimeoutSeconds = MistralLimits::kStartTimeoutSeconds;
@@ -1306,7 +1532,7 @@ bool ServerController::saveMistralSettings(const MistralSettings& settings, std:
             *error = "There are no settings to save to.";
         return false;
     }
-    const std::vector<MistralProblem> problems = mistralProblems(settings, qwenPort());
+    const std::vector<MistralProblem> problems = mistralProblems(settings, qwenPort(), cascadePort());
     if (!problems.empty()) {
         if (error)
             *error = problems.front().message;
@@ -1356,25 +1582,260 @@ void ServerController::probeMistralServer(const std::string& folder)
 
 int ServerController::qwenPort() const
 {
-    if (!m_installation.isMistral())
+    if (m_installation.isQwen())
         return m_installation.settings.port;
     return ServerInstallation::readSettings(ServerLayout(installFolder())).port;
 }
 
 std::string ServerController::serverFolder() const
 {
-    return m_installation.isMistral() ? m_installation.mistral.serverFolder : installFolder();
+    return m_installation.isMistral() ? m_installation.mistral.serverFolder
+         : m_installation.isCascade() ? m_installation.cascade.serverFolder
+                                      : installFolder();
+}
+
+// ---------------------------------------------------------------------
+// The Nemotron Cascade-3 server
+// ---------------------------------------------------------------------
+
+void ServerController::inspectCascade(Installation& found)
+{
+    found.kind = ServerKind::Cascade;
+    Installation::Cascade& c = found.cascade;
+    if (m_settings) {
+        c.serverFolder = m_settings->cascadeServerFolder();
+        c.modelFolder = m_settings->cascadeModelFolder();
+        c.settings = CascadeSettings::fromJson(m_settings->cascadeOptions(), &c.settingsWarning);
+        if (!c.settingsWarning.empty())
+            logWarning(lcServer) << "the Cascade server's settings:" << c.settingsWarning;
+    }
+    c.exe = MistralCheck::findExe(c.serverFolder);
+    found.server.present = !c.exe.empty();
+    found.server.version = m_cascadeVersion;
+    if (!c.modelFolder.empty())
+        c.model = CascadeCheck::checkModel(c.modelFolder);
+    else
+        c.model.problem = "No model folder is chosen.";
+    takeOver(found.settings, c.settings, ownOptions(ServerKind::Cascade, c.exe));
+}
+
+std::optional<ServerProgram> ServerController::cascadeProgram() const
+{
+    const Installation::Cascade& c = m_installation.cascade;
+    if (c.exe.empty())
+        return std::nullopt;
+    ServerProgram program;
+    program.exe = c.exe;
+    program.workingDir = Paths::parentDir(c.exe);
+    const std::string model = c.model.folder.empty() ? c.modelFolder : c.model.folder;
+    const auto line = [exe = c.exe, settings = c.settings, model](ServerProgram& p, const ServerOptions& options) {
+        p.arguments = CascadeCommand::arguments(settings, model, options);
+        p.commandForLog = CascadeCommand::commandLine(exe, settings, model, options, true);
+    };
+    line(program, m_serverOptions);
+    if (!m_serverOptions.known)
+        program.resolve = [line, exe = c.exe](ServerProgram& p) { line(p, CascadeCheck::probe(exe).options); };
+    program.logFile = Paths::appData() + "/logs/cascade-" + std::to_string(c.settings.port) + ".log";
+    program.startTimeoutSeconds = CascadeLimits::kStartTimeoutSeconds;
+    return program;
+}
+
+bool ServerController::setCascadeFolders(const std::string& serverFolder, const std::string& modelFolder,
+                                         std::string* error)
+{
+    if (m_installation.isCascade() && (serverActive() || m_switching)) {
+        if (error)
+            *error = "The Cascade server is running: unload it first.";
+        return false;
+    }
+    if (!m_settings)
+        return false;
+    const bool first = m_settings->cascadeServerFolder().empty();
+    m_settings->setCascadeServerFolder(ModelFolder::normalized(serverFolder));
+    m_settings->setCascadeModelFolder(ModelFolder::normalized(modelFolder));
+    logInfo(lcServer) << "the Cascade server's folder:" << loggablePath(serverFolder) << "- its model:"
+                      << loggablePath(modelFolder);
+    if (first)
+        takeFreeCascadePort();
+    if (m_installation.isCascade())
+        reinspect();
+    else
+        installationChanged.emit();
+    return true;
+}
+
+void ServerController::takeFreeCascadePort()
+{
+    CascadeSettings settings = cascadeSettings();
+    const int asked = settings.port;
+    while (settings.port == qwenPort() || settings.port == mistralPort())
+        ++settings.port;
+    if (settings.port != asked)
+        m_settings->setCascadeOptions(settings.toJson());
+}
+
+bool ServerController::forgetCascade(std::string* error)
+{
+    if (m_installation.isCascade() && (serverActive() || m_switching)) {
+        if (error)
+            *error = "The Cascade server is running: unload it first.";
+        return false;
+    }
+    if (!m_settings)
+        return false;
+    m_settings->setCascadeServerFolder({});
+    m_settings->setCascadeModelFolder({});
+    m_settings->setCascadeOptions({});
+    m_settings->setCascadeServerOptions({});
+    m_settings->setCascadeServerOptionsOf({});
+    logInfo(lcServer) << "the Cascade server is forgotten; its folders are left as they are";
+    if (kind() == ServerKind::Cascade) {
+        const bool mistral = !kindInstalled(ServerKind::Qwen) && kindInstalled(ServerKind::Mistral);
+        storeKind(mistral ? ServerKind::Mistral : ServerKind::Qwen);
+        reinspect();
+        kindChanged.emit();
+    } else {
+        installationChanged.emit();
+    }
+    return true;
+}
+
+CascadeSettings ServerController::cascadeSettings() const
+{
+    if (m_installation.isCascade())
+        return m_installation.cascade.settings;
+    return m_settings ? CascadeSettings::fromJson(m_settings->cascadeOptions()) : CascadeSettings();
+}
+
+bool ServerController::saveCascadeSettings(const CascadeSettings& settings, std::string* error)
+{
+    if (!m_settings) {
+        if (error)
+            *error = "There are no settings to save to.";
+        return false;
+    }
+    const std::vector<MistralProblem> problems = cascadeProblems(settings, qwenPort(), mistralPort());
+    if (!problems.empty()) {
+        if (error)
+            *error = problems.front().message;
+        return false;
+    }
+    m_settings->setCascadeOptions(settings.toJson());
+    if (m_installation.isCascade()) {
+        m_installation.cascade.settings = settings;
+        m_installation.cascade.settingsWarning.clear();
+        takeOver(m_installation.settings, settings, m_serverOptions);
+        // A server that is up goes on with what it was started with.
+        if (!serverActive())
+            configureProcess();
+        installationChanged.emit();
+    }
+    return true;
+}
+
+ServerOptions ServerController::cascadeOptions()
+{
+    if (m_installation.isCascade())
+        return m_serverOptions;
+    const std::string exe = MistralCheck::findExe(cascadeServerFolder());
+    const ServerOptions options = ownOptions(ServerKind::Cascade, exe);
+    // Its folder kept by an application that did not keep them, or its
+    // program another one now: asked once.
+    const std::string key = ownProgramKey(ServerKind::Cascade, exe);
+    if (!options.known && !key.empty() && !m_cascadeProbing && key != m_cascadeAsked) {
+        m_cascadeAsked = key;
+        probeCascadeServer(cascadeServerFolder());
+    }
+    return options;
+}
+
+bool ServerController::cascadeLeftHere() const
+{
+    return cascadeServerFolder().empty() && !MistralCheck::findExe(cascadeRoot()).empty();
+}
+
+bool ServerController::cascadeInstalledHere() const
+{
+    return ModelFolder::same(cascadeServerFolder(), cascadeRoot())
+        || ModelFolder::same(cascadeModelFolder(), cascadeOwnModelFolder());
+}
+
+std::string ServerController::cascadeServerFolder() const
+{
+    return m_settings ? m_settings->cascadeServerFolder() : std::string();
+}
+
+std::string ServerController::cascadeModelFolder() const
+{
+    return m_settings ? m_settings->cascadeModelFolder() : std::string();
+}
+
+void ServerController::probeCascadeServer(const std::string& folder)
+{
+    m_cascadeProbing = true;
+    m_cascadeProbeTask.start([this, folder](const std::atomic<bool>& cancelled) {
+        const std::string exe = MistralCheck::findExe(folder);
+        const CascadeCheck::ServerProbe probe = CascadeCheck::probe(exe);
+        if (cancelled.load())
+            return;
+        postSelf([this, folder, exe, probe] {
+            m_cascadeProbing = false;
+            // Its options kept: known before it is the active server.
+            if (probe.ok())
+                keepOptions(ServerKind::Cascade, ownProgramKey(ServerKind::Cascade, exe), probe.version, probe.options);
+            cascadeServerProbed.emit(folder, probe);
+        });
+    });
+}
+
+int ServerController::mistralPort() const
+{
+    return m_settings && !m_settings->mistralServerFolder().empty() ? mistralSettings().port : 0;
+}
+
+int ServerController::cascadePort() const
+{
+    return cascadeServerFolder().empty() ? 0 : cascadeSettings().port;
 }
 
 // ---------------------------------------------------------------------
 // The Mistral 5 Nano server's package and model
 // ---------------------------------------------------------------------
 
+namespace {
+
+// A folder of the application's own beside the Qwen server's installation.
+std::string besideQwen(const std::string& installFolder, const char* name)
+{
+    const std::string qwen = ModelFolder::normalized(installFolder);
+    const std::string parent = Paths::parentDir(qwen);
+    return (parent.empty() ? qwen : parent) + "/" + name;
+}
+
+// Where a download of `manifest` goes for the folder the user picked: ""
+// for `own`; the folder itself where it holds one of the files (or the
+// .part of one) already; else a folder `name` in it.
+std::string downloadFolderFor(const std::string& picked, const ModelManifest& manifest, const std::string& own,
+                              const char* name)
+{
+    const std::string folder = ModelFolder::normalized(picked);
+    if (folder.empty() || ModelFolder::same(folder, own))
+        return {};
+    for (const ModelFile& file : manifest.files) {
+        const std::string path = folder + "/" + file.name;
+        std::error_code error;
+        if (std::filesystem::exists(Paths::toFsPath(path), error)
+            || std::filesystem::exists(Paths::toFsPath(path + ".part"), error))
+            return folder;
+    }
+    return folder + "/" + name;
+}
+
+} // namespace
+
 std::string ServerController::mistralRoot() const
 {
-    const std::string qwen = ModelFolder::normalized(installFolder());
-    const std::string parent = Paths::parentDir(qwen);
-    return (parent.empty() ? qwen : parent) + "/Nibbler-Mistral";
+    return besideQwen(installFolder(), "Nibbler-Mistral");
 }
 
 void ServerController::fetchMistralRelease()
@@ -1436,17 +1897,7 @@ std::string ServerController::mistralOwnModelFolder() const
 
 std::string ServerController::mistralModelFolderFor(const std::string& picked) const
 {
-    const std::string folder = ModelFolder::normalized(picked);
-    if (folder.empty() || ModelFolder::same(folder, mistralOwnModelFolder()))
-        return {};
-    for (const ModelFile& file : m_mistralManifest.files) {
-        const std::string path = folder + "/" + file.name;
-        std::error_code error;
-        if (std::filesystem::exists(Paths::toFsPath(path), error)
-            || std::filesystem::exists(Paths::toFsPath(path + ".part"), error))
-            return folder;
-    }
-    return folder + "/" + MistralModel::kFolderName;
+    return downloadFolderFor(picked, m_mistralManifest, mistralOwnModelFolder(), MistralModel::kFolderName);
 }
 
 ModelInstaller::Status ServerController::inspectMistralModel(const std::string& folder) const
@@ -1504,6 +1955,188 @@ bool ServerController::installMistralModel(const std::string& folder, const std:
 }
 
 // ---------------------------------------------------------------------
+// The Nemotron Cascade-3 server's package and model
+// ---------------------------------------------------------------------
+
+std::string ServerController::cascadeRoot() const
+{
+    return besideQwen(installFolder(), "Nibbler-Cascade");
+}
+
+void ServerController::fetchCascadeRelease()
+{
+    if (m_cascadeReleaseFetching)
+        return;
+    m_cascadeReleaseFetching = true;
+    cascadeReleaseChanged.emit();
+    m_cascadeReleaseTask.start([this, url = m_cascadeReleaseUrl](const std::atomic<bool>& cancelled) {
+        MistralRelease::Lookup found = MistralRelease::fetchLatest(url, CascadeRelease::kProgram);
+        if (cancelled.load())
+            return;
+        postSelf([this, found = std::move(found)] {
+            m_cascadeReleaseFetching = false;
+            m_cascadeReleaseKnown = true;
+            m_cascadeRelease = found;
+            if (found.release)
+                logInfo(lcServer) << "the Cascade server's latest release is" << found.release->tag;
+            else
+                logInfo(lcServer) << "no Cascade server release to install:" << found.error;
+            cascadeReleaseChanged.emit();
+        });
+    });
+}
+
+bool ServerController::installCascadeServer()
+{
+    if (!m_cascadeRelease.release || busy() || (m_installation.isCascade() && serverActive()))
+        return false;
+    const std::string root = cascadeRoot();
+    m_cascadePackage = true;
+    m_packageInstaller = std::make_unique<ServerPackageInstaller>(*m_cascadeRelease.release, ServerLayout(root));
+    m_packageInstaller->progress.connect(this, [this](const PackageProgress& progress) {
+        cascadeInstallProgress.emit(progress);
+    });
+    m_packageInstaller->finished.connect(this, [this, root](const PackageResult& result) {
+        m_cascadePackage = false;
+        if (result.ok) {
+            logInfo(lcServer) << "the Cascade server" << result.version << "installed in" << loggablePath(root);
+            if (m_settings) {
+                const bool first = m_settings->cascadeServerFolder().empty();
+                m_settings->setCascadeServerFolder(root);
+                if (first)
+                    takeFreeCascadePort();
+            }
+            if (m_installation.isCascade())
+                reinspect();
+            else
+                installationChanged.emit();
+        } else if (!result.cancelled) {
+            logWarning(lcServer) << "the Cascade server could not be installed:" << result.error;
+        }
+        cascadeInstallFinished.emit(result);
+    });
+    m_packageInstaller->start();
+    return true;
+}
+
+std::string ServerController::cascadeOwnModelFolder() const
+{
+    return cascadeRoot() + "/models/" + CascadeModel::kDir;
+}
+
+std::string ServerController::cascadeModelFolderFor(const std::string& picked) const
+{
+    return downloadFolderFor(picked, m_cascadeManifest, cascadeOwnModelFolder(), CascadeModel::kFolderName);
+}
+
+ModelInstaller::Status ServerController::inspectCascadeModel(const std::string& folder) const
+{
+    ModelFolder place;
+    if (!folder.empty()) {
+        place.dir = CascadeModel::kDir;
+        place.folder = ModelFolder::normalized(folder);
+    }
+    return ModelInstaller::inspect(ServerLayout(cascadeRoot()), m_cascadeManifest, place);
+}
+
+bool ServerController::installCascadeModel(const std::string& folder, const std::vector<std::string>& replace)
+{
+    if (busy())
+        return false;
+    ModelInstallOptions options;
+    options.layout = ServerLayout(cascadeRoot());
+    options.manifest = m_cascadeManifest;
+    options.baseUrl = m_cascadeModelBaseUrl;
+    const std::string target = ModelFolder::normalized(folder);
+    if (!target.empty() && !ModelFolder::same(target, cascadeOwnModelFolder())) {
+        options.modelFolder.dir = CascadeModel::kDir;
+        options.modelFolder.folder = target;
+        options.replaceInModelFolder = replace;
+    }
+    // The draft model shares the cache: its word on it is kept.
+    for (const ModelFile& file : m_cascadeDraftManifest.files)
+        options.leftOut.push_back(file.key());
+    const std::string where = options.modelFolder.isSet() ? target : cascadeOwnModelFolder();
+    logInfo(lcServer) << "the Cascade model's files: to" << loggablePath(where);
+    m_cascadeModelJob = true;
+    m_modelInstaller = std::make_unique<ModelInstaller>(std::move(options));
+    m_modelInstaller->progress.connect(this, [this](const ModelInstallProgress& progress) {
+        cascadeModelProgress.emit(progress);
+    });
+    m_modelInstaller->finished.connect(this, [this, where](const ModelInstallResult& result) {
+        m_cascadeModelJob = false;
+        if (result.ok) {
+            logInfo(lcServer) << "the Cascade model's files are in place:" << result.kept << "kept,"
+                              << result.downloaded << "downloaded";
+            if (m_settings)
+                m_settings->setCascadeModelFolder(where);
+            if (m_installation.isCascade())
+                reinspect();
+            else
+                installationChanged.emit();
+        } else if (!result.cancelled) {
+            logWarning(lcServer) << "the Cascade model's files could not be put in place:" << result.error;
+        }
+        cascadeModelFinished.emit(result);
+    });
+    m_modelInstaller->start();
+    return true;
+}
+
+std::string ServerController::cascadeOwnDraftFolder() const
+{
+    return cascadeRoot() + "/models/" + CascadeModel::kDraftDir;
+}
+
+ModelInstaller::Status ServerController::inspectCascadeDraft() const
+{
+    return ModelInstaller::inspect(ServerLayout(cascadeRoot()), m_cascadeDraftManifest);
+}
+
+std::string ServerController::cascadeDraftThere(const std::string& modelFolder) const
+{
+    return inspectCascadeDraft().complete() ? cascadeOwnDraftFolder() : CascadeCheck::drafterBeside(modelFolder);
+}
+
+bool ServerController::installCascadeDraft()
+{
+    return installBeside({ "the Cascade server's draft model", cascadeRoot(), m_cascadeDraftManifest,
+                           m_cascadeManifest, m_cascadeModelBaseUrl, m_cascadeDraftJob, cascadeDraftProgress,
+                           cascadeDraftFinished });
+}
+
+bool ServerController::installBeside(const SideJob& job)
+{
+    if (busy() || job.files.files.empty())
+        return false;
+    ModelInstallOptions options;
+    options.layout = ServerLayout(job.root);
+    options.manifest = job.files;
+    options.baseUrl = job.baseUrl;
+    // The checkpoint shares the cache: its word on the model's files is
+    // kept, wherever they are.
+    for (const ModelFile& file : job.checkpoint.files)
+        options.leftOut.push_back(file.key());
+    logInfo(lcServer) << job.what << "goes to" << loggablePath(job.root + "/models/" + job.files.files.front().dir);
+    job.running = true;
+    m_modelInstaller = std::make_unique<ModelInstaller>(std::move(options));
+    m_modelInstaller->progress.connect(this, [&progress = job.progress](const ModelInstallProgress& now) {
+        progress.emit(now);
+    });
+    m_modelInstaller->finished.connect(this, [what = job.what, &running = job.running,
+                                              &finished = job.finished](const ModelInstallResult& result) {
+        running = false;
+        if (result.ok)
+            logInfo(lcServer) << what << "is in place:" << result.kept << "kept," << result.downloaded << "downloaded";
+        else if (!result.cancelled)
+            logWarning(lcServer) << what << "could not be put in place:" << result.error;
+        finished.emit(result);
+    });
+    m_modelInstaller->start();
+    return true;
+}
+
+// ---------------------------------------------------------------------
 // The Mistral 5 Nano server's 4-bit side file
 // ---------------------------------------------------------------------
 
@@ -1521,33 +2154,9 @@ ModelInstaller::Status ServerController::inspectMistralTrunk4() const
 
 bool ServerController::installMistralTrunk4()
 {
-    if (busy() || m_mistralTrunk4Manifest.files.empty())
-        return false;
-    ModelInstallOptions options;
-    options.layout = ServerLayout(mistralRoot());
-    options.manifest = m_mistralTrunk4Manifest;
-    options.baseUrl = m_mistralModelBaseUrl;
-    // The checkpoint shares the cache: its word on the model's files is
-    // kept, wherever they are.
-    for (const ModelFile& file : m_mistralManifest.files)
-        options.leftOut.push_back(file.key());
-    logInfo(lcServer) << "the Mistral server's 4-bit side file: to" << loggablePath(mistralTrunk4File());
-    m_mistralTrunk4Job = true;
-    m_modelInstaller = std::make_unique<ModelInstaller>(std::move(options));
-    m_modelInstaller->progress.connect(this, [this](const ModelInstallProgress& progress) {
-        mistralTrunk4Progress.emit(progress);
-    });
-    m_modelInstaller->finished.connect(this, [this](const ModelInstallResult& result) {
-        m_mistralTrunk4Job = false;
-        if (result.ok)
-            logInfo(lcServer) << "the Mistral server's 4-bit side file is in place:" << result.kept << "kept,"
-                              << result.downloaded << "downloaded";
-        else if (!result.cancelled)
-            logWarning(lcServer) << "the Mistral server's 4-bit side file could not be put in place:" << result.error;
-        mistralTrunk4Finished.emit(result);
-    });
-    m_modelInstaller->start();
-    return true;
+    return installBeside({ "the Mistral server's 4-bit side file", mistralRoot(), m_mistralTrunk4Manifest,
+                           m_mistralManifest, m_mistralModelBaseUrl, m_mistralTrunk4Job, mistralTrunk4Progress,
+                           mistralTrunk4Finished });
 }
 
 ServerController::Trunk4Match ServerController::mistralTrunk4Match(const std::string& path) const

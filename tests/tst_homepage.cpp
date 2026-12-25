@@ -21,6 +21,7 @@
 #include "server/ServerInstallation.h"
 #include "server/ServerProcess.h"
 #include "ui/Application.h"
+#include "widgets/Card.h"
 #include "widgets/CheckBox.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
@@ -646,6 +647,15 @@ CheckBox* checkBox(Widget* root, const std::string& text)
     return nullptr;
 }
 
+// The card a widget stands in.
+const Card* cardOf(const Widget* widget)
+{
+    for (const Widget* w = widget; w; w = w->parentWidget())
+        if (const auto* card = dynamic_cast<const Card*>(w))
+            return card;
+    return nullptr;
+}
+
 bool installAndWait(ServerController& controller, const std::string& source)
 {
     bool finished = false;
@@ -691,6 +701,8 @@ NIBBLER_TEST_CASE(theSetupLetsTheSideFileBeLeftOut)
     CheckBox* side = checkBox(&page, "4-bit side file for faster writing");
     NIBBLER_VERIFY(side && shown(side, &page));
     NIBBLER_VERIFY(side->isChecked());
+    // In the card of the files, whichever of them shows.
+    NIBBLER_VERIFY(cardOf(side) && cardOf(side) == cardOf(radio(&page, "Download the model")));
     // Beside it, always, what going without it costs.
     NIBBLER_VERIFY(shown(labelSaying(&page, DisplayText::sideFile(true, false, 700, true)), &page));
     NIBBLER_VERIFY(DisplayText::sideFile(true, false, 700, true)
@@ -726,6 +738,7 @@ NIBBLER_TEST_CASE(theSetupLetsTheSideFileBeLeftOut)
     NIBBLER_VERIFY(button(&page, "Next")->isEnabled());
     NIBBLER_VERIFY(!side->isChecked());
     NIBBLER_VERIFY(side->isEnabled());
+    NIBBLER_VERIFY(shown(side, &page) && cardOf(side) == cardOf(labelSaying(&page, "The model is in place")));
 
     // Ticked again: needed, so the step offers its download, and waits.
     side->setChecked(true);
@@ -733,6 +746,7 @@ NIBBLER_TEST_CASE(theSetupLetsTheSideFileBeLeftOut)
     NIBBLER_VERIFY(controller.installation().sideFileWanted());
     NIBBLER_VERIFY(!controller.installation().modelsComplete());
     NIBBLER_VERIFY(!shown(labelSaying(&page, "The model is in place"), &page));
+    NIBBLER_VERIFY(shown(side, &page) && cardOf(side) == cardOf(radio(&page, "Download the model")));
     NIBBLER_VERIFY(anyLabelStartsWith(&page, DisplayText::bytes(700) + " still to get from Hugging Face", true));
     PushButton* download = button(&page, "Download");
     NIBBLER_VERIFY(download && shown(download, &page) && download->isEnabled());

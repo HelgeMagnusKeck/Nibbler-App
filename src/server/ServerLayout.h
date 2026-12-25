@@ -70,6 +70,10 @@ struct ServerLayout {
     // (ServerSettings::kvDiskDir): kv-disk under defaultRoot(), in the
     // user's own profile wherever the server is installed. Forward slashes.
     static std::string defaultKvDiskDir();
+    // The Mistral server's (MistralSettings::kvDiskDir): kv-disk-mistral
+    // beside it, a folder of its own so that each server's most is what
+    // its folder holds.
+    static std::string defaultMistralKvDiskDir();
 };
 
 // The parts of Ultra mode the settings turn off one by one, each on with

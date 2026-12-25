@@ -110,4 +110,53 @@ void ServerAppSettings::setMistralLoadMilliseconds(int value)
     settingChanged.emit("Settings/Mistral/loadMilliseconds", value);
 }
 
+void ServerAppSettings::setCascadeServerFolder(const std::string& value)
+{
+    if (m_cascadeServerFolder == value)
+        return;
+    m_cascadeServerFolder = value;
+    settingChanged.emit("Settings/Cascade/serverFolder", value);
+}
+
+void ServerAppSettings::setCascadeModelFolder(const std::string& value)
+{
+    if (m_cascadeModelFolder == value)
+        return;
+    m_cascadeModelFolder = value;
+    settingChanged.emit("Settings/Cascade/modelFolder", value);
+}
+
+void ServerAppSettings::setCascadeOptions(const std::string& value)
+{
+    if (m_cascadeOptions == value)
+        return;
+    m_cascadeOptions = value;
+    settingChanged.emit("Settings/Cascade/options", value);
+}
+
+void ServerAppSettings::setCascadeServerOptions(const std::string& value)
+{
+    if (m_cascadeServerOptions == value)
+        return;
+    m_cascadeServerOptions = value;
+    settingChanged.emit("Settings/Cascade/serverOptions", value);
+}
+
+void ServerAppSettings::setCascadeServerOptionsOf(const std::string& value)
+{
+    if (m_cascadeServerOptionsOf == value)
+        return;
+    m_cascadeServerOptionsOf = value;
+    settingChanged.emit("Settings/Cascade/serverOptionsOf", value);
+}
+
+void ServerAppSettings::setCascadeLoadMilliseconds(int value)
+{
+    value = std::clamp(value, 0, MaxLoadMilliseconds);
+    if (m_cascadeLoadMilliseconds == value)
+        return;
+    m_cascadeLoadMilliseconds = value;
+    settingChanged.emit("Settings/Cascade/loadMilliseconds", value);
+}
+
 } // namespace nibbler

@@ -230,21 +230,21 @@ std::string modelPhase(const ModelInstallProgress& progress)
     return {};
 }
 
-std::string trunk4Phase(const ModelInstallProgress& progress)
+std::string sidePhase(const ModelInstallProgress& progress, const std::string& noun)
 {
     using Phase = ModelInstallProgress::Phase;
     switch (progress.phase) {
     case Phase::Scanning:
-        return "Looking at the side file";
+        return "Looking at the " + noun;
     case Phase::Checking:
     case Phase::Linking:
-        return "Checking the side file";
+        return "Checking the " + noun;
     case Phase::Copying:
-        return "Copying the side file";
+        return "Copying the " + noun;
     case Phase::Downloading:
-        return "Downloading the side file";
+        return "Downloading the " + noun;
     case Phase::Done:
-        return "The side file is in place";
+        return "The " + noun + " is in place";
     }
     return {};
 }
@@ -580,6 +580,12 @@ double appUpdateFraction(const AppUpdateStatus& status)
         return -1.0;
     const double fraction = static_cast<double>(status.done) / static_cast<double>(status.total);
     return fraction < 0 ? 0.0 : (fraction > 1 ? 1.0 : fraction);
+}
+
+std::string keptConversations(const std::string& folder)
+{
+    return "Saves cached conversations when the server stops, so after a restart they go on without reading the "
+           "whole prompt again; same answers. The files, in " + folder + ", hold what users wrote. Default: off.";
 }
 
 std::string cacheCounts(const CacheCounts& c)

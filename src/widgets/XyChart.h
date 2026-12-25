@@ -44,6 +44,23 @@ public:
     void addMarker(double x, const std::string& label);
     // Every point and marker gone; the lines stay.
     void clearPoints();
+    struct Point {
+        double x;
+        double y;
+    };
+    struct Marker {
+        double x;
+        std::string label;
+    };
+    // What clearPoints() clears, to be put back later: for a page that
+    // shows one of several sets.
+    struct Data {
+        std::vector<std::vector<Point>> points;
+        std::vector<Marker> markers;
+        bool fitToPoints = false;
+    };
+    Data data() const;
+    void setData(Data data);
     // The x axis's least span, in seconds.
     void setMinimumSpan(double seconds);
     // The points are complete: the x axis ends at the last of them, the
@@ -63,19 +80,11 @@ protected:
     void paintEvent(Painter& painter) override;
 
 private:
-    struct Point {
-        double x;
-        double y;
-    };
     struct Series {
         std::string name;
         Scale scale;
         Tint tint;
         std::vector<Point> points;
-    };
-    struct Marker {
-        double x;
-        std::string label;
     };
 
     std::vector<Series> m_series;

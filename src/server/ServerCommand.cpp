@@ -243,9 +243,18 @@ bool ServerOptions::newDefaults() const
     return known && supports("--no-kv8");
 }
 
-ServerOptions ServerOptions::parseHelp(std::string_view text)
+ServerOptions ServerOptions::parseHelp(std::string_view help)
 {
     ServerOptions options;
+    // Without the Mistral server's sentence on the Qwen options it accepts
+    // and ignores: a line of it may start with one ("--copy-wide, ...").
+    std::string kept(help);
+    if (const size_t from = kept.find("The Qwen engine's options ("); from != std::string::npos) {
+        constexpr std::string_view kEnd = "change nothing";
+        const size_t to = kept.find(kEnd, from);
+        kept.erase(from, to == std::string::npos ? std::string::npos : to + kEnd.size() - from);
+    }
+    const std::string_view text = kept;
     // Every "--no-..." in passing, where it starts a word.
     for (size_t at = text.find("--no-"); at != std::string_view::npos; at = text.find("--no-", at + 1)) {
         if (at > 0 && !isSpace(text[at - 1]) && text[at - 1] != '(' && text[at - 1] != ';'

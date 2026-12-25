@@ -375,6 +375,10 @@ std::string costText(const MemoryPlan& plan, MemoryCost part)
     case MemoryCost::Slots:
         device = plan.engineSlotsBytes;
         break;
+    case MemoryCost::MoreRequests:
+        if (plan.slots > 1)
+            device = (kv + std::max(0.0, plan.engineSlotsBytes)) * (plan.slots - 1) / plan.slots;
+        break;
     case MemoryCost::ConversationCache:
         device = kv;
         break;
@@ -406,6 +410,9 @@ std::string costText(const MemoryPlan& plan, MemoryCost part)
         break;
     case MemoryCost::PinnedExperts:
         ram = plan.pinnedExpertsBytes;
+        break;
+    case MemoryCost::Prompt:
+        device = plan.enginePromptBytes;
         break;
     }
     // Below zero: not named.

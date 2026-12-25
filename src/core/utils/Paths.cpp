@@ -368,6 +368,15 @@ bool writeFileAtomically(const std::string& path, const std::string& data, std::
     }
     std::error_code ec;
     fs::rename(staging, target, ec);
+#ifdef _WIN32
+    // A file someone reads at this moment -- a page showing the state it
+    // holds, a virus scanner -- cannot be replaced: over in milliseconds.
+    for (int again = 0; again < 20 && (ec.value() == ERROR_ACCESS_DENIED || ec.value() == ERROR_SHARING_VIOLATION);
+         ++again) {
+        Sleep(5);
+        fs::rename(staging, target, ec);
+    }
+#endif
     if (ec) {
         if (error)
             *error = ec.message();

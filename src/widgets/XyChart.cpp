@@ -137,6 +137,26 @@ void XyChart::clearPoints()
     update();
 }
 
+XyChart::Data XyChart::data() const
+{
+    Data out;
+    for (const Series& s : m_series)
+        out.points.push_back(s.points);
+    out.markers = m_markers;
+    out.fitToPoints = m_fitToPoints;
+    return out;
+}
+
+void XyChart::setData(Data data)
+{
+    data.points.resize(m_series.size());
+    for (size_t i = 0; i < m_series.size(); ++i)
+        m_series[i].points = std::move(data.points[i]);
+    m_markers = std::move(data.markers);
+    m_fitToPoints = data.fitToPoints;
+    update();
+}
+
 void XyChart::setFitToPoints(bool fit)
 {
     m_fitToPoints = fit;

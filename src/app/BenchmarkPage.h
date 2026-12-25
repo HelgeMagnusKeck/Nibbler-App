@@ -6,7 +6,9 @@
 
 #include "core/Timer.h"
 #include "server/Benchmark.h"
+#include "server/MistralServer.h"
 #include "ui/Widget.h"
+#include "widgets/XyChart.h"
 
 #include <array>
 #include <atomic>
@@ -29,7 +31,6 @@ class Label;
 class PushButton;
 class ScrollArea;
 class ServerController;
-class XyChart;
 
 // The title, how far a run is, the requests' output as it streams, and a
 // card for each group of tests: in its header its speed now, its average
@@ -65,6 +66,10 @@ std::string benchmarkOtherServerHint(int port);
 // output, the chart's points, and the running test's figures for its row
 // and its group's header. The run is kept to the
 // page: leaving the page lets it go on, closing the window ends it.
+//
+// Each model has its own results: a switch to another one shows what that
+// one gave, or nothing yet, and a switch back brings the first one's again.
+// A run under way when the switch comes ends with it, as the model's it was.
 class BenchmarkPage : public Widget
 {
 public:
@@ -120,6 +125,9 @@ private:
     // a thread every few seconds. While its own runs: the context that one
     // took (benchmarkServerContext()), asked on the thread once a start.
     void probe();
+    // Puts the results of the active model on show in place of the other
+    // one's, which are kept; not during a run.
+    void showKind();
     // A server to measure: the application's, loaded, or another one that
     // answers on the port.
     bool serverReady() const;
@@ -188,6 +196,18 @@ private:
     // The group whose chart takes the points: the last test's.
     int m_chartGroup = -1;
     double m_elapsed = 0.0;
+    // The model whose results are on show, and those of the others.
+    ServerKind m_kind = ServerKind::Qwen;
+    struct Kept {
+        std::vector<std::optional<BenchmarkResult>> results;
+        std::vector<int64_t> written;
+        std::vector<int> tests;
+        int done = 0;
+        double elapsed = 0.0;
+        std::array<double, kGroups> highest;
+        std::array<XyChart::Data, kGroups> charts;
+    };
+    std::array<std::optional<Kept>, ServerKinds::kAll.size()> m_kept;
     // The run's totals of the last second and a half, for the charts'
     // rates.
     std::deque<BenchmarkRun::Totals> m_history;

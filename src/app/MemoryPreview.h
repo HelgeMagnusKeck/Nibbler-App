@@ -129,14 +129,18 @@ std::string deltaText(const Delta& delta);
 
 // The parts of a plan a setting governs, for the line under the setting:
 // the context (the conversation cache and the requests' own memory), the
-// requests at once, the conversation cache, the resume points, the lookup
+// requests at once (MoreRequests: what those beyond the first take, caches
+// included, where each has one of its own as the Cascade server's have),
+// the conversation cache, the resume points, the lookup
 // tables (on the GPU and pinned), the n-gram page cache, the pictures (the
 // vision tower and its cache; with PicturesPinned also the pinned buffers,
 // where the Mistral 5 Nano server keeps the vision weights), the 16-bit
-// index copy, the drafter and the evicted conversations kept in RAM.
+// index copy, the drafter, the evicted conversations kept in RAM and the
+// workspace a prompt is read in.
 enum class MemoryCost {
     Context,
     Slots,
+    MoreRequests,
     ConversationCache,
     Snapshots,
     Tables,
@@ -149,6 +153,8 @@ enum class MemoryCost {
     // The routed experts read from pinned RAM (the Mistral server's
     // --experts-host-gib).
     PinnedExperts,
+    // The workspace a prompt is read in.
+    Prompt,
 };
 // What that part of `plan` takes, as the line under the setting says it:
 // "Takes 8.9 GB of GPU memory", "Takes 3.1 GB of RAM", both joined by

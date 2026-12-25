@@ -5,10 +5,12 @@
 // the Qwen server's settings page has.
 
 #include "MemoryPreview.h"
+#include "SideDownload.h"
 #include "server/MistralServer.h"
 #include "ui/Widget.h"
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -17,7 +19,6 @@ namespace nibbler {
 class InfoBar;
 class Label;
 class MemoryBar;
-class ProgressBar;
 class PushButton;
 class ScrollArea;
 class ServerController;
@@ -131,11 +132,11 @@ public:
     // The button beside the 4-bit side file's field, for the tests: what
     // it says, whether it can be clicked, the click, and the line under the
     // row while the file downloads (or why it did not). See refreshTrunk4().
-    std::string trunk4ButtonText() const;
-    bool trunk4ButtonEnabled() const;
-    void clickTrunk4Button();
-    std::string trunk4Status() const;
-    bool trunk4ProgressShown() const;
+    std::string trunk4ButtonText() const { return m_trunk4->text(); }
+    bool trunk4ButtonEnabled() const { return m_trunk4->enabled(); }
+    void clickTrunk4Button() { m_trunk4->click(); }
+    std::string trunk4Status() const { return m_trunk4->status(); }
+    bool trunk4ProgressShown() const { return m_trunk4->progressShown(); }
 
 protected:
     void showEvent() override;
@@ -150,6 +151,9 @@ private:
     void fill();
     // A slider and its readout from the form.
     void showSlider(Row& r);
+    // The folder the switch "Keep conversations across restarts" saves to:
+    // the form's, else the one saved, else the default one.
+    std::string kvDiskFolder() const;
     Row* row(const std::string& field);
     const Row* row(const std::string& field) const;
     // The Memory card, in `cards`.
@@ -161,17 +165,14 @@ private:
     void requestMemory();
     // The plans onto the card and the rows.
     void refreshMemory();
-    // The 4-bit side file's button, beside its field, the App's download of
-    // it (ServerController::installMistralTrunk4()) into the Mistral
-    // server's own folder: "Download" ("Resume" where a part of it is
-    // there, "Check" where a file there is not yet vouched for), "Cancel"
-    // while it runs, with a bar and a line under the row; once it is in,
-    // the field is filled with its path, to be saved as every field is
-    // (Save). "Use downloaded" where the file is there and the field names
-    // another: it only fills the field. "Downloaded", not to be clicked,
-    // where the field names the side file -- the App's, or any file whose
-    // SHA-256 is its own ("Checking" while that is hashed). Clickable only
-    // while the row is (the 4-bit trunk on) and no other job runs.
+    // The 4-bit side file's button, beside its field (SideDownloadButton),
+    // the App's download of it into the Mistral server's own folder. Once
+    // it is in, the field is filled with its path, to be saved as every
+    // field is (Save). "Use downloaded" where the file is there and the
+    // field names another: it only fills the field. "Downloaded" where the
+    // field names the side file -- the App's, or any file whose SHA-256 is
+    // its own ("Checking" while that is hashed). Clickable only while the
+    // row is (the 4-bit trunk on) and no other job runs.
     void refreshTrunk4();
 
     ServerController* m_controller;
@@ -203,17 +204,7 @@ private:
     // Under the context: what a request gets where less fits.
     Label* m_contextFit = nullptr;
 
-    // ---- the 4-bit side file's download ----
-    enum class Trunk4Action { None, Cancel, Use, Fetch };
-    PushButton* m_trunk4Button = nullptr;
-    ProgressBar* m_trunk4Progress = nullptr;
-    Label* m_trunk4Status = nullptr;
-    Trunk4Action m_trunk4Action = Trunk4Action::None;
-    // The job under way is this page's (not the setup's): its end fills
-    // the field.
-    bool m_trunk4Mine = false;
-    std::string m_trunk4Line;
-    std::string m_trunk4Error;
+    std::unique_ptr<SideDownloadButton> m_trunk4;
 };
 
 } // namespace nibbler

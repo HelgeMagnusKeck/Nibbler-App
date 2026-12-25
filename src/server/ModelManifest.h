@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <vector>
@@ -145,6 +146,16 @@ struct ModelManifest {
     static std::optional<ModelManifest> parse(const std::string& json, std::string* error);
     // Reads `path` (UTF-8) and parses it.
     static std::optional<ModelManifest> load(const std::string& path, std::string* error);
+
+    // A manifest written in the code: `files` at the top of one repository
+    // on Hugging Face at a fixed commit, installed into models\<dir>.
+    struct RepoFile {
+        const char* name;
+        int64_t size;
+        const char* sha256;
+    };
+    static ModelManifest ofRepo(const char* dir, const char* repo, const char* commit,
+                                std::initializer_list<RepoFile> files);
 };
 
 } // namespace nibbler

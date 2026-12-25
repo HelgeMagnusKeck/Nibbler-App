@@ -7,6 +7,7 @@
 #include "DisplayText.h"
 #include "PageKit.h"
 #include "ServerController.h"
+#include "SetupCardParts.h"
 #include "core/Timer.h"
 #include "core/settings/ServerAppSettings.h"
 #include "core/utils/Paths.h"
@@ -18,7 +19,7 @@
 #include "ui/Layout.h"
 #include "ui/Window.h"
 #include "widgets/Card.h"
-#include "widgets/CheckBox.h"
+
 #include "widgets/Label.h"
 #include "widgets/ProgressBar.h"
 #include "widgets/PushButton.h"
@@ -29,65 +30,9 @@
 
 namespace nibbler {
 
+using namespace SetupCardParts;
+
 namespace {
-
-std::string gib(int64_t bytes)
-{
-    return format("%.1f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
-}
-
-// A card's head, as the Qwen server's card has it: the glyph, the title
-// over a line, a button at the right.
-struct Head {
-    Widget* row;
-    StatusGlyph* glyph;
-    Label* title;
-    Label* detail;
-    PushButton* button;
-};
-
-Head head(Widget* parent)
-{
-    Head h;
-    h.row = PageKit::row(parent, 12);
-    h.glyph = new StatusGlyph(h.row);
-    h.row->layout()->addWidget(h.glyph, 0, AlignVCenter);
-    Widget* text = PageKit::column(h.row, 2);
-    h.title = PageKit::label(text, "", TextStyle::BodyStrong);
-    h.detail = PageKit::label(text, "", TextStyle::Caption, TextRole::Secondary, true);
-    text->layout()->addWidget(h.title);
-    text->layout()->addWidget(h.detail);
-    h.row->layout()->addWidget(text, 1, AlignVCenter);
-    h.button = new PushButton("Change", PushButton::Kind::Standard, h.row);
-    h.row->layout()->addWidget(h.button, 0, AlignVCenter);
-    return h;
-}
-
-// A folder choice's row, under its radio button: the picker's button, then
-// the folder and what it holds, with a glyph.
-struct FolderRow {
-    Widget* body;
-    PushButton* pick;
-    StatusGlyph* glyph;
-    Label* line;
-};
-
-FolderRow folderRow(Widget* parent, int indent)
-{
-    FolderRow f;
-    f.body = PageKit::column(parent, 0);
-    f.body->layout()->setContentsMargins(indent, 0, 0, 0);
-    Widget* row = PageKit::row(f.body, 12);
-    f.pick = new PushButton("Choose folder", PushButton::Kind::Standard, row);
-    f.pick->setIcon(":/nibbler/icons/folder.svg");
-    row->layout()->addWidget(f.pick, 0, AlignVCenter);
-    f.glyph = new StatusGlyph(row);
-    row->layout()->addWidget(f.glyph, 0, AlignVCenter);
-    f.line = PageKit::label(row, "", TextStyle::Caption, TextRole::Secondary, true);
-    row->layout()->addWidget(f.line, 1, AlignVCenter);
-    f.body->layout()->addWidget(row);
-    return f;
-}
 
 constexpr const char* kName = "Mistral 5 Nano";
 // What the 4-bit trunk is, beside its tick: short, as the App's info texts.
@@ -101,6 +46,11 @@ MistralSetupCards::MistralSetupCards(ServerController* controller, ServerAppSett
     , m_owner(owner)
     , m_serverSource(std::make_unique<RadioGroup>())
     , m_modelSource(std::make_unique<RadioGroup>())
+    , m_trunk4(std::make_unique<SideDownloadTick>(
+          controller, SideDownload::mistralTrunk4(controller), "4-bit trunk", kTrunk4Line,
+          [controller] {
+              return std::string(controller->inspectMistralTrunk4().complete() ? "Its side file is downloaded." : "");
+          }))
 {
     m_controller->mistralServerProbed.connect(
         this, [this](const std::string& folder, const MistralCheck::ServerProbe& probe) {
@@ -176,29 +126,7 @@ MistralSetupCards::MistralSetupCards(ServerController* controller, ServerAppSett
         }
         emitChanged();
     });
-    m_controller->mistralTrunk4Progress.connect(this, [this](const ModelInstallProgress& progress) {
-        m_trunk4Line = DisplayText::trunk4Phase(progress);
-        const std::string detail = DisplayText::modelDetail(progress);
-        if (!detail.empty())
-            m_trunk4Line += " \xc2\xb7 " + detail;
-        if (m_trunk4Progress) {
-            const double fraction = DisplayText::modelFraction(progress);
-            m_trunk4Progress->setIndeterminate(fraction < 0);
-            if (fraction >= 0)
-                m_trunk4Progress->setValue(fraction);
-            m_trunk4Detail->setText(m_trunk4Line);
-        }
-    });
-    m_controller->mistralTrunk4Finished.connect(this, [this](const ModelInstallResult& result) {
-        // Failed: the tick off again, why beside it; ticked again, it
-        // tries again. A cancel is the user's own untick.
-        if (!result.ok && !result.cancelled) {
-            m_trunk4Error = result.error;
-            m_trunk4 = false;
-            m_trunk4Queued = false;
-        }
-        emitChanged();
-    });
+    m_trunk4->changed.connect(this, [this] { emitChanged(); });
     // The other jobs: a download that waited for one starts once it ends.
     const auto afterJob = [this] { Timer::singleShot(0, this, [this] { runQueued(); }); };
     m_controller->modelInstallFinished.connect(this, [afterJob](const ModelInstallResult&) { afterJob(); });
@@ -208,7 +136,21 @@ MistralSetupCards::MistralSetupCards(ServerController* controller, ServerAppSett
     // way round.
     m_controller->mistralModelFinished.connect(this, [afterJob](const ModelInstallResult&) { afterJob(); });
     m_controller->mistralTrunk4Finished.connect(this, [afterJob](const ModelInstallResult&) { afterJob(); });
-    m_controller->statusChanged.connect(this, [this](const ServerStatus&) { emitChanged(); });
+    m_controller->cascadeModelFinished.connect(this, [afterJob](const ModelInstallResult&) { afterJob(); });
+    m_controller->cascadeDraftFinished.connect(this, [afterJob](const ModelInstallResult&) { afterJob(); });
+    m_controller->cascadeInstallFinished.connect(this, [afterJob](const PackageResult&) { afterJob(); });
+    m_controller->statusChanged.connect(this, [this](const ServerStatus& status) {
+        // The update that waited for the model to be unloaded.
+        if (m_unloading && status.state != ServerState::Stopping) {
+            m_unloading = false;
+            if (status.state == ServerState::Stopped) {
+                installServer();
+                return;
+            }
+            m_serverError = status.error.empty() ? std::string("The model could not be unloaded.") : status.error;
+        }
+        emitChanged();
+    });
 }
 
 MistralSetupCards::~MistralSetupCards() = default;
@@ -328,10 +270,10 @@ Card* MistralSetupCards::buildModelCard(Widget* parent)
     m_modelChoice->layout()->addWidget(m_downloadBody);
     // The folder's choice in a row: the 4-bit trunk's tick beside it while
     // the choice is open.
-    m_folderChoiceRow = PageKit::row(m_modelChoice, 32);
-    m_modelFolderButton = new RadioButton("Use model files I already have", m_folderChoiceRow);
-    m_folderChoiceRow->layout()->addWidget(m_modelFolderButton, 0, AlignVCenter);
-    m_modelChoice->layout()->addWidget(m_folderChoiceRow);
+    Widget* folderChoice = PageKit::row(m_modelChoice, 32);
+    m_modelFolderButton = new RadioButton("Use model files I already have", folderChoice);
+    folderChoice->layout()->addWidget(m_modelFolderButton, 0, AlignVCenter);
+    m_modelChoice->layout()->addWidget(folderChoice);
     const FolderRow folder = folderRow(m_modelChoice, indent);
     m_modelFolderBody = folder.body;
     m_modelFolderPick = folder.pick;
@@ -339,21 +281,7 @@ Card* MistralSetupCards::buildModelCard(Widget* parent)
     m_modelFolderLine = folder.line;
     m_modelChoice->layout()->addWidget(m_modelFolderBody);
     card->contentLayout()->addWidget(m_modelChoice);
-    // The 4-bit trunk: its tick, what it is beside it, a bar under them
-    // while its side file downloads. In its own row while the choice is
-    // closed (placeTrunk4()).
-    m_trunk4Foot = PageKit::row(card, 0);
-    card->contentLayout()->addWidget(m_trunk4Foot);
-    m_trunk4Group = PageKit::column(m_trunk4Foot, 2);
-    Widget* tickRow = PageKit::row(m_trunk4Group, 12);
-    m_trunk4Box = new CheckBox("4-bit trunk", tickRow);
-    tickRow->layout()->addWidget(m_trunk4Box, 0, AlignVCenter);
-    m_trunk4Detail = PageKit::label(tickRow, "", TextStyle::Caption, TextRole::Secondary, true);
-    tickRow->layout()->addWidget(m_trunk4Detail, 1, AlignVCenter);
-    m_trunk4Group->layout()->addWidget(tickRow);
-    m_trunk4Progress = new ProgressBar(m_trunk4Group);
-    m_trunk4Group->layout()->addWidget(m_trunk4Progress);
-    m_trunk4Foot->layout()->addWidget(m_trunk4Group, 1);
+    m_trunk4->build(card, folderChoice);
     m_modelErrorLine = PageKit::label(card, "", TextStyle::Caption, TextRole::Critical, true);
     card->contentLayout()->addWidget(m_modelErrorLine);
 
@@ -369,10 +297,7 @@ Card* MistralSetupCards::buildModelCard(Widget* parent)
     m_downloadButton->clicked.connect(this, [this] { downloadModel(); });
     m_modelFolderPick->clicked.connect(this, [this] { chooseModelFolder(); });
     m_modelChange->clicked.connect(this, [this] { changeModel(!m_modelChanging); });
-    m_trunk4Box->toggled.connect(this, [this](bool on) {
-        if (!m_syncingTrunk4)
-            useTrunk4(on);
-    });
+
     refreshModel();
     return card;
 }
@@ -388,17 +313,16 @@ void MistralSetupCards::reset()
     forgetDiffering();
     m_sourceTouched = false;
     m_serverChanging = false;
+    m_unloading = false;
     m_modelChanging = false;
     m_queued = false;
     m_downloadPicked.clear();
     // The 4-bit trunk ticked where the kept settings use the side file the
     // setup downloads, and it is there; off otherwise, as by default.
-    m_trunk4Queued = false;
-    m_trunk4Error.clear();
     const MistralSettings kept = m_controller->mistralSettings();
     m_trunk4Kept = kept.trunk4 && !trimmed(kept.trunk4File).empty()
                 && ModelFolder::same(kept.trunk4File, m_controller->mistralTrunk4File());
-    m_trunk4 = (m_trunk4Kept && trunk4Ok()) || m_controller->mistralTrunk4InstallRunning();
+    m_trunk4->reset((m_trunk4Kept && trunk4Ok()) || m_controller->mistralTrunk4InstallRunning());
     // The folders as kept, looked at again: they may have changed since.
     m_serverFolder.clear();
     m_modelFolder.clear();
@@ -435,12 +359,12 @@ void MistralSetupCards::enterServers()
 
 bool MistralSetupCards::serverReady() const
 {
-    return serverOk() && !m_probing && !m_controller->mistralInstallRunning();
+    return serverOk() && !m_probing && !m_unloading && !m_controller->mistralInstallRunning();
 }
 
 bool MistralSetupCards::modelReady() const
 {
-    return modelOk() && !m_controller->mistralModelInstallRunning() && !m_queued && trunk4Ready();
+    return modelOk() && !m_controller->mistralModelInstallRunning() && !m_queued && m_trunk4->ready();
 }
 
 bool MistralSetupCards::busy() const
@@ -453,6 +377,8 @@ std::string MistralSetupCards::serverWaiting() const
 {
     if (m_controller->mistralInstallRunning())
         return "Wait for the Mistral 5 Nano server to finish installing.";
+    if (m_unloading)
+        return "Unloading the model for the update.";
     if (m_probing)
         return "Checking the Mistral 5 Nano server's folder.";
     if (serverOk())
@@ -483,15 +409,13 @@ std::string MistralSetupCards::modelWaiting() const
             return "Choose the folder with Mistral 5 Nano's model files.";
         return "That folder doesn't hold Mistral 5 Nano's model files: choose another.";
     }
-    if (!m_trunk4)
+    if (m_trunk4->ready())
         return {};
     if (m_controller->mistralTrunk4InstallRunning())
         return "Wait for the 4-bit side file to finish downloading.";
-    if (m_trunk4Queued)
+    if (m_trunk4->queued())
         return "The 4-bit side file's download starts once the other one is done.";
-    if (!trunk4Ok())
-        return "Tick 4-bit trunk again to download its side file, or leave it off.";
-    return {};
+    return "Tick 4-bit trunk again to download its side file, or leave it off.";
 }
 
 bool MistralSetupCards::keepFolders(std::string* error)
@@ -516,10 +440,10 @@ bool MistralSetupCards::keepFolders(std::string* error)
     // The 4-bit trunk as ticked: on with the side file downloaded; off
     // again where the setup had it on and the tick is taken away. A trunk
     // of the user's own (another file, or none) is left as it is.
-    if (m_trunk4 && trunk4Ok()) {
+    if (trunk4Ticked() && trunk4Ok()) {
         options.trunk4 = true;
         options.trunk4File = Paths::toNative(m_controller->mistralTrunk4File());
-    } else if (!m_trunk4 && m_trunk4Kept) {
+    } else if (!trunk4Ticked() && m_trunk4Kept) {
         options.trunk4 = false;
     }
     if (!(options == before)) {
@@ -592,6 +516,14 @@ void MistralSetupCards::installServer()
     m_serverError.clear();
     if (!m_controller->mistralRelease().release) {
         m_controller->fetchMistralRelease();
+        emitChanged();
+        return;
+    }
+    if (m_controller->installation().isMistral() && m_controller->serverActive()) {
+        // Windows does not let a running server's program be replaced:
+        // unloaded first, and installed once it has stopped (statusChanged).
+        m_unloading = true;
+        m_controller->stop();
         emitChanged();
         return;
     }
@@ -728,7 +660,7 @@ void MistralSetupCards::downloadModel()
 
 void MistralSetupCards::runQueued()
 {
-    if (!m_queued && !m_trunk4Queued)
+    if (!m_queued && !m_trunk4->queued())
         return;
     // The job that ended may count as running a moment past its signal
     // (its thread still on its way out): looked at again shortly.
@@ -742,108 +674,7 @@ void MistralSetupCards::runQueued()
         startDownload();
         return;
     }
-    m_trunk4Queued = false;
-    if (m_trunk4 && !trunk4Ok())
-        startTrunk4();
-    else
-        emitChanged();
-}
-
-// ---------------------------------------------------------------------
-// The 4-bit trunk
-// ---------------------------------------------------------------------
-
-bool MistralSetupCards::trunk4Ok() const
-{
-    return m_controller->inspectMistralTrunk4().complete();
-}
-
-bool MistralSetupCards::trunk4Ready() const
-{
-    return !m_trunk4 || (trunk4Ok() && !m_controller->mistralTrunk4InstallRunning() && !m_trunk4Queued);
-}
-
-void MistralSetupCards::useTrunk4(bool on)
-{
-    if (on == m_trunk4) {
-        refresh();
-        return;
-    }
-    m_trunk4 = on;
-    m_trunk4Error.clear();
-    if (!on) {
-        // Stopped: what it has is kept, for the next tick to go on from.
-        m_trunk4Queued = false;
-        if (m_controller->mistralTrunk4InstallRunning())
-            m_controller->cancelModelInstall();
-    } else if (!trunk4Ok()) {
-        // Another job first (the model's download, say): this one after
-        // it, by itself.
-        if (!m_controller->installing()) {
-            startTrunk4();
-            return;
-        }
-        m_trunk4Queued = true;
-    }
-    emitChanged();
-}
-
-void MistralSetupCards::startTrunk4()
-{
-    m_trunk4Error.clear();
-    m_trunk4Line = "Looking at the side file";
-    if (m_trunk4Progress)
-        m_trunk4Progress->setIndeterminate(true);
-    if (!m_controller->installMistralTrunk4())
-        m_trunk4Queued = true;
-    emitChanged();
-}
-
-std::string MistralSetupCards::trunk4Text() const
-{
-    return m_trunk4Detail ? m_trunk4Detail->text() : std::string();
-}
-
-void MistralSetupCards::placeTrunk4(bool inChoice)
-{
-    Widget* host = inChoice ? m_folderChoiceRow : m_trunk4Foot;
-    Widget* from = m_trunk4Group->parentWidget();
-    if (from == host)
-        return;
-    if (from && from->layout())
-        from->layout()->removeWidget(m_trunk4Group);
-    m_trunk4Group->setParent(host);
-    host->layout()->addWidget(m_trunk4Group, 1);
-}
-
-void MistralSetupCards::refreshTrunk4()
-{
-    const bool open = modelChoiceOpen();
-    placeTrunk4(open);
-    m_trunk4Foot->setVisible(!open);
-    if (m_trunk4Box->isChecked() != m_trunk4) {
-        m_syncingTrunk4 = true;
-        m_trunk4Box->setChecked(m_trunk4);
-        m_syncingTrunk4 = false;
-    }
-    const bool running = m_controller->mistralTrunk4InstallRunning();
-    m_trunk4Progress->setVisible(running);
-    if (running) {
-        m_trunk4Detail->setText(m_trunk4Line);
-        m_trunk4Detail->setTextRole(TextRole::Secondary);
-    } else if (m_trunk4Queued) {
-        m_trunk4Detail->setText("Downloads once the other download is done.");
-        m_trunk4Detail->setTextRole(TextRole::Secondary);
-    } else if (!m_trunk4Error.empty()) {
-        m_trunk4Detail->setText(m_trunk4Error);
-        m_trunk4Detail->setTextRole(TextRole::Critical);
-    } else {
-        const ModelInstaller::Status there = m_controller->inspectMistralTrunk4();
-        m_trunk4Detail->setText(std::string(kTrunk4Line)
-                                + (there.complete() ? std::string(" Its side file is downloaded.")
-                                                    : " Downloads " + DisplayText::bytes(there.bytesTotal) + " more."));
-        m_trunk4Detail->setTextRole(TextRole::Secondary);
-    }
+    m_trunk4->startQueued();
 }
 
 void MistralSetupCards::startDownload()
@@ -960,7 +791,7 @@ void MistralSetupCards::refreshServer()
     m_installButton->setIcon(lookup.release && !installing ? std::string(":/nibbler/icons/download.svg")
                                                            : std::string());
     m_installButton->setVisible(!m_controller->mistralReleaseFetching());
-    m_installButton->setEnabled(installing || !m_controller->installing());
+    m_installButton->setEnabled(installing || (!m_controller->installing() && !m_unloading));
     m_installProgress->setVisible(installing);
     m_installText->setVisible(installing);
 
@@ -1077,7 +908,7 @@ void MistralSetupCards::refreshModel()
     m_modelErrorLine->setText(m_modelError.empty() ? std::string() : "Not in place: " + m_modelError);
     m_modelErrorLine->setVisible(!m_modelError.empty() && !running);
 
-    refreshTrunk4();
+    m_trunk4->refresh(open);
 }
 
 } // namespace nibbler

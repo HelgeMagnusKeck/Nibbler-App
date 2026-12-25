@@ -352,7 +352,7 @@ bool killProcess(ProcessRef process)
 // Asks the server `pid` for its clean stop, as its stop script does: the
 // event Local\nibbler-stop-<pid> its newer servers wait on (session-local,
 // so this logon session's programs alone can set it). False where it has
-// none: an older server, or the Mistral server.
+// none: an older server of either kind.
 bool askToStop(Pid pid)
 {
     const std::wstring name = L"Local\\nibbler-stop-" + std::to_wstring(pid);
@@ -1331,7 +1331,10 @@ private:
             return;
 #endif
         if (c.program) {
-            launchChild(c, launch(*c.program), c.program->commandForLog);
+            ServerProgram program = *c.program;
+            if (program.resolve)
+                program.resolve(program);
+            launchChild(c, launch(program), program.commandForLog);
             return;
         }
 

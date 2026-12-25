@@ -685,7 +685,7 @@ std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& lim
             return item.id == id && item.status == Status::Failed;
         });
     };
-    if (!failed("memory") && !failed("gpuShare"))
+    if (limits.pinnedTables && !failed("memory") && !failed("gpuShare"))
         items.push_back(ServerMemory::check(ServerMemory::fromPc(facts), sixtyFourGb(items)
                                                                               ? ServerMemory::sixtyFourGbSettings()
                                                                               : ServerSettings()));
@@ -853,7 +853,7 @@ std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& lim
     const bool memoryFailed = std::any_of(items.begin(), items.end(), [](const PcCheckItem& check) {
         return check.id == "memory" && check.status == Status::Failed;
     });
-    if (!memoryFailed)
+    if (limits.pinnedTables && !memoryFailed)
         items.push_back(ServerMemory::check(ServerMemory::fromPc(facts), sixtyFourGb(items)
                                                                               ? ServerMemory::sixtyFourGbSettings()
                                                                               : ServerSettings()));
@@ -970,14 +970,25 @@ bool sixtyFourGb(const std::vector<PcCheckItem>& items)
     });
 }
 
+PcCheckLimits cascadeLimits()
+{
+    PcCheckLimits limits;
+    limits.minMemoryGB = limits.experimentalMemoryGB;
+    // About 20 GB of the GPU's memory, and its model's files.
+    limits.minShareGB = limits.minShareGB > 0 ? 24 : 0;
+    limits.minDiskGB = 24;
+    limits.pinnedTables = false;
+    return limits;
+}
+
 void runAsync(Object* context, const ServerLayout& target, int64_t modelBytesPresent,
-              std::function<void(std::vector<PcCheckItem>)> done)
+              std::function<void(std::vector<PcCheckItem>)> done, const PcCheckLimits& limits)
 {
     std::shared_ptr<const bool> alive = context ? context->lifetime() : nullptr;
-    checkThreads().start([alive, target, modelBytesPresent, done = std::move(done)] {
+    checkThreads().start([alive, target, modelBytesPresent, limits, done = std::move(done)] {
 #ifdef _WIN32
         const std::string vcRuntime = ServerInstallation::inspect(target).vcRuntime;
-        std::vector<PcCheckItem> items = evaluate(gather(target, modelBytesPresent, vcRuntime));
+        std::vector<PcCheckItem> items = evaluate(gather(target, modelBytesPresent, vcRuntime), limits);
 #else
         // What the installed server needs; the installer's defaults
         // before one is installed.
@@ -985,7 +996,7 @@ void runAsync(Object* context, const ServerLayout& target, int64_t modelBytesPre
         PcFacts facts = gather(target, modelBytesPresent, {});
         facts.cudaNeeded = installed.cuda;
         facts.glibcNeeded = installed.glibc;
-        std::vector<PcCheckItem> items = evaluate(facts);
+        std::vector<PcCheckItem> items = evaluate(facts, limits);
 #endif
         MainThread::post([alive, done, items = std::move(items)]() mutable {
             if (alive && !*alive)

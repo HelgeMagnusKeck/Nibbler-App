@@ -6,7 +6,10 @@
 // as Windows 11 Settings' Home.
 
 #include "SettingsForm.h"
+#include "server/MistralServer.h"
 #include "ui/Widget.h"
+
+#include <array>
 
 namespace nibbler {
 
@@ -61,8 +64,9 @@ class UiInterfaceSettings;
 //   +------------------------------------------------------------------+
 //   +- Models ---------------------------------------------------------+
 //   | Active model Qwen4-35B-A3B           [Switch to Mistral 5 Nano] |
-//   |           (the switch while both are there)                      |
+//   |           (a switch for each other one that is there)            |
 //   | Mistral 5 Nano  its folder, or what it is          [Add] [Remove] |
+//   | Nemotron Cascade-3  the same              [Add, Settings] [Remove] |
 //   +------------------------------------------------------------------+
 //   +- Setup ----------------------------------------------------------+
 //   | Load the model whenever Nibbler starts                   Off [o] |
@@ -70,12 +74,14 @@ class UiInterfaceSettings;
 //   +------------------------------------------------------------------+
 //
 // With the Mistral 5 Nano server the one that runs, the Server card shows
-// its version, address and folder; the Qwen server's own rows -- its
-// release's update, the side file and the W4 file -- are left out. The
+// its version, address and folder, as the Nemotron Cascade-3 one's does,
+// and the update where its program is in Nibbler's own folder for it (one in
+// a folder of the user's is the user's to update); the Qwen server's own
+// rows -- the side file and the W4 file -- are left out. The
 // Network part is the active server's: the Qwen server's settings.json, or
-// the Mistral server's options in Nibbler's own settings (its settings
-// page has no network rows), with the Mistral server's checks (a port of
-// its own) and its options greyed where its --help does not list them.
+// the other servers' options in Nibbler's own settings (their settings
+// pages have no network rows), with their own checks (a port of their own)
+// and options greyed where the server's --help does not list them.
 class HomePage : public Widget
 {
 public:
@@ -98,6 +104,11 @@ public:
     Signal<> w4FileRequested;
     // "Add" beside Mistral 5 Nano: its setup, beside the Qwen server.
     Signal<> addMistralRequested;
+    // "Add" beside Nemotron Cascade-3, or "Repair" where what Nibbler
+    // installed of it is not all there: its setup.
+    Signal<> addCascadeRequested;
+    // "Settings" beside it, or the user's folders to be put right: its page.
+    Signal<> cascadeRequested;
 
 protected:
     void showEvent() override;
@@ -107,9 +118,11 @@ private:
     void refresh(const ServerStatus& status);
     void refreshCache();
     void refreshApp();
-    // The Models card: which runs, the switch, the Mistral server added or
-    // not.
+    // The Models card: which runs, the switches, the Mistral and Cascade
+    // servers added or not.
     void refreshModels();
+    // The Cascade server set up, or one of its folders at least.
+    bool cascadeKept() const;
     // The Server card's Network part: the active server's network keys,
     // saved from here (the settings pages leave them as they are kept).
     void buildNetwork(class CardBuilder& card);
@@ -162,17 +175,22 @@ private:
     ToggleSwitch* m_loadOnStart;
     // Models.
     Label* m_running = nullptr;
-    PushButton* m_switch = nullptr;
+    // One for each kind, in ServerKinds::kAll's order.
+    std::array<PushButton*, ServerKinds::kAll.size()> m_switches {};
     Label* m_mistralLine = nullptr;
     PushButton* m_mistralAdd = nullptr;
     PushButton* m_mistralRemove = nullptr;
     std::string m_modelsError;
+    Label* m_cascadeLine = nullptr;
+    PushButton* m_cascadeOpen = nullptr;
+    PushButton* m_cascadeRemove = nullptr;
+    std::string m_cascadeError;
     // Network: what is saved, what is typed; the rows' controls and the
     // lines under their names (a problem replaces a line's note).
     SettingsForm m_netSaved;
     SettingsForm m_netForm;
-    // Whose they are: the Mistral server's, else the Qwen server's.
-    bool m_netMistral = false;
+    // Whose they are.
+    ServerKind m_netKind = ServerKind::Qwen;
     ExpanderHeader* m_netHead = nullptr;
     TextField* m_port = nullptr;
     ToggleSwitch* m_lan = nullptr;

@@ -13,8 +13,9 @@ few clicks, loads and unloads the model, and shows how fast it works.
 
 **The setup.** The first start opens the window on a wizard, at a fixed
 size: it cannot be resized or maximised until the setup is done. Its
-first step, *Choose models*, takes Qwen4-35B-A3B, Mistral 5 Nano or both
-(see "Two servers" below); with Qwen alone the steps after it are:
+first step, *Choose models*, takes Qwen4-35B-A3B, Mistral 5 Nano and
+Nemotron Cascade-3, one or more (see "Two servers" and "The third server"
+below); with Qwen alone the steps after it are:
 
 1. *This PC*: what the server needs, checked: Windows on Arm, the NVIDIA
    GPU (compute capability 12.1) and its driver (616.41 or later), 120 GB
@@ -107,11 +108,11 @@ first step, *Choose models*, takes Qwen4-35B-A3B, Mistral 5 Nano or both
 
 **A stop.** `ServerProcess` asks the server for its clean stop first,
 as its stop scripts do: on Windows it sets the event
-`Local\nibbler-stop-<pid>` the newer Qwen servers (master of
-2026-12-24) wait on, on Linux it sends SIGTERM; the server ends its
-requests and, with `kvDiskDir`, writes the conversations it keeps. It is
-killed where it has no such event (older servers, the Mistral server)
-or has not ended within 30 s (`ServerProcess::kCleanStopSeconds`); the
+`Local\nibbler-stop-<pid>` the newer servers wait on (Qwen's of
+2026-12-24, the Mistral one of 2026-12-25), on Linux it sends SIGTERM;
+the server ends its requests and, with `kvDiskDir`, writes the
+conversations it keeps. It is killed where it has no such event (older
+servers) or has not ended within 30 s (`ServerProcess::kCleanStopSeconds`); the
 wait runs on the object's worker thread, never the window's. A closing
 application stops no server, so it waits for none.
 
@@ -507,7 +508,7 @@ server", "Mistral 5 Nano server" and "package and model" parts.
     at least one. The first start ticks Qwen; Home's *Run the setup again*
     ticks what is installed (`restart()`); Home's "Add" opens it with
     Mistral ticked beside an installed Qwen
-    (`NibblerApp::showSetup(qwen, mistral)`). The Qwen server's steps work
+    (`NibblerApp::showSetup(qwen, mistral, cascade)`). The Qwen server's steps work
     on the Qwen installation, so Next switches the active model to Qwen
     where it is ticked (Cancel puts the one from before back).
   - *This PC:* as above; with Mistral ticked, a note that it needs a 64 GB
@@ -608,7 +609,13 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   from RAM, only with sparse experts; its row's memory line is the plan's
   `pinnedExperts`); and `copyCorpusMib` (`--copy-corpus`, 0 to 4096 MiB,
   only with copy drafts; off by default, as the Qwen server's: a
-  request's speed can tell one user of another's text).
+  request's speed can tell one user of another's text). And of 2026-12-25,
+  off by default and only with the conversation cache: `kvDiskDir`
+  (`--kv-disk-dir`), the folder a clean stop writes the cached
+  conversations to; the page's switch takes `kv-disk-mistral` under the
+  default root (`ServerLayout::defaultMistralKvDiskDir()`), or the folder
+  the settings already name; and `kvDiskGib` (`--kv-disk-gib`, 1 to 1024,
+  empty the server's 8), the most it holds.
 - *Switch.* `ServerController::switchTo()` stops the server that runs and
   starts the other, and makes it the active model from then on (the next
   start goes by it). The tray flyout shows a line with the model that runs
@@ -616,12 +623,15 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   has the switch ("Active model") and adds or removes the Mistral server (removing only
   forgets its folders). With the Mistral server active, the settings'
   item (Model) shows `MistralSettingsPage`, and the Model view leaves the
-  navigation; release updates, models.json, W4 and the memory preview do
-  not apply.
+  navigation; models.json and W4 do not apply. Its updates are looked for
+  as Qwen's where the application installed it (see the third server's
+  *Updates*).
 - *Tests.* `tests/fake_nibbler` acts as the Mistral server with
   `FAKE_NIBBLER_HELP=nano` or a file `fake-nano` beside it
   (`nano-pool`, a file saying `pool`: the server of 2026-12-24, with
-  `--kv-pool`, `--experts-host-gib` and `--copy-corpus`);
+  `--kv-pool`, `--experts-host-gib` and `--copy-corpus`; `nano-kvdisk`,
+  `kvdisk`: the server of 2026-12-25, with `--kv-disk-dir`,
+  `--kv-disk-gib` and the clean stop);
   `tests/TwoServers.h` sets up both servers with it.
   `tst_mistralserver`, `tst_mistralpages` and `tst_flyoutview` use it.
   `tst_mistralpages` covers the Choose step (none, Qwen, Mistral, both),
@@ -647,6 +657,119 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   (`NIBBLER_E2E_MISTRAL_TRUNK4`: the calibrated side file, which turns the
   4-bit trunk on). It loads the model: run that program alone, through the
   GPU lock.
+
+### The third server: Nemotron Cascade-3
+
+A third kind of server (`ServerKind::Cascade`), made as the Mistral one
+is: `src/server/CascadeServer.*`, `src/app/CascadeSettingsPage.*`
+and `src/app/CascadeSetupCards.*`, and in `ServerController` the "Nemotron
+Cascade-3 server" and "server's model" parts. The options kept as JSON are read and written by
+`src/server/KeptSettings.h`, shared with `MistralSettings`: a key this
+version does not know, a newer application's, stays through a save
+(`others`); one retired on purpose is dropped (`Reader::retire()`).
+
+- *The setup.* A card beside the other two in every step
+  (`CascadeSetupCards`). The server's latest release is downloaded and
+  installed as Mistral's is (`CascadeRelease`: a program-only package
+  `Nibbler-Cascade-<version>-win-arm64.zip` of
+  `Nibbler-Nemotron-Labs-Cascade-3-30B-A3B`, into `cascadeRoot()`), or a
+  folder the user has is used; without a public release the card says so
+  and takes the folder. The model is downloaded as Mistral's is, or a folder
+  used where it is. The folders are kept at the Models step's Next. "Add"
+  on Home's Models card opens the setup with it ticked, and Qwen where
+  that is the active model. Two models' cards fit the setup's window; with
+  all three the Servers and Models steps scroll (`SetupPage::m_stepArea`).
+  Once it is set up, its page changes the folders too. Where the settings
+  know no Cascade server but one lies in `cascadeRoot()`
+  (`cascadeLeftHere()`: a profile started anew), Home says so and the setup
+  takes it, and the model in `cascadeOwnModelFolder()`, instead of
+  downloading them. With it alone ticked, *This PC* is checked for what it
+  needs (`PcCheck::cascadeLimits()`: 60 GB of memory, a 24 GB share, 24 GB
+  of disk, no pinned tables). *Done* says by the server's own plan whether
+  the active model fits (`checkOwnMemory()`, `ownMemoryPlan()`; the Mistral
+  server's too), or that this server can't say.
+- *What is checked.* A server is this one when its `--help` names
+  Cascade-3 (the first line of the newer ones does); a model folder has a
+  `config.json` of the NemotronH architecture, `tokenizer.json` and every
+  shard its index names; a draft model's a `config.json` with
+  `dflash_config` and this model's vocabulary, and a `.safetensors` file
+  (`CascadeCheck::drafterProblem()`).
+- *Its model.* `CascadeModel`:
+  `Xylolabs/Nemotron-Labs-Cascade-3-30B-A3B-NVFP4` at a fixed commit,
+  public, not gated: config.json, tokenizer.json, the index and five
+  shards, 20.95 GB, each with its size and SHA-256. Its own folder is
+  `<cascadeRoot>/models/cascade-3`, `cascadeRoot()` being
+  `Nibbler-Cascade` beside the Qwen server's installation.
+- *Its draft model* (`--drafter-dir`, off by default).
+  `CascadeModel::draftManifest()`:
+  `latencylabs/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2` at a fixed commit,
+  public, not gated: config.json, the licence with its notice and
+  model.safetensors, 822,985,322 bytes, each with its size and SHA-256.
+  Downloaded (`ServerController::installCascadeDraft()`) into a folder of
+  its own, `<cascadeRoot>/models/cascade-3-dflash2`, or a folder of the
+  user's used where it is. The same two ways in as the Mistral server's
+  4-bit side file, by the same code (`src/app/SideDownload.*`: the button of
+  a settings page's row and the tick of a setup's card; in `ServerController`
+  `installBeside()`): the *Draft model folder* row's *Download*, which on
+  its end fills the folder and turns the draft model on in the form, and
+  the tick *Draft model* on the setup's model card (off to begin with; left
+  out where the server of the step before does not take one). One already
+  in that folder, or beside the model's folder
+  (`CascadeCheck::drafterBeside()`), is offered with *Use it*, and the
+  setup's tick takes it, instead of a download.
+- *Options.* The context (up to 262,144), `--thinking-loop`,
+  `--answer-room`, `--alias` and the network's on Home go to every server;
+  the rest only to one whose `--help` lists them (`CascadeFlags`): `--slots`,
+  `--snapshots`, `--snap-stride`, `--host-cache-gib`,
+  `--unknown-calls-as-text`, `--no-kv8`, `--no-copy`, `--copy-wide`,
+  `--drafter-dir`, `--prompt-4bit`, `--prompt-chunk` and `--warm-hold`. Version 0.4.12 lists
+  the Qwen server's options too and ignores them: it is told by
+  `--tables-gpu`, and only what it acts on is taken from its list
+  (`CascadeCheck::actedOn()`). A start before the options are known asks the
+  program first, on the start's own thread (`ServerProgram::resolve`).
+- *Requests at once* (`slots`, 1, 2, 4 or 8, one by default). The row shows
+  only where the server lists `--slots`; one that does not answers one
+  request at a time, and what the application counts with is then one,
+  whatever the settings say (`takeOver()` in `ServerController.cpp`). Each
+  request has a conversation cache of its own, so the row's line is what
+  those beyond the first take (`MemoryCost::MoreRequests`).
+- *Its page.* As the Mistral one's: Folders, Memory, Configuration,
+  Performance. A row whose option the server does not take is greyed and
+  says so. The Memory card shows the server's `--plan` for the form, "After
+  Save" with the marks of now, a line of what each setting takes, less
+  context where less fits, the server's advice where it does not fit, and
+  on a PC with 64 GB the range of the GPU's share that does
+  (`MemoryPreview`, `MemoryView`); a server without `--plan` gets one line
+  instead. The plan is asked while the page is on show, with the port of the
+  server that runs, whichever it is, which the plan then counts as stopped.
+- *Updates.* `updatable()`: the active server's program lies in the
+  application's own folder for it; one in a folder of the user's is the
+  user's to update. Home's button and bar, and the look at the start and
+  after a switch, go by the active server's release (`checkForUpdate()`,
+  `updateAvailable()`, `updateVersion()`), the Mistral server's as well. The
+  update unloads the model first and loads it again.
+- *Port.* 8087 by default, not the server's own 8086, which is the Mistral
+  server's here; each of the two refuses the other's and Qwen's.
+- *Tests.* `tst_cascadeserver`, and the last cases of `tst_mistralpages`
+  (its page's memory, speed options and older server, the setup with it
+  alone, its server and model downloaded, its download in its turn, one left
+  on the PC, the update from Home, all three models;
+  `cascadeScreenshots`, `cascadeLeftHereScreenshot` and
+  `cascadeSetupScreenshots` draw them with `NIBBLER_WIZARD_SHOTS`);
+  the stand-in acts as it with `FAKE_NIBBLER_HELP=cascade` or a file
+  `fake-cascade` beside it: empty, version 0.4.12; `cascade-plan`, a file
+  saying `plan`: the server after it, with a plan and its options;
+  `cascade-draft`, `draft`: with `--copy-wide`, `--drafter-dir` and
+  `--prompt-4bit` as well;
+  `cascade-slots`, `slots`: with `--slots` too. The draft model's download
+  goes to a loopback Hugging Face with a small one
+  (`ServerController::setCascadeDraftManifest`); `cascadeDraftScreenshots`
+  draws its row, its tick and the requests at once in both colour schemes.
+  The case `theRealServerLoadsAnswersAndUnloads`
+  loads the real one, only where `NIBBLER_E2E_CASCADE_SERVER` and
+  `NIBBLER_E2E_CASCADE_MODEL` name its folders, and once more with the
+  draft model in `NIBBLER_E2E_CASCADE_DRAFT` where that is set: alone,
+  through the GPU lock.
 
 ## Requirements
 
@@ -702,6 +825,9 @@ Everything else is vendored.
 | `tests/` | Unit tests, one executable per `tst_*.cpp`, on `tests/NibblerTest.h` |
 
 ## The benchmark's groups
+
+Each model has its own results on the page while the application runs: a
+switch of the active model shows that one's (`BenchmarkPage::showKind()`).
 
 `BenchmarkPage` shows a card for each `BenchmarkGroup` (`src/server/Benchmark.h`):
 Writing code (the C++ / C# / JS tasks), **Writing prose**, **Files with line
@@ -923,12 +1049,13 @@ In `%APPDATA%\Nibbler` (on Linux `~/.config/nibbler`, or
   load took, for the next one's progress bar), and `serverOptions` and
   `serverOptionsOf`: the options the installed `nibbler.exe` takes, and
   which program said so (its version, size and time);
-  `Settings/Server/kind` (`qwen`, the default, or `mistral`: the server
-  the app runs) and the Mistral 5 Nano server's
+  `Settings/Server/kind` (`qwen`, the default, `mistral` or `cascade`: the
+  server the app runs) and the Mistral 5 Nano server's
   `Settings/Mistral/serverFolder`, `modelFolder`, `options` (its start
   options as JSON, only those that differ from the defaults),
   `serverOptions` and `serverOptionsOf` (its version and options, and
-  which program said so) and `loadMilliseconds`; and
+  which program said so) and `loadMilliseconds`, and the same six under
+  `Settings/Cascade/` for the Nemotron Cascade-3 server; and
   `Settings/UiInterface/checkUpdatesOnStart` (1 by default: whether the
   application asks GitHub for a newer version of itself when it starts),
   `Settings/UiInterface/flyoutGraph` (the tray flyout's graph: 0 the

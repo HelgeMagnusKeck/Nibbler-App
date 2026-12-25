@@ -28,12 +28,14 @@
 #include "widgets/CheckBox.h"
 #include "widgets/Label.h"
 #include "widgets/PushButton.h"
+#include "widgets/XyChart.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -1546,6 +1548,69 @@ NIBBLER_TEST_CASE(aSkippedRowSaysWhyAndStaysOutOfTheAverage)
             average = static_cast<Label*>(parts[0])->text();
     }
     NIBBLER_COMPARE(average, std::string("33,333"));
+}
+
+// Each model has its own results: a switch puts them away and shows the
+// other one's, none yet; the switch back brings them again, their chart
+// with them. The stand-in answers on the Cascade server's port.
+NIBBLER_TEST_CASE(eachModelKeepsItsOwnResults)
+{
+    using nibbler::test::runUntil;
+    LoopbackHttpServer server(contextServer());
+    nibbler::test::TwoServers two;
+    NIBBLER_VERIFY(two.ready && two.setUpCascade());
+    two.setUpMistral();
+    two.settings.server()->setServerKind("cascade");
+    ServerController controller(two.settings.server());
+    CascadeSettings settings = controller.cascadeSettings();
+    settings.port = server.port();
+    settings.ctx = 262144;
+    NIBBLER_VERIFY(controller.saveCascadeSettings(settings));
+    NIBBLER_COMPARE(controller.servingPort(), server.port());
+    BenchmarkPage page(&controller);
+    CheckBox* reading = boxNamed(&page, "Prefill: reading a long prompt");
+    CheckBox* small = boxNamed(&page, "Read 4K tokens of code");
+    NIBBLER_VERIFY(reading && small);
+    if (!reading || !small)
+        return;
+    reading->setChecked(false);
+    small->setChecked(true);
+    PushButton* start = nullptr;
+    for (Widget* child : reading->parentWidget()->children())
+        if (auto* button = dynamic_cast<PushButton*>(child))
+            start = button;
+    NIBBLER_VERIFY(start && runUntil([&] { return start->isEnabled(); }, 10000));
+    start->clicked.emit();
+    const auto done = [&] {
+        const std::vector<std::string> texts = labelsUnder(&page);
+        return std::any_of(texts.begin(), texts.end(),
+                           [](const std::string& t) { return t.rfind("Done: 1 test in ", 0) == 0; });
+    };
+    NIBBLER_VERIFY(runUntil(done, 20000));
+    const auto row = [&] { return labelsUnder(small->parentWidget()->parentWidget()); };
+    NIBBLER_VERIFY(hasText(row(), "33,333 tok/s"));
+    const auto points = [&] {
+        std::size_t count = 0;
+        const std::function<void(Widget*)> look = [&](Widget* w) {
+            if (auto* chart = dynamic_cast<XyChart*>(w))
+                for (const auto& series : chart->data().points)
+                    count += series.size();
+            for (Widget* child : w->children())
+                look(child);
+        };
+        look(&page);
+        return count;
+    };
+    const std::size_t drawn = points();
+
+    NIBBLER_VERIFY(controller.setKind(ServerKind::Mistral));
+    NIBBLER_VERIFY(!hasText(row(), "33,333 tok/s"));
+    NIBBLER_VERIFY(!done());
+    NIBBLER_COMPARE(points(), std::size_t(0));
+    NIBBLER_VERIFY(controller.setKind(ServerKind::Cascade));
+    NIBBLER_VERIFY(hasText(row(), "33,333 tok/s"));
+    NIBBLER_VERIFY(done());
+    NIBBLER_COMPARE(points(), drawn);
 }
 
 // The page's offer for the application's own server goes by the context it

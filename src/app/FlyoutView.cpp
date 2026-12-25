@@ -383,18 +383,31 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
     m_controller->statsUpdated.connect(this, [this](const ServerStats&) { refresh(); });
     m_controller->installationChanged.connect(this, [this] { refresh(); });
     m_controller->kindChanged.connect(this, [this] { refresh(); });
-    m_controller->modelInstallProgress.connect(this, [this](const ModelInstallProgress& p) {
-        showInstallProgress(DisplayText::modelPhase(p), DisplayText::modelFraction(p));
-    });
-    m_controller->serverInstallProgress.connect(this, [this](const PackageProgress& p) {
-        showInstallProgress(DisplayText::packagePhase(p), DisplayText::packageFraction(p));
-    });
-    m_controller->modelInstallFinished.connect(this, [this](const ModelInstallResult&) {
-        showInstallProgress({}, -1);
-    });
-    m_controller->serverInstallFinished.connect(this, [this](const PackageResult&) {
-        showInstallProgress({}, -1);
-    });
+    // The setup's jobs, whichever model's.
+    for (Signal<ModelInstallProgress>* job : { &m_controller->modelInstallProgress,
+                                               &m_controller->mistralModelProgress,
+                                               &m_controller->mistralTrunk4Progress,
+                                               &m_controller->cascadeModelProgress,
+                                               &m_controller->cascadeDraftProgress })
+        job->connect(this, [this](const ModelInstallProgress& p) {
+            showInstallProgress(DisplayText::modelPhase(p), DisplayText::modelFraction(p));
+        });
+    for (Signal<PackageProgress>* job : { &m_controller->serverInstallProgress,
+                                          &m_controller->mistralInstallProgress,
+                                          &m_controller->cascadeInstallProgress })
+        job->connect(this, [this](const PackageProgress& p) {
+            showInstallProgress(DisplayText::packagePhase(p), DisplayText::packageFraction(p));
+        });
+    for (Signal<ModelInstallResult>* job : { &m_controller->modelInstallFinished,
+                                             &m_controller->mistralModelFinished,
+                                             &m_controller->mistralTrunk4Finished,
+                                             &m_controller->cascadeModelFinished,
+                                             &m_controller->cascadeDraftFinished })
+        job->connect(this, [this](const ModelInstallResult&) { showInstallProgress({}, -1); });
+    for (Signal<PackageResult>* job : { &m_controller->serverInstallFinished,
+                                        &m_controller->mistralInstallFinished,
+                                        &m_controller->cascadeInstallFinished })
+        job->connect(this, [this](const PackageResult&) { showInstallProgress({}, -1); });
 
     refresh();
 }
@@ -442,10 +455,10 @@ void FlyoutView::updateRoutes()
 {
     if (!m_grid)
         return;
-    // The Mistral server has no routes: its graph is the speeds', whatever
+    // Only the Qwen server has routes: the others' graph is the speeds', whatever
     // was chosen for the Qwen server's.
-    const bool gridShown = m_graph == Graph::Experts && !m_controller->installation().isMistral();
-    m_chart->setPlotClickable(!m_controller->installation().isMistral());
+    const bool gridShown = m_graph == Graph::Experts && m_controller->installation().isQwen();
+    m_chart->setPlotClickable(m_controller->installation().isQwen());
     m_chart->setPlotWidgetShown(gridShown);
     const bool wanted = gridShown && m_grid->isVisible();
     if (wanted == m_routesWanted)

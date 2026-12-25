@@ -1,6 +1,7 @@
 #include "MistralServer.h"
 
 #include "ConsoleProgram.h"
+#include "KeptSettings.h"
 #include "ModelInstaller.h"
 #include "ServerLayout.h"
 #include "core/utils/Paths.h"
@@ -28,121 +29,45 @@ using OrderedJson = nlohmann::ordered_json;
 
 const char* ServerKinds::key(ServerKind kind)
 {
-    return kind == ServerKind::Mistral ? "mistral" : "qwen";
+    switch (kind) {
+    case ServerKind::Mistral:
+        return "mistral";
+    case ServerKind::Cascade:
+        return "cascade";
+    case ServerKind::Qwen:
+        break;
+    }
+    return "qwen";
 }
 
 ServerKind ServerKinds::fromKey(std::string_view key)
 {
-    return toLower(std::string(key)) == "mistral" ? ServerKind::Mistral : ServerKind::Qwen;
+    const std::string lower = toLower(std::string(key));
+    for (const ServerKind kind : kAll)
+        if (lower == ServerKinds::key(kind))
+            return kind;
+    return ServerKind::Qwen;
 }
 
 const char* ServerKinds::modelName(ServerKind kind)
 {
-    return kind == ServerKind::Mistral ? "Mistral 5 Nano" : "Qwen4-35B-A3B";
+    switch (kind) {
+    case ServerKind::Mistral:
+        return "Mistral 5 Nano";
+    case ServerKind::Cascade:
+        return "Nemotron Cascade-3";
+    case ServerKind::Qwen:
+        break;
+    }
+    return "Qwen4-35B-A3B";
 }
 
 // ---------------------------------------------------------------------
 // MistralSettings
 // ---------------------------------------------------------------------
 
-namespace {
-
-// Each setting once, for the file both ways: its key, how to write it where
-// it is not the default, and how to read it.
-struct Reader {
-    const Json& object;
-    std::string* warning;
-
-    void warn(const char* key)
-    {
-        if (warning)
-            *warning += (warning->empty() ? "" : ", ") + std::string(key);
-    }
-    // Missing or null: as it is.
-    const Json* find(const char* key)
-    {
-        const auto it = object.find(key);
-        if (it == object.end() || it->is_null())
-            return nullptr;
-        return &*it;
-    }
-    void read(const char* key, int& value)
-    {
-        if (const Json* j = find(key)) {
-            if (j->is_number_integer())
-                value = j->get<int>();
-            else
-                warn(key);
-        }
-    }
-    void read(const char* key, std::optional<int>& value)
-    {
-        if (const Json* j = find(key)) {
-            if (j->is_number_integer())
-                value = j->get<int>();
-            else if (j->is_string() && j->get<std::string>() == "auto")
-                value.reset();
-            else
-                warn(key);
-        }
-    }
-    void read(const char* key, bool& value)
-    {
-        if (const Json* j = find(key)) {
-            if (j->is_boolean())
-                value = j->get<bool>();
-            else
-                warn(key);
-        }
-    }
-    void read(const char* key, std::string& value)
-    {
-        if (const Json* j = find(key)) {
-            if (j->is_string())
-                value = j->get<std::string>();
-            else
-                warn(key);
-        }
-    }
-    void read(const char* key, std::vector<std::string>& value)
-    {
-        if (const Json* j = find(key)) {
-            if (!j->is_array()) {
-                warn(key);
-                return;
-            }
-            std::vector<std::string> list;
-            for (const Json& item : *j) {
-                if (!item.is_string()) {
-                    warn(key);
-                    return;
-                }
-                list.push_back(item.get<std::string>());
-            }
-            value = std::move(list);
-        }
-    }
-};
-
-template <typename T>
-void put(OrderedJson& out, const char* key, const T& value, const T& defaultValue)
-{
-    if (value != defaultValue)
-        out[key] = value;
-}
-
-void put(OrderedJson& out, const char* key, const std::optional<int>& value, const std::optional<int>& defaultValue)
-{
-    if (value == defaultValue)
-        return;
-    // Unset against a set default: said as the server's own choice.
-    if (value)
-        out[key] = *value;
-    else
-        out[key] = "auto";
-}
-
-} // namespace
+using KeptSettings::Reader;
+using KeptSettings::put;
 
 std::string MistralSettings::toJson() const
 {
@@ -178,6 +103,8 @@ std::string MistralSettings::toJson() const
     put(out, "cache", cache, d.cache);
     put(out, "snapshots", snapshots, d.snapshots);
     put(out, "snapStride", snapStride, d.snapStride);
+    put(out, "kvDiskDir", kvDiskDir, d.kvDiskDir);
+    put(out, "kvDiskGib", kvDiskGib, d.kvDiskGib);
     put(out, "promptChunk", promptChunk, d.promptChunk);
     put(out, "promptBudget", promptBudget, d.promptBudget);
     put(out, "alias", alias, d.alias);
@@ -192,6 +119,7 @@ std::string MistralSettings::toJson() const
     put(out, "imageFetchPrivate", imageFetchPrivate, d.imageFetchPrivate);
     put(out, "imageSize", imageSize, d.imageSize);
     put(out, "imageCacheMib", imageCacheMib, d.imageCacheMib);
+    KeptSettings::putOthers(out, others);
     return out.dump();
 }
 
@@ -240,6 +168,9 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("cache", s.cache);
     r.read("snapshots", s.snapshots);
     r.read("snapStride", s.snapStride);
+    r.read("kvDiskDir", s.kvDiskDir);
+    s.kvDiskDir = trimmed(s.kvDiskDir);
+    r.read("kvDiskGib", s.kvDiskGib);
     r.read("promptChunk", s.promptChunk);
     r.read("promptBudget", s.promptBudget);
     r.read("alias", s.alias);
@@ -254,6 +185,8 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("imageFetchPrivate", s.imageFetchPrivate);
     r.read("imageSize", s.imageSize);
     r.read("imageCacheMib", s.imageCacheMib);
+    r.retire("k8Tma");
+    s.others = r.others();
     if (warning && !wrong.empty())
         *warning = "not as the setting takes it, the default used: " + wrong;
     return s;
@@ -319,7 +252,7 @@ bool validBlocks(const std::string& text)
 
 } // namespace
 
-std::vector<MistralProblem> mistralProblems(const MistralSettings& s, int qwenPort)
+std::vector<MistralProblem> mistralProblems(const MistralSettings& s, int qwenPort, int cascadePort)
 {
     using namespace MistralLimits;
     std::vector<MistralProblem> out;
@@ -328,6 +261,8 @@ std::vector<MistralProblem> mistralProblems(const MistralSettings& s, int qwenPo
         add("port", "A port is a number from 1 to 65535.");
     else if (qwenPort > 0 && s.port == qwenPort)
         add("port", format("Port %d is the Qwen server's. Each server needs a port of its own.", s.port));
+    else if (cascadePort > 0 && s.port == cascadePort)
+        add("port", format("Port %d is the Cascade server's. Each server needs a port of its own.", s.port));
     if (s.ctx < kCtxMin || s.ctx > kCtxMax)
         add("ctx", "The context takes " + range(kCtxMin, kCtxMax) + " tokens.");
     if (s.slots < kSlotsMin || s.slots > kSlotsMax)
@@ -358,6 +293,8 @@ std::vector<MistralProblem> mistralProblems(const MistralSettings& s, int qwenPo
         add("snapshots", "Snapshots per request: " + range(0, kSnapshotsMax) + ".");
     if (s.snapStride < 0 || s.snapStride > kSnapStrideMax)
         add("snapStride", "The snapshot stride takes " + range(0, kSnapStrideMax) + " tokens (0: off).");
+    if (s.kvDiskGib && (*s.kvDiskGib < kKvDiskGibMin || *s.kvDiskGib > kKvDiskGibMax))
+        add("kvDiskGib", "The disk space takes " + range(kKvDiskGibMin, kKvDiskGibMax) + " GiB.");
     if (s.promptChunk < 0 || s.promptChunk > kPromptRowsMax)
         add("promptChunk", "Prompt rows per pass: " + range(0, kPromptRowsMax) + " (0: the engine's).");
     if (s.promptBudget < 0 || s.promptBudget > kPromptRowsMax)
@@ -432,6 +369,11 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--snap-stride", { std::to_string(s.snapStride) });
     if (s.cache && s.snapshots)
         add("--snapshots", { std::to_string(*s.snapshots) });
+    if (s.cache && !s.kvDiskDir.empty()) {
+        add("--kv-disk-dir", { Paths::toNative(s.kvDiskDir) });
+        if (s.kvDiskGib)
+            add("--kv-disk-gib", { std::to_string(*s.kvDiskGib) });
+    }
     if (s.promptChunk > 0)
         add("--prompt-chunk", { std::to_string(s.promptChunk) });
     if (s.promptBudget > 0)
@@ -668,6 +610,14 @@ MistralCheck::ModelCheck MistralCheck::checkModel(const std::string& picked)
         return check;
     }
 
+    checkShards(check);
+    return check;
+}
+
+void MistralCheck::checkShards(ModelCheck& check)
+{
+    check.ok = false;
+    const std::string& folder = check.folder;
     // The shards, and what an index says should be there.
     std::set<std::string> present;
     std::vector<std::string> indexes;
@@ -689,7 +639,7 @@ MistralCheck::ModelCheck MistralCheck::checkModel(const std::string& picked)
     if (check.shards == 0) {
         check.problem = "The checkpoint's weights are missing: there is no .safetensors file in " + Paths::toNative(folder)
                       + ".";
-        return check;
+        return;
     }
     for (const std::string& index : indexes) {
         std::string text;
@@ -705,12 +655,11 @@ MistralCheck::ModelCheck MistralCheck::checkModel(const std::string& picked)
         for (const std::string& shard : wanted) {
             if (!present.count(shard)) {
                 check.problem = "A shard of the checkpoint is missing: " + shard + " (" + index + " names it).";
-                return check;
+                return;
             }
         }
     }
     check.ok = true;
-    return check;
 }
 
 std::string MistralCheck::trunk4FileProblem(const std::string& path)
@@ -728,12 +677,12 @@ std::string MistralCheck::trunk4FileProblem(const std::string& path)
 // MistralRelease
 // ---------------------------------------------------------------------
 
-std::string MistralRelease::packageName(const std::string& version)
+std::string MistralRelease::packageName(const std::string& version, const Program& program)
 {
 #ifdef _WIN32
-    return std::string(kAssetPrefix) + "-" + version + "-win-arm64.zip";
+    return std::string(program.assetPrefix) + "-" + version + "-win-arm64.zip";
 #else
-    return std::string(kAssetPrefix) + "-" + version + "-linux-arm64.tar.gz";
+    return std::string(program.assetPrefix) + "-" + version + "-linux-arm64.tar.gz";
 #endif
 }
 
@@ -748,16 +697,17 @@ MistralRelease::Lookup noRelease(std::string why)
 }
 
 // The package of a release, its SHA-256 from the digest or `sums`.
-MistralRelease::Lookup lookupOf(const GitHubRelease::Release& release, const std::string& sums)
+MistralRelease::Lookup lookupOf(const GitHubRelease::Release& release, const std::string& sums,
+                                const MistralRelease::Program& program)
 {
-    const std::string wanted = MistralRelease::packageName(release.version);
+    const std::string wanted = MistralRelease::packageName(release.version, program);
     const GitHubRelease::Asset* zip = GitHubRelease::findAsset(release, wanted);
     if (!zip || zip->url.empty())
         return noRelease(format("Release %s has no %s.", release.tag.c_str(), wanted.c_str()));
     ServerReleaseInfo info;
     info.tag = release.tag;
     info.version = release.version;
-    info.name = release.name.empty() ? "Nibbler for Mistral 5 Nano " + release.version : release.name;
+    info.name = release.name.empty() ? std::string(program.title) + " " + release.version : release.name;
     info.pageUrl = release.pageUrl;
     info.zipName = zip->name;
     info.zipUrl = zip->url;
@@ -774,7 +724,8 @@ MistralRelease::Lookup lookupOf(const GitHubRelease::Release& release, const std
 
 } // namespace
 
-MistralRelease::Lookup MistralRelease::fromJson(const std::string& json, const std::string& sums)
+MistralRelease::Lookup MistralRelease::fromJson(const std::string& json, const std::string& sums,
+                                                const Program& program)
 {
     std::string error;
     const std::optional<GitHubRelease::Release> release = GitHubRelease::parse(json, &error);
@@ -783,14 +734,14 @@ MistralRelease::Lookup MistralRelease::fromJson(const std::string& json, const s
         lookup.error = error;
         return lookup;
     }
-    return lookupOf(*release, sums);
+    return lookupOf(*release, sums, program);
 }
 
-MistralRelease::Lookup MistralRelease::fetchLatest(const std::string& url)
+MistralRelease::Lookup MistralRelease::fetchLatest(const std::string& url, const Program& program)
 {
     std::string error;
     const std::optional<GitHubRelease::Release> release =
-        GitHubRelease::fetchLatest(url, "the Mistral 5 Nano server", &error);
+        GitHubRelease::fetchLatest(url, program.server, &error);
     if (!release) {
         // GitHub's 404: nothing published, or the repository not public.
         Lookup lookup;
@@ -799,7 +750,7 @@ MistralRelease::Lookup MistralRelease::fetchLatest(const std::string& url)
         return lookup;
     }
     std::string sums;
-    const std::string wanted = packageName(release->version);
+    const std::string wanted = packageName(release->version, program);
     const GitHubRelease::Asset* zip = GitHubRelease::findAsset(*release, wanted);
     if (zip && zip->sha256.empty()) {
         if (const GitHubRelease::Asset* file = GitHubRelease::findAsset(*release, "SHA256SUMS")) {
@@ -810,7 +761,7 @@ MistralRelease::Lookup MistralRelease::fetchLatest(const std::string& url)
                 sums = response.body;
         }
     }
-    return lookupOf(*release, sums);
+    return lookupOf(*release, sums, program);
 }
 
 // ---------------------------------------------------------------------
@@ -819,14 +770,9 @@ MistralRelease::Lookup MistralRelease::fetchLatest(const std::string& url)
 
 ModelManifest MistralModel::manifest()
 {
-    struct Entry {
-        const char* name;
-        int64_t size;
-        const char* sha256;
-    };
     // From the repository at kCommit: the LFS SHA-256s the Hub gives, and
     // for the two files that are not in LFS their own, hashed once.
-    static const Entry kFiles[] = {
+    return ModelManifest::ofRepo(kDir, kRepo, kCommit, {
         { "params.json", 3908, "71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297" },
         { "tekken.json", 33528416, "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c" },
         { "consolidated.safetensors.index.json", 5169469,
@@ -839,37 +785,14 @@ ModelManifest MistralModel::manifest()
           "c223213ae9037270e62d21d140c9df7dea0811c7f7cd5586b2cb1eeb59e3e1c5" },
         { "consolidated-00004-of-00004.safetensors", 3314684526LL,
           "259048d286b6ba23b26c9664336be73976a7d9f296ac975420152c9a26b5bf54" },
-    };
-    ModelManifest manifest;
-    manifest.format = 1;
-    for (const Entry& entry : kFiles) {
-        ModelFile file;
-        file.dir = kDir;
-        file.name = entry.name;
-        file.size = entry.size;
-        file.sha256 = entry.sha256;
-        file.repo = kRepo;
-        file.commit = kCommit;
-        file.path = entry.name;
-        manifest.files.push_back(std::move(file));
-    }
-    return manifest;
+    });
 }
 
 ModelManifest MistralModel::trunk4Manifest()
 {
-    ModelFile file;
-    file.dir = kTrunk4Dir;
-    file.name = kTrunk4Name;
-    file.size = kTrunk4Size;
-    file.sha256 = kTrunk4Sha256;
-    file.repo = kTrunk4Repo;
-    file.commit = kTrunk4Commit;
-    file.path = kTrunk4Name;
-    ModelManifest manifest;
-    manifest.format = 1;
-    manifest.files.push_back(std::move(file));
-    return manifest;
+    return ModelManifest::ofRepo(kTrunk4Dir, kTrunk4Repo, kTrunk4Commit, {
+        { kTrunk4Name, kTrunk4Size, kTrunk4Sha256 },
+    });
 }
 
 } // namespace nibbler

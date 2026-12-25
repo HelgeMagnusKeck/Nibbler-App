@@ -127,8 +127,10 @@ struct ServerProgram {
     std::string logFile;
     // How long a start may take; 0 for ServerProcess::kStartTimeoutSeconds.
     int startTimeoutSeconds = 0;
-
-    bool operator==(const ServerProgram&) const = default;
+    // Set where the application did not know yet what the program takes:
+    // asks it, on the worker's thread right before the launch, and writes
+    // `arguments` and `commandForLog` accordingly.
+    std::function<void(ServerProgram&)> resolve;
 };
 
 // Starts, stops and watches the Nibbler server (nibbler.exe), which loads
@@ -153,7 +155,7 @@ struct ServerProgram {
 // on Windows it sets the event Local\nibbler-stop-<pid> the newer servers
 // wait on, where there is one; the server ends its requests and, with
 // --kv-disk-dir, writes its cached conversations before it ends. One that
-// has no such event (older servers, the Mistral server) or has not ended
+// has no such event (older servers of both kinds) or has not ended
 // within kCleanStopSeconds is killed.
 //
 // Everything that waits -- the launch, the polls of /health, the process's
