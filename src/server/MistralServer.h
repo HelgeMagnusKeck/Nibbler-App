@@ -3,8 +3,11 @@
 #include "ModelManifest.h"
 #include "ServerCommand.h"
 #include "ServerRelease.h"
+#include "core/Machine.h"
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -23,12 +26,32 @@ enum class ServerKind { Qwen, Mistral, Cascade };
 
 namespace ServerKinds {
 
-// Every kind, in the order the pages list them.
-inline constexpr std::array<ServerKind, 3> kAll { ServerKind::Qwen, ServerKind::Mistral, ServerKind::Cascade };
+// The servers this build has, in the order the pages list them: those with
+// a package for its machine (core/Machine.h). The pages, the setup, the
+// settings kept and the updates know no others.
+#ifdef _M_X64
+inline constexpr std::array kAll { ServerKind::Cascade };
+#else
+inline constexpr std::array kAll { ServerKind::Qwen, ServerKind::Mistral, ServerKind::Cascade };
+#endif
+// The one where nothing is chosen.
+inline constexpr ServerKind kDefault = kAll.front();
+// Whether there is one to choose.
+inline constexpr bool kSeveral = kAll.size() > 1;
+
+constexpr bool has(ServerKind kind)
+{
+    return std::find(kAll.begin(), kAll.end(), kind) != kAll.end();
+}
+// The kind's place in kAll, for what is kept by it.
+constexpr size_t indexOf(ServerKind kind)
+{
+    return static_cast<size_t>(std::find(kAll.begin(), kAll.end(), kind) - kAll.begin());
+}
 
 // As the application's settings keep it: "qwen", "mistral", "cascade". Anything
 // else -- nothing kept, by an application from before the choice -- is
-// Qwen, which every installation had until then.
+// kDefault: Qwen, which every installation had until then.
 const char* key(ServerKind kind);
 ServerKind fromKey(std::string_view key);
 // The model, as the pages name it.
@@ -344,7 +367,8 @@ struct Program {
     const char* server;
 };
 inline constexpr Program kProgram { kAssetPrefix, "Nibbler for Mistral 5 Nano", "the Mistral 5 Nano server" };
-// "Nibbler-Mistral-<version>-win-arm64.zip" (on Linux -linux-arm64.tar.gz).
+// "Nibbler-Mistral-<version>-win-arm64.zip" (on Linux -linux-arm64.tar.gz,
+// on x64 -win-x64.zip: Machine::kPackageSuffix).
 std::string packageName(const std::string& version, const Program& program = kProgram);
 // What fetchLatest() found.
 struct Lookup {

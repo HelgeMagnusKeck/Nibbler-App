@@ -2,8 +2,8 @@
 
 Thank you for wanting to help. Nibbler App is the desktop front end of the
 [Nibbler server](https://github.com/HelgeMagnusKeck/Nibbler): it installs the server and its model, starts and
-stops it, shows how fast it runs and edits its settings. It runs on Windows 11 on Arm (the RTX Spark laptops) and on
-Linux arm64 (DGX OS, the DGX Spark). Changes to the server itself go to the server's repository, which has its own
+stops it, shows how fast it runs and edits its settings. It runs on Windows 11 on Arm (the RTX Spark laptops), on
+Windows 11 on x64 (laptops with an RTX 4070, for Nemotron Cascade-3 only) and on Linux arm64 (DGX OS, the DGX Spark). Changes to the server itself go to the server's repository, which has its own
 [contribution rules](https://github.com/HelgeMagnusKeck/Nibbler/blob/main/CONTRIBUTING.md).
 
 ## Before you start

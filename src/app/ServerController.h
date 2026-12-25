@@ -161,11 +161,12 @@ public:
 
     // ---- which server ----
     // The server the application runs now (ServerAppSettings::
-    // serverKind()); Qwen where nothing else is chosen.
+    // serverKind()); ServerKinds::kDefault where nothing else is chosen.
     ServerKind kind() const;
     // Whether a server of `kind` is there to run: the Qwen server's program
     // in its installation folder; the Mistral or Cascade server's folder
-    // chosen, with its program in it.
+    // chosen, with its program in it. Never one this build has not
+    // (ServerKinds::has()).
     bool kindInstalled(ServerKind kind) const;
     bool bothInstalled() const
     {
@@ -384,7 +385,8 @@ public:
 
     // ---- this PC ----
     // Checked for the Qwen server's needs; `cascadeOnly`: for Nemotron
-    // Cascade-3's, which are far smaller (PcCheck::cascadeLimits()).
+    // Cascade-3's, which are far smaller (PcCheck::cascadeLimits()); always
+    // where the build has no Qwen server.
     void checkPc(bool cascadeOnly = false);
     bool pcCheckRunning() const { return m_pcCheckRunning; }
     // The last check, or the one under way, was for Cascade-3 alone.

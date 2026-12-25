@@ -893,10 +893,10 @@ void BenchmarkPage::showKind()
         if (m_groups[g].chart)
             out.charts[g] = m_groups[g].chart->data();
     }
-    m_kept[static_cast<size_t>(m_kind)] = std::move(out);
+    m_kept[ServerKinds::indexOf(m_kind)] = std::move(out);
 
     m_kind = m_controller->kind();
-    std::optional<Kept>& kept = m_kept[static_cast<size_t>(m_kind)];
+    std::optional<Kept>& kept = m_kept[ServerKinds::indexOf(m_kind)];
     if (!kept) {
         kept.emplace();
         kept->results.resize(m_results.size());

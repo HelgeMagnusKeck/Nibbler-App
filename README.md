@@ -4,14 +4,15 @@
 **The remote control for Nibbler, the NVFP4 inference engine for NVIDIA Blackwell, with its models: Qwen4-35B-A3B,
 Mistral 5 Nano and, as a preview, Nemotron Cascade-3.**
 
-Nibbler App is a small, native app for Windows 11 on Arm and for Linux (DGX OS / Ubuntu 24.04 on arm64). It sets up
-the Nibbler servers and the models you choose for you: **[Nibbler](https://github.com/HelgeMagnusKeck/Nibbler)** for
+Nibbler App is a small, native app for Windows 11 and for Linux (DGX OS / Ubuntu 24.04 on arm64). On Windows there are
+two versions: one for RTX Spark PCs (Windows on Arm) and one for x64 laptops with an RTX 4070, which runs Nemotron
+Cascade-3 only. It sets up the Nibbler servers and the models you choose for you: **[Nibbler](https://github.com/HelgeMagnusKeck/Nibbler)** for
 Qwen4-35B-A3B, **[Nibbler for Mistral 5 Nano](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano)** for
 Mistral 5 Nano, **[Nibbler-Cascade](https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B)** for
 Nemotron Cascade-3 (a preview, Windows only so far), or several of them. It loads and unloads a model with one click,
 switches between them, shows how fast each runs, and lets you change every setting without ever opening a config file.
-The app runs no AI itself. The servers do the work, entirely on your own computer: an RTX Spark laptop under
-Windows or a DGX Spark under Linux.
+The app runs no AI itself. The servers do the work, entirely on your own computer: an RTX Spark laptop or an RTX 4070
+laptop under Windows, or a DGX Spark under Linux.
 
 Nibbler is made for coding agents. On the Surface Laptop Ultra, Qwen4-35B-A3B writes new code at up to about 270
 tokens a second (a token is a piece of a word) and rewrites a file at up to 1,382; Mistral 5 Nano, a larger model
@@ -51,7 +52,8 @@ Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewr
   (a 35B coding model, new code at about 250 tokens a second), Mistral 5 Nano (95B, 7B active,
   new code at about 80, rewrites at 180-318), Nemotron Cascade-3 (30B, 3B active, a preview: new code at about 140), or
   several. With more than one, you pick the *active model*, the one that starts; Home changes it later, and *Add* /
-  *Remove* there sets up or forgets another one at any time.
+  *Remove* there sets up or forgets another one at any time. On an RTX 4070 laptop there is only Nemotron Cascade-3, so
+  the setup starts with the check of your PC.
 - **Sets everything up for you.** For each model you chose, a short setup checks your PC, installs
   its Nibbler server and fetches the model: Qwen4-35B-A3B about 45 GB, Mistral 5 Nano about 63 GB
   ([mistralai/NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview),
@@ -69,8 +71,8 @@ Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewr
   downloads NVIDIA's in their place.
 - **Loads and unloads the model with one click.** Loading takes about ten seconds. While the
   model is loaded, its server holds GPU memory: about 29 GB for Qwen4-35B-A3B (about 31 GB with
-  pictures on), 55-61 GB for Mistral 5 Nano, about 20 GB for Nemotron Cascade-3. Unload it and that memory is free again for games or
-  other work.
+  pictures on), 55-61 GB for Mistral 5 Nano, about 20 GB for Nemotron Cascade-3 (on an RTX 4070 laptop nearly all of its
+  8 GB, and about 13 GB of the PC's memory). Unload it and that memory is free again for games or other work.
 - **Switches between the models.** Only one server runs at a time, since the models need much of the
   GPU's memory: *Switch to ...* on Home stops one and starts the other, and says why if the other
   cannot start. The tray panel names the active model under its title.
@@ -88,7 +90,7 @@ Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewr
 - **Puts every setting in a plain form.** Port, access from your local network, an API key, how
   long a conversation can be (Qwen4-35B-A3B: up to 1M tokens, 192K by default; Mistral 5 Nano: as
   much as fits its GPU memory, about 200K tokens with 8 requests at once in a 64 GB share; Nemotron Cascade-3: up to
-  256K), how many requests run at once,
+  256K, on an RTX 4070 laptop 64K by default), how many requests run at once,
   pictures and videos, thinking and the server's speed options: each with a short explanation.
   Mistakes are pointed out as you type, and *Reset to defaults* puts every setting back to its
   default. Each model has its own settings page with the options its server knows.
@@ -112,9 +114,9 @@ Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewr
 ## What you need
 
 Nibbler is made for the **NVIDIA RTX / DGX Spark** chip, under Windows on the RTX Spark and under
-Linux on the DGX Spark.
+Linux on the DGX Spark. Nemotron Cascade-3 also runs on an x64 laptop with an **RTX 4070**.
 
-**Windows** (tested on the Surface Laptop Ultra):
+**Windows on Arm** (tested on the Surface Laptop Ultra):
 
 - An RTX Spark PC (N1X), such as the Surface Laptop Ultra, with Windows 11 on Arm and NVIDIA's
   driver 616.41 or newer
@@ -125,6 +127,14 @@ Linux on the DGX Spark.
   settings for it and checks the 48 GB GPU share they need (the most the NVIDIA app gives there);
   give Windows a large pagefile (64 GB initial, 96 GB at most). Servers up to 0.4.6 may fail
   while they build their CUDA graphs
+
+**Windows on x64** (for Nemotron Cascade-3 only; tested on one laptop, with 64 GB of memory):
+
+- A laptop with an NVIDIA GeForce RTX 4070 Laptop GPU (8 GB), Windows 11 and an NVIDIA driver for CUDA 13.5 or newer
+  (tested with 621.40). The server refuses every GPU of another generation; other RTX 40 GPUs have not been tried
+- A processor with AVX2 and AVX-VNNI, such as an Intel Core of the 12th generation or newer: it computes the part of
+  the model the GPU has no room for
+- At least 32 GB of memory: the server keeps about 13 GB of it while it runs
 
 **Linux** (not yet tested on a real DGX Spark):
 
@@ -139,10 +149,11 @@ Linux on the DGX Spark.
 it needs a **64 GB GPU share** on a 128 GB RTX Spark PC; a 64 GB PC is too small for it. There is no
 memory check in its setup yet.
 
-**For Nemotron Cascade-3** (a preview; Windows only so far, there is no Linux package of its server): about 20 GB of the GPU's
-share with the default 256K context, more with several requests at once. It reads text only, no pictures.
+**For Nemotron Cascade-3** (a preview; Windows only so far, there is no Linux package of its server): on an RTX Spark PC about
+20 GB of the GPU's share with the default 256K context, more with several requests at once; on x64 the laptop above. It reads
+text only, no pictures.
 
-On both:
+On all of them:
 
 - About 50 GB of free disk space for Qwen4-35B-A3B, about 65 GB more for Mistral 5 Nano and 22 GB for Nemotron Cascade-3, and an internet connection for the downloads
 - For videos (optional): [FFmpeg](https://ffmpeg.org/download.html) on the PATH; the server reads
@@ -159,7 +170,8 @@ If the model still does not load, Home shows the server's own reason. The detail
 ## Getting started
 
 1. **Install the app** from the [releases](https://github.com/HelgeMagnusKeck/Nibbler-App/releases):
-   - **Windows:** download `Nibbler-<version>-arm64.exe`, run it, then start Nibbler.
+   - **Windows:** download `Nibbler-<version>-arm64.exe` for an RTX Spark PC, or `Nibbler-<version>-x64.exe` for an
+     RTX 4070 laptop, run it, then start Nibbler. Each one installs only on its own kind of PC.
    - **Linux:** download `Nibbler-<version>-linux-arm64.tar.gz`, unpack it and run its installer,
      then start Nibbler from your applications. No administrator rights needed:
 
@@ -284,7 +296,8 @@ runs): with its default options, and with the optional draft model, which the ap
 | Write prose | 135 | 133 |
 | Prefill: read an 8K / 60K-token prompt | 16,741 / 12,793 | 15,803 / 12,442 |
 
-The tests differ from the ones above, so the tables do not compare the models with each other. The details are in
+The tests differ from the ones above, so the tables do not compare the models with each other. The details, and the speeds
+on an RTX 4070 laptop, are in
 [the server's benchmarks](https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B/blob/HEAD/BENCHMARKS.md).
 
 ## Fast without shrinking the model

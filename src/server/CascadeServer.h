@@ -25,6 +25,9 @@ inline constexpr int kDefaultPort = 8087;
 inline constexpr int kCtxMin = 8192;
 // The model's own length.
 inline constexpr int kCtxMax = 262144;
+// Where nothing is chosen, the server's own default: all of it, but on the
+// x64 laptop, where a longer one takes the 8 GB GPU's memory from the model.
+inline constexpr int kCtxDefault = Machine::kX64 ? 65536 : kCtxMax;
 // The context lengths the settings page's slider offers.
 inline constexpr std::array<int, 6> kCtxSteps { 8192, 16384, 32768, 65536, 131072, 262144 };
 // Requests worked on together, and the steps the settings page's slider
@@ -80,7 +83,7 @@ struct CascadeSettings {
     int port = CascadeLimits::kDefaultPort;
     // The context of each request, and how many are worked on together:
     // more than one only on the RTX Spark, where its --help lists --slots.
-    int ctx = CascadeLimits::kCtxMax;
+    int ctx = CascadeLimits::kCtxDefault;
     int slots = 1;
     std::string listen = "127.0.0.1";
     std::string apiKey;
@@ -189,8 +192,8 @@ std::string drafterBeside(const std::string& modelFolder);
 } // namespace CascadeCheck
 
 // The server's releases, in its own repository: program-only packages as the
-// Mistral server's, Nibbler-Cascade-<version>-win-arm64.zip, looked up with
-// MistralRelease's functions.
+// Mistral server's, Nibbler-Cascade-<version>-win-arm64.zip and -win-x64.zip,
+// looked up with MistralRelease's functions.
 namespace CascadeRelease {
 inline constexpr const char* kLatestUrl =
     "https://api.github.com/repos/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B/releases/latest";

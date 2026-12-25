@@ -123,6 +123,9 @@ private:
     void refreshModels();
     // The Cascade server set up, or one of its folders at least.
     bool cascadeKept() const;
+    // Something of it is missing in folders of the user's own, not in the
+    // application's.
+    bool cascadeFoldersGone() const;
     // The Server card's Network part: the active server's network keys,
     // saved from here (the settings pages leave them as they are kept).
     void buildNetwork(class CardBuilder& card);
@@ -173,7 +176,7 @@ private:
     CardPart* m_w4WrongPart = nullptr;
     Label* m_location;
     ToggleSwitch* m_loadOnStart;
-    // Models.
+    // Models: none of it where the build has one server alone.
     Label* m_running = nullptr;
     // One for each kind, in ServerKinds::kAll's order.
     std::array<PushButton*, ServerKinds::kAll.size()> m_switches {};

@@ -384,9 +384,9 @@ InstalledServer inspect(const ServerLayout& layout)
     server.version = textOf(package, "version");
     server.commit = textOf(package, "commit");
     server.vcRuntime = textOf(package, "vcRuntime");
+    server.cuda = textOf(package, "cuda");
 #ifndef _WIN32
     server.glibc = textOf(package, "glibc");
-    server.cuda = textOf(package, "cuda");
 #endif
     return server;
 }

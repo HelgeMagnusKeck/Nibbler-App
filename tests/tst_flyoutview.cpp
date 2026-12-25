@@ -235,7 +235,7 @@ NIBBLER_TEST_CASE(theFooterSaysWhatTheModelDoesAndWhereTheServerAnswers)
     view.setSetupDone(true);
     footer = view.footerShown();
     NIBBLER_COMPARE(footer.state, std::string("Not loaded"));
-    NIBBLER_COMPARE(footer.addressText, std::string("http://127.0.0.1:8085"));
+    NIBBLER_COMPARE(footer.addressText, "http://127.0.0.1:" + std::to_string(controller.servingPort()));
     NIBBLER_VERIFY(!footer.address);
     NIBBLER_VERIFY(view.progressBar()->isHidden());
     NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
@@ -333,6 +333,7 @@ NIBBLER_TEST_CASE(theInfoBarLeadsToTheWindow)
 
 NIBBLER_TEST_CASE(aClickOnTheGraphSwitchesToTheExpertsAndBack)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     // An installation with all its files: nothing lies over the graph.
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
@@ -413,6 +414,7 @@ NIBBLER_TEST_CASE(aClickOnTheGraphSwitchesToTheExpertsAndBack)
 
 NIBBLER_TEST_CASE(theGraphChosenIsKept)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-flyout");
     const std::string db = dir.path() + "/settings.db";
     {
@@ -449,6 +451,7 @@ NIBBLER_TEST_CASE(theGraphChosenIsKept)
 
 NIBBLER_TEST_CASE(theActiveModelShowsUnderTheTitle)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     ServerController controller(two.settings.server());
@@ -481,6 +484,7 @@ NIBBLER_TEST_CASE(theActiveModelShowsUnderTheTitle)
 
 NIBBLER_TEST_CASE(theSwitchStopsOneServerAndStartsTheOther)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -531,6 +535,7 @@ NIBBLER_TEST_CASE(theSwitchStopsOneServerAndStartsTheOther)
 
 NIBBLER_TEST_CASE(aSwitchThatCannotStartSaysWhy)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -565,6 +570,7 @@ NIBBLER_TEST_CASE(aSwitchThatCannotStartSaysWhy)
 // a click on the graph switches nothing. The next start takes it away.
 NIBBLER_TEST_CASE(aFailureLiesOverTheGraphAndKeepsTheSize)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     ServerController controller(two.settings.server());

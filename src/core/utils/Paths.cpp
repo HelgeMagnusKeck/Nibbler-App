@@ -371,9 +371,15 @@ bool writeFileAtomically(const std::string& path, const std::string& data, std::
 #ifdef _WIN32
     // A file someone reads at this moment -- a page showing the state it
     // holds, a virus scanner -- cannot be replaced: over in milliseconds.
-    for (int again = 0; again < 20 && (ec.value() == ERROR_ACCESS_DENIED || ec.value() == ERROR_SHARING_VIOLATION);
+    // Many tries after each sleep: a sleep ends on the timer's tick, and so
+    // does that of a reader which waits between its reads, so a single try
+    // meets it reading every time.
+    for (int again = 0; again < 400 && (ec.value() == ERROR_ACCESS_DENIED || ec.value() == ERROR_SHARING_VIOLATION);
          ++again) {
-        Sleep(5);
+        if (again % 20 == 0)
+            Sleep(5);
+        else
+            SwitchToThread();
         fs::rename(staging, target, ec);
     }
 #endif

@@ -2,6 +2,7 @@
 // and the plans run for them in the background.
 #include "MemoryPreview.h"
 
+#include "core/Machine.h"
 #include "core/utils/StringUtils.h"
 
 #include <algorithm>
@@ -55,6 +56,9 @@ constexpr const char* kPinnedMemory = "pinned system memory";
 constexpr const char* kPinnedShort = "RAM";
 constexpr const char* kPlainMemory = "system memory";
 #endif
+// After the size of the GPU's memory: a share of the one memory, or on x64
+// the GPU's own.
+constexpr const char* kShareWord = Machine::kX64 ? "" : " share";
 
 std::string signedGb(double bytes)
 {
@@ -219,7 +223,14 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule&
             device.push_back({ "CUDA graphs", graphs, MemoryColour::Third });
         if (headroom > 0)
             device.push_back({ "Driver headroom", headroom, MemoryColour::Third });
-        pinned = { { "Model tables", plan.pinnedTablesBytes, MemoryColour::First } };
+        // The experts the GPU has no room for, which the processor computes:
+        // a part of the tables' figure, shown as one of its own.
+        const double onProcessor =
+            plan.expertsGpu < plan.expertsTotal ? std::max(0.0, plan.pinnedExpertsBytes) : 0.0;
+        if (onProcessor > 0)
+            pinned.push_back({ "Model, on the processor", onProcessor, MemoryColour::First });
+        pinned.push_back(
+            { "Model tables", std::max(0.0, plan.pinnedTablesBytes - onProcessor), MemoryColour::First });
         if (plan.pinnedSnapshotsBytes > 0)
             pinned.push_back({ "Resume points", plan.pinnedSnapshotsBytes, MemoryColour::Second });
         if (plan.pinnedHostTierBytes > 0)
@@ -302,9 +313,9 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule&
             ? format("These settings need %s of this machine's %s",
                      gb(out.deviceBytes + plan.pinnedBytes + out.plainBytes).c_str(),
                      gb(out.bars[0].capacityBytes).c_str())
-            : format("These settings need %s of the GPU's %s share and %s of the %s %s the GPU can map",
-                     gb(out.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(), gb(plan.pinnedBytes).c_str(),
-                     gb(out.bars[1].capacityBytes).c_str(), kPinnedMemory);
+            : format("These settings need %s of the GPU's %s%s and %s of the %s %s the GPU can map",
+                     gb(out.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(), kShareWord,
+                     gb(plan.pinnedBytes).c_str(), gb(out.bars[1].capacityBytes).c_str(), kPinnedMemory);
         out.detail += ", compared with the whole of it, not with what is free now (the running model holds part of "
                       "it)";
         out.detail += plan.kvAuto && !plan.kvFromUnloaded ? ", the cache the server sizes estimated." : ".";
@@ -327,9 +338,9 @@ MemoryPicture picture(const MemoryPlan& source, bool loaded, const SnapshotRule&
                                 gb(out.deviceBytes + plan.pinnedBytes + out.plainBytes).c_str(),
                                 gb(out.bars[0].capacityBytes).c_str());
         } else {
-            out.detail = format("It needs %s of the GPU's %s share and %s of the %s %s the GPU can map "
+            out.detail = format("It needs %s of the GPU's %s%s and %s of the %s %s the GPU can map "
                                 "(estimated with the model loaded).",
-                                gb(out.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(),
+                                gb(out.deviceBytes).c_str(), gb(facts.gpuShareBytes).c_str(), kShareWord,
                                 gb(plan.pinnedBytes).c_str(), gb(facts.sharedGpuBytes).c_str(), kPinnedMemory);
         }
     }

@@ -481,12 +481,16 @@ NIBBLER_TEST_CASE(aServerThatFailsMarksTheIcon)
     NIBBLER_VERIFY(two.ready);
     two.settings.server()->setSetupDone(true);
     two.settings.server()->setStartOnLaunch(false);
+    // The server this build has where there is no choice, else Qwen's.
+    if (!ServerKinds::kSeveral)
+        NIBBLER_VERIFY(two.setUpCascade());
     MainWindow window;
     window.setTrayMode(true);
     TrayIcon tray("Nibbler test");
     NibblerApp nibbler(&window, &tray, two.settings.server());
     ServerController* controller = nibbler.controller();
-    NIBBLER_VERIFY(two.installQwenModel(*controller));
+    if (ServerKinds::kSeveral)
+        NIBBLER_VERIFY(two.installQwenModel(*controller));
     nibbler.start();
     NIBBLER_VERIFY(nibbler.flyoutView()->notice()->isHidden());
     NIBBLER_COMPARE(tray.mark(), TrayIcon::Mark::None);

@@ -80,9 +80,13 @@ const StepText kMistralText[SetupPage::StepCount] = {
       "where they are, never copied." },
     kStepText[SetupPage::DoneStep],
 };
+// On x64 its first step says what the model is, as there is none to choose.
 const StepText kCascadeText[SetupPage::StepCount] = {
     kStepText[SetupPage::ChooseStep],
-    kMistralText[SetupPage::PcStep],
+    Machine::kX64 ? StepText { "Let's check this PC",
+                               "Nibbler runs Nemotron Cascade-3 (a preview), NVIDIA's 30B model with 3B active, on this "
+                               "laptop's NVIDIA graphics and its processor. This is what it needs." }
+                  : kMistralText[SetupPage::PcStep],
     { "Install the Nemotron Cascade-3 server",
       "The server runs Nemotron Cascade-3 and answers requests on this PC. Install its latest release, or use "
       "a server folder you already have." },
@@ -115,6 +119,23 @@ constexpr const char* kCascadeLine =
     "and it needs about 20 GB of the GPU's memory.";
 constexpr const char* kCascadeThere =
     "NVIDIA's 30B model with 3B active, a preview. Already set up: its steps show it as done.";
+
+// Nemotron Cascade-3 on the Done step, by the machine: a share of the one
+// memory on Arm; on x64 the GPU's own, and the PC's for the rest of it.
+struct CascadeMemoryText {
+    const char* ready;
+    const char* unknown;
+    // After the size of the GPU's memory.
+    const char* share;
+};
+constexpr CascadeMemoryText kCascadeMemory = Machine::kX64
+    ? CascadeMemoryText { "Nemotron Cascade-3's server and model are in place. Loading it takes about 10 seconds "
+                          "and uses nearly all of the graphics memory and about 13 GB of the PC's own until it is "
+                          "unloaded.",
+                          "Nemotron Cascade-3 takes nearly all of the GPU's memory and about 13 GB of the PC's", "" }
+    : CascadeMemoryText { "Nemotron Cascade-3's server and model are in place. Loading it takes about 10 seconds "
+                          "and uses about 20 GB of graphics memory until it is unloaded.",
+                          "Nemotron Cascade-3 takes about 20 GB of the GPU's share", " share" };
 
 // A model to tick on the Choose step: a card with its name by the check
 // box, what it is under the name, and "Installed" at the right where it
@@ -195,15 +216,23 @@ const PcCheckItem* findItem(const std::vector<PcCheckItem>& items, const char* i
     return nullptr;
 }
 
-// The steps across the top: one model's, or several models'.
+// The steps across the top, from kFirstStep on: one model's, or several
+// models'.
+std::vector<std::string> fromFirst(std::vector<std::string> steps)
+{
+    steps.erase(steps.begin(), steps.begin() + SetupPage::kFirstStep);
+    return steps;
+}
 const std::vector<std::string>& oneModelSteps()
 {
-    static const std::vector<std::string> steps = { "Choose models", "This PC", "Server", "Model", "Done" };
+    static const std::vector<std::string> steps =
+        fromFirst({ "Choose models", "This PC", "Server", "Model", "Done" });
     return steps;
 }
 const std::vector<std::string>& severalModelsSteps()
 {
-    static const std::vector<std::string> steps = { "Choose models", "This PC", "Servers", "Models", "Done" };
+    static const std::vector<std::string> steps =
+        fromFirst({ "Choose models", "This PC", "Servers", "Models", "Done" });
     return steps;
 }
 
@@ -216,8 +245,7 @@ Label* groupHeading(Widget* parent, ServerKind kind)
 // A kind's place in the Done step's choice of the active model.
 int indexOf(ServerKind kind)
 {
-    const auto& all = ServerKinds::kAll;
-    return static_cast<int>(std::find(all.begin(), all.end(), kind) - all.begin());
+    return static_cast<int>(ServerKinds::indexOf(kind));
 }
 
 } // namespace
@@ -453,6 +481,8 @@ int SetupPage::heightForWidth(int width) const
 void SetupPage::buildChooseStep(Widget* page)
 {
     const auto choice = [this, page](ServerKind kind, const char* line, const char* there) {
+        if (!ServerKinds::has(kind))
+            return Choice();
         auto* card = new ChoiceCard(ServerKinds::modelName(kind), line, page);
         page->layout()->addWidget(card);
         card->box->toggled.connect(this, [this](bool) { refresh(); });
@@ -904,11 +934,14 @@ void SetupPage::buildDoneStep(Widget* page)
 
 void SetupPage::restart()
 {
-    // The models there ticked; Qwen where there is none.
-    const bool mistral = m_controller->kindInstalled(ServerKind::Mistral);
-    const bool cascade = m_controller->kindInstalled(ServerKind::Cascade);
-    const bool qwen = m_controller->kindInstalled(ServerKind::Qwen) || (!mistral && !cascade);
-    restart(qwen, mistral, cascade);
+    // The models there ticked; the first, Qwen, where there is none.
+    const auto& all = ServerKinds::kAll;
+    const bool any = std::any_of(all.begin(), all.end(),
+                                 [this](ServerKind kind) { return m_controller->kindInstalled(kind); });
+    const auto wanted = [this, any](ServerKind kind) {
+        return any ? m_controller->kindInstalled(kind) : kind == ServerKinds::kDefault;
+    };
+    restart(wanted(ServerKind::Qwen), wanted(ServerKind::Mistral), wanted(ServerKind::Cascade));
 }
 
 void SetupPage::restart(bool qwen, bool mistral, bool cascade)
@@ -928,15 +961,15 @@ void SetupPage::restart(bool qwen, bool mistral, bool cascade)
     m_qwenSeenReady.reset();
     m_kindAtStart = m_controller->kind();
     m_cancelable = m_settings && m_settings->setupDone();
-    m_qwenChoice.box->setChecked(qwen);
-    m_mistralChoice.box->setChecked(mistral);
-    m_cascadeChoice.box->setChecked(cascade);
+    tick(ServerKind::Qwen, qwen);
+    tick(ServerKind::Mistral, mistral);
+    tick(ServerKind::Cascade, cascade);
     m_mistral->reset();
     m_cascade->reset();
     m_controller->reinspect();
     if (m_settings)
         m_loadOnStart->setChecked(m_settings->startOnLaunch());
-    showStep(ChooseStep);
+    showStep(kFirstStep);
     // Under way while the models are chosen: ready by the next step.
     if (!m_controller->pcCheckRunning())
         m_controller->checkPc(cascadeOnly());
@@ -958,9 +991,9 @@ void SetupPage::showSideFile()
     // The Qwen server's own way here: its setup alone.
     m_kindAtStart = m_controller->kind();
     m_cancelable = m_settings && m_settings->setupDone();
-    m_qwenChoice.box->setChecked(true);
-    m_mistralChoice.box->setChecked(false);
-    m_cascadeChoice.box->setChecked(false);
+    tick(ServerKind::Qwen, true);
+    tick(ServerKind::Mistral, false);
+    tick(ServerKind::Cascade, false);
     if (m_settings)
         m_loadOnStart->setChecked(m_settings->startOnLaunch());
     // Reinspects as it comes up.
@@ -980,7 +1013,7 @@ void SetupPage::updateServer()
     m_cancelable = m_settings && m_settings->setupDone();
     const ServerKind which = m_kindAtStart;
     for (const ServerKind kind : ServerKinds::kAll)
-        choiceBox(kind)->setChecked(kind == which);
+        tick(kind, kind == which);
     if (which == ServerKind::Mistral)
         m_mistral->reset();
     if (which == ServerKind::Cascade)
@@ -1182,7 +1215,7 @@ void SetupPage::finish()
 
 void SetupPage::back()
 {
-    if (m_back->isHidden() || !m_back->isEnabled() || m_step == ChooseStep)
+    if (m_back->isHidden() || !m_back->isEnabled() || m_step == kFirstStep)
         return;
     showStep(static_cast<Step>(m_step - 1));
 }
@@ -1211,12 +1244,14 @@ void SetupPage::cancel()
 
 void SetupPage::tick(ServerKind kind, bool on)
 {
-    choiceBox(kind)->setChecked(on);
+    if (CheckBox* box = choiceBox(kind))
+        box->setChecked(on);
 }
 
 bool SetupPage::ticked(ServerKind kind) const
 {
-    return choiceBox(kind)->isChecked();
+    const CheckBox* box = choiceBox(kind);
+    return box && box->isChecked();
 }
 
 CheckBox* SetupPage::choiceBox(ServerKind kind) const
@@ -1233,9 +1268,10 @@ bool SetupPage::severalTicked() const
 
 ServerKind SetupPage::firstTicked() const
 {
-    return withQwen() || (!withMistral() && !withCascade()) ? ServerKind::Qwen
-         : withMistral()                                    ? ServerKind::Mistral
-                                                            : ServerKind::Cascade;
+    for (const ServerKind kind : ServerKinds::kAll)
+        if (ticked(kind))
+            return kind;
+    return ServerKinds::kDefault;
 }
 
 bool SetupPage::there(ServerKind kind) const
@@ -1296,7 +1332,7 @@ int SetupPage::activeChoices() const
 void SetupPage::refresh()
 {
     m_steps->setSteps(stepNames());
-    m_steps->setCurrentIndex(static_cast<int>(m_step));
+    m_steps->setCurrentIndex(static_cast<int>(m_step) - static_cast<int>(kFirstStep));
     applyStepText();
     // Each model's group under its name, where several are ticked.
     const bool several = severalTicked();
@@ -1355,6 +1391,8 @@ void SetupPage::refreshChoose()
     // One that is there says so instead of what it takes to download:
     // ticked, its steps show it as done.
     const auto mark = [](Choice& choice, bool there) {
+        if (!choice.card)
+            return;
         choice.badge->setVisible(there);
         choice.line->setText(there ? choice.thereText : choice.text);
     };
@@ -1402,7 +1440,8 @@ void SetupPage::refreshPc()
     if (withMistral())
         note = "Mistral 5 Nano needs a 64 GB GPU share, set in the NVIDIA app, and about 63 GB of disk space for "
                "its model.";
-    if (withCascade())
+    // On x64 the checks above are of what it needs.
+    if (withCascade() && !Machine::kX64)
         note += std::string(note.empty() ? "" : "\n") + "Nemotron Cascade-3 needs about 20 GB of the GPU's memory "
                 "and about 21 GB of disk space for its model.";
     m_pcNoteText->setText(note);
@@ -1802,8 +1841,7 @@ void SetupPage::refreshDone()
             ? "Mistral 5 Nano's server and model are in place. Loading it takes 10 to 20 seconds "
               "and uses most of the graphics memory until it is unloaded."
         : target == ServerKind::Cascade
-            ? "Nemotron Cascade-3's server and model are in place. Loading it takes about 10 seconds "
-              "and uses about 20 GB of graphics memory until it is unloaded."
+            ? kCascadeMemory.ready
             : "The server and its model are installed. Loading the model takes a few seconds "
               "and uses most of the graphics memory until it is unloaded.");
     // With several models, every line here names the one it is about: the
@@ -1833,10 +1871,10 @@ void SetupPage::refreshDone()
             m_memoryGlyph->setKind(StatusGlyph::Kind::Success);
             m_memoryTitle->setText(Model + " fits this PC's memory");
             m_memoryDetail->setText(format(
-                "It takes %s of the GPU's %s share and keeps %s of Windows' memory. A conversation can hold %s "
+                "It takes %s of the GPU's %s%s and keeps %s of Windows' memory. A conversation can hold %s "
                 "tokens.",
-                gb(own->deviceBytes).c_str(), gb(own->facts.gpuShareBytes).c_str(), gb(own->pinnedBytes).c_str(),
-                grouped(own->contextTokens).c_str()));
+                gb(own->deviceBytes).c_str(), gb(own->facts.gpuShareBytes).c_str(), kCascadeMemory.share,
+                gb(own->pinnedBytes).c_str(), grouped(own->contextTokens).c_str()));
         } else if (own) {
             m_memoryGlyph->setKind(StatusGlyph::Kind::Error);
             m_memoryTitle->setText(Model + " won't load with this PC's memory as it is");
@@ -1847,7 +1885,7 @@ void SetupPage::refreshDone()
             m_memoryGlyph->setKind(StatusGlyph::Kind::Info);
             m_memoryTitle->setText(target == ServerKind::Mistral
                                        ? "Mistral 5 Nano takes about 55 to 61 GB of the GPU's share"
-                                       : "Nemotron Cascade-3 takes about 20 GB of the GPU's share");
+                                       : kCascadeMemory.unknown);
             m_memoryDetail->setText("This server can't say beforehand whether it fits.");
         }
         m_memoryAgain->setVisible(own && !m_controller->ownMemoryCheckRunning());
@@ -2204,7 +2242,7 @@ void SetupPage::refreshFooter()
 {
     m_cancel->setVisible(m_cancelable || (m_settings && m_settings->setupDone()));
     m_cancel->setEnabled(canCancel());
-    m_back->setVisible(m_step != ChooseStep);
+    m_back->setVisible(m_step != kFirstStep);
     m_back->setEnabled(!m_controller->installing() && !m_modelJobAfterUnload && !m_serverJobAfterUnload
                        && !m_mistral->unloading() && !m_cascade->unloading());
     m_next->setText(m_step == DoneStep ? "Finish" : "Next");

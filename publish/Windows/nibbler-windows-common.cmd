@@ -12,10 +12,11 @@ rem            into Output\.
 rem --clean    deletes the build directory first (full rebuild).
 rem
 rem It finds Visual Studio itself (vswhere), so it runs from a plain
-rem double-click: the ARM64 build tools (vcvarsarm64), and the CMake and
-rem Ninja Visual Studio ships with them, as tools\build.cmd sets them up.
-rem Nibbler is built for Windows on ARM, natively on an ARM64 machine, so
-rem this runs only there. Only the application target is built; the tests
+rem double-click: the build tools for this machine (vcvarsarm64 or
+rem vcvars64), and the CMake and Ninja Visual Studio ships with them, as
+rem tools\build.cmd sets them up. Nibbler is built for the machine it is
+rem built on, ARM64 or x64: each architecture's installer comes from a
+rem machine of its own. Only the application target is built; the tests
 rem are switched off in this tree (-DNIBBLER_BUILD_TESTS=OFF), which is the
 rem publish tree's own and not the one development builds in.
 setlocal EnableExtensions
@@ -42,36 +43,41 @@ set "VERSION="
 for /f "tokens=3" %%V in ('findstr /c:"project(Nibbler VERSION" "%REPO%\CMakeLists.txt"') do set "VERSION=%%V"
 
 rem ---------------------------------------------------------------------
-rem An ARM64 machine. Its processor is read from the registry: a shell
-rem running under x64 emulation hands PROCESSOR_ARCHITECTURE=AMD64 down to
-rem this script on an ARM64 machine, so the variable cannot tell.
+rem The machine's processor, from the registry: a shell running under x64
+rem emulation hands PROCESSOR_ARCHITECTURE=AMD64 down to this script on an
+rem ARM64 machine, so the variable cannot tell.
 set "MACHINE="
 for /f "tokens=3" %%A in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v PROCESSOR_ARCHITECTURE 2^>nul ^| findstr /i "REG_SZ"') do set "MACHINE=%%A"
 if not defined MACHINE if defined PROCESSOR_ARCHITEW6432 set "MACHINE=%PROCESSOR_ARCHITEW6432%"
 if not defined MACHINE set "MACHINE=%PROCESSOR_ARCHITECTURE%"
-if /i not "%MACHINE%"=="ARM64" goto :not_arm64
+rem What it builds: ARCH, by the names of Visual Studio's prompts and
+rem components.
+set "ARCH="
+if /i "%MACHINE%"=="ARM64" (set "ARCH=arm64" & set "VCVARS=vcvarsarm64.bat" & set "VCTOOLS=Microsoft.VisualStudio.Component.VC.Tools.ARM64")
+if /i "%MACHINE%"=="AMD64" (set "ARCH=x64" & set "VCVARS=vcvars64.bat" & set "VCTOOLS=Microsoft.VisualStudio.Component.VC.Tools.x86.x64")
+if not defined ARCH goto :not_supported
 
 rem ---------------------------------------------------------------------
-rem Visual Studio's ARM64 build tools, unless a developer prompt for ARM64
-rem already has them on PATH. A compiler for anything else there, an x64
-rem prompt's, gives way to vcvarsarm64's.
+rem Visual Studio's build tools for it, unless a developer prompt for this
+rem machine already has them on PATH. A compiler for anything else there
+rem gives way to the one vcvars sets up.
 set "TOOLS_ARCH=%VSCMD_ARG_TGT_ARCH%"
 if not defined TOOLS_ARCH set "TOOLS_ARCH=%Platform%"
-if /i not "%TOOLS_ARCH%"=="arm64" goto :find_vs
+if /i not "%TOOLS_ARCH%"=="%ARCH%" goto :find_vs
 where cl >nul 2>nul
 if not errorlevel 1 goto :have_vs
 :find_vs
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%VSWHERE%" goto :no_vs
 set "VSINSTALL="
-for /f "usebackq tokens=*" %%I in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath`) do set "VSINSTALL=%%I"
+for /f "usebackq tokens=*" %%I in (`"%VSWHERE%" -latest -products * -requires %VCTOOLS% -property installationPath`) do set "VSINSTALL=%%I"
 if not defined VSINSTALL goto :no_vs
-if not exist "%VSINSTALL%\VC\Auxiliary\Build\vcvarsarm64.bat" goto :no_vs
+if not exist "%VSINSTALL%\VC\Auxiliary\Build\%VCVARS%" goto :no_vs
 echo Visual Studio: %VSINSTALL%
-rem vcvarsarm64 asks vswhere itself, by name.
+rem vcvars asks vswhere itself, by name.
 set "PATH=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%PATH%"
-call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsarm64.bat" >nul
-if /i not "%VSCMD_ARG_TGT_ARCH%"=="arm64" goto :no_vs
+call "%VSINSTALL%\VC\Auxiliary\Build\%VCVARS%" >nul
+if /i not "%VSCMD_ARG_TGT_ARCH%"=="%ARCH%" goto :no_vs
 where cl >nul 2>nul
 if errorlevel 1 goto :no_vs
 rem CMake and Ninja as Visual Studio's C++ CMake tools ship them.
@@ -86,7 +92,7 @@ if errorlevel 1 goto :no_cmake
 rem ---------------------------------------------------------------------
 rem Build.
 echo.
-echo App     : %REPO%
+echo App     : %REPO%, for %ARCH%
 echo Version : %VERSION%
 echo Output  : %BUILD_DIR%
 echo.
@@ -99,9 +105,9 @@ rmdir /s /q "%BUILD_DIR%"
 
 cmake -S "%REPO%" -B "%BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNIBBLER_BUILD_TESTS=OFF
 if errorlevel 1 goto :fail
-rem The application alone. A Release build copies the ARM64 C++ runtime it
-rem was built with next to Nibbler.exe (CMakeLists.txt), and setup.iss ships
-rem it from there.
+rem The application alone. A Release build copies the C++ runtime it was
+rem built with next to Nibbler.exe (CMakeLists.txt), and setup.iss ships it
+rem from there.
 cmake --build "%BUILD_DIR%" --target Nibbler
 if errorlevel 1 goto :fail
 if not exist "%BUILD_DIR%\Nibbler.exe" (
@@ -132,7 +138,7 @@ rem Excluding the Output folder from the scanner ends it altogether.
 set /a TRY=0
 :iscc_again
 set /a TRY+=1
-"%ISCC%" /Qp "%SCRIPT_DIR%setup.iss"
+"%ISCC%" /Qp /DArch=%ARCH% "%SCRIPT_DIR%setup.iss"
 if not errorlevel 1 goto :iscc_done
 if %TRY% geq 5 goto :fail
 set /a WAIT=TRY*2
@@ -147,17 +153,17 @@ dir /b /o-d "%SCRIPT_DIR%Output\*.exe" 2>nul
 goto :done
 
 rem ---------------------------------------------------------------------
-:not_arm64
-echo Error: Nibbler builds on Windows on ARM (ARM64) only, and this machine
-echo is %MACHINE%. The build runs a tool it has just built, so it has to run
-echo on the processor it builds for.
+:not_supported
+echo Error: Nibbler builds on Windows on ARM (ARM64) and on x64 only, and this
+echo machine is %MACHINE%. The build runs a tool it has just built, so it has
+echo to run on the processor it builds for.
 goto :fail
 
 :no_vs
-echo Error: no Visual Studio with the C++ ARM64 build tools was found.
+echo Error: no Visual Studio with the C++ build tools for %ARCH% was found.
 echo Install Visual Studio 2022 or later, or its Build Tools, with the workload
-echo "Desktop development with C++" and its ARM64 build tools, the component
-echo Microsoft.VisualStudio.Component.VC.Tools.ARM64.
+echo "Desktop development with C++" and its %ARCH% build tools, the component
+echo %VCTOOLS%.
 goto :fail
 
 :no_cmake

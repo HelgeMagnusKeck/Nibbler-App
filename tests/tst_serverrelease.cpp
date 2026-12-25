@@ -4,6 +4,7 @@
 
 #include "NibblerTest.h"
 
+#include "core/Machine.h"
 #include "core/utils/StringUtils.h"
 #include "server/ServerRelease.h"
 
@@ -57,12 +58,16 @@ const char* kLatestRelease = R"json({
 })json";
 
 // The same release as it would be for this platform: on Linux with the
-// Linux package in place of the Windows one, so that the tests below read
-// the same for both. Windows takes it as it came.
+// Linux package in place of the Windows one, and on x64 with that
+// machine's, so that the tests below read the same for all. Windows on Arm
+// takes it as it came.
 #ifdef _WIN32
 std::string forThisPlatform(std::string json)
 {
-    return json;
+    if (!Machine::kX64)
+        return json;
+    json = replaceAll(json, "win-arm64.zip", "win-x64.zip");
+    return replaceAll(json, "WIN-ARM64.zip", "WIN-X64.zip");
 }
 #else
 std::string forThisPlatform(std::string json)
@@ -74,13 +79,20 @@ std::string forThisPlatform(std::string json)
 
 const std::string kThisRelease = forThisPlatform(kLatestRelease);
 
-// A release with the packages of both platforms, as the server's releases
-// have them since 0.4.4 (sizes and digests made up).
-const char* kBothPackages = R"json({
+// A release with the packages of all platforms, as the server's releases
+// have them since 0.4.4 and the Nemotron Cascade-3 server's have for x64
+// too (sizes and digests made up).
+const char* kAllPackages = R"json({
   "html_url": "https://github.com/HelgeMagnusKeck/Nibbler/releases/tag/v0.4.4",
   "tag_name": "v0.4.4",
   "name": "Nibbler 0.4.4",
   "assets": [
+    {
+      "name": "Nibbler-0.4.4-win-x64.zip",
+      "size": 5900000,
+      "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "browser_download_url": "https://github.com/HelgeMagnusKeck/Nibbler/releases/download/v0.4.4/Nibbler-0.4.4-win-x64.zip"
+    },
     {
       "name": "Nibbler-0.4.4-win-arm64.zip",
       "size": 8123456,
@@ -173,28 +185,31 @@ NIBBLER_TEST_CASE(parsesOnlySha256Digests)
 }
 
 #ifdef _WIN32
-// A release without the package for Windows on Arm has nothing to install.
+// A release without the package for this Windows has nothing to install:
+// the one for the other processor is not taken for it.
 NIBBLER_TEST_CASE(refusesAReleaseWithoutThePackage)
 {
+    const std::string name = forThisPlatform("\"name\": \"Nibbler-0.1.2-win-arm64.zip\"");
     std::string error;
-    const std::string otherAsset =
-        replaceAll(kLatestRelease, "\"name\": \"Nibbler-0.1.2-win-arm64.zip\"",
-                   "\"name\": \"Nibbler-0.1.2-linux-x64.tar.gz\"");
-    NIBBLER_VERIFY(!ServerRelease::parse(otherAsset, &error).has_value());
-    NIBBLER_VERIFY(error.find("Nibbler-0.1.2-win-arm64.zip") != std::string::npos);
-    NIBBLER_VERIFY(error.find("v0.1.2") != std::string::npos);
+    for (const char* other : { "linux-x64.tar.gz", Machine::kX64 ? "win-arm64.zip" : "win-x64.zip" }) {
+        NIBBLER_DATA_ROW(other);
+        error.clear();
+        const std::string otherAsset =
+            replaceAll(kThisRelease, name, std::string("\"name\": \"Nibbler-0.1.2-") + other + "\"");
+        NIBBLER_VERIFY(!ServerRelease::parse(otherAsset, &error).has_value());
+        NIBBLER_VERIFY(error.find(forThisPlatform("Nibbler-0.1.2-win-arm64.zip")) != std::string::npos);
+        NIBBLER_VERIFY(error.find("v0.1.2") != std::string::npos);
+    }
 
     // An asset of an older version is not this release's package either.
     error.clear();
-    const std::string olderAsset =
-        replaceAll(kLatestRelease, "\"name\": \"Nibbler-0.1.2-win-arm64.zip\"",
-                   "\"name\": \"Nibbler-0.1.1-win-arm64.zip\"");
+    const std::string olderAsset = replaceAll(kThisRelease, name, replaceAll(name, "0.1.2", "0.1.1"));
     NIBBLER_VERIFY(!ServerRelease::parse(olderAsset, &error).has_value());
     NIBBLER_VERIFY(!error.empty());
 
     error.clear();
     NIBBLER_VERIFY(!ServerRelease::parse(R"({"tag_name": "v0.3.0", "assets": []})", &error).has_value());
-    NIBBLER_VERIFY(error.find("Nibbler-0.3.0-win-arm64.zip") != std::string::npos);
+    NIBBLER_VERIFY(error.find(forThisPlatform("Nibbler-0.3.0-win-arm64.zip")) != std::string::npos);
 
     error.clear();
     NIBBLER_VERIFY(!ServerRelease::parse(R"({"tag_name": "v0.3.0"})", &error).has_value());
@@ -264,10 +279,15 @@ NIBBLER_TEST_CASE(parsesATagWithoutV)
     NIBBLER_COMPARE(release->zipSize, int64_t(10));
 }
 
-// Of a release with both platforms' packages, this platform's is taken.
+// Of a release with all platforms' packages, this platform's is taken:
+// an application for Windows on Arm passes over the one for x64.
 NIBBLER_TEST_CASE(takesThisPlatformsPackage)
 {
-#ifdef _WIN32
+#ifdef _M_X64
+    const std::string mine = "Nibbler-0.4.4-win-x64.zip";
+    const std::string sha = "3333333333333333333333333333333333333333333333333333333333333333";
+    const int64_t size = 5900000;
+#elif defined(_WIN32)
     const std::string mine = "Nibbler-0.4.4-win-arm64.zip";
     const std::string sha = "1111111111111111111111111111111111111111111111111111111111111111";
     const int64_t size = 8123456;
@@ -277,7 +297,7 @@ NIBBLER_TEST_CASE(takesThisPlatformsPackage)
     const int64_t size = 6543210;
 #endif
     std::string error;
-    const std::optional<ServerReleaseInfo> release = ServerRelease::parse(kBothPackages, &error);
+    const std::optional<ServerReleaseInfo> release = ServerRelease::parse(kAllPackages, &error);
     NIBBLER_VERIFY(release.has_value());
     NIBBLER_COMPARE(error, std::string());
     NIBBLER_COMPARE(release->version, std::string("0.4.4"));

@@ -2,6 +2,7 @@
 // Before anything that brings in windows.h: winsock2 has to come first.
 #include "RunningStandIn.h"
 
+#include "BuildServers.h"
 #include "NibblerTest.h"
 #include "TempDir.h"
 
@@ -283,6 +284,8 @@ const char* const kSaved = R"({
 
 NIBBLER_INIT_TEST_CASE()
 {
+    // The Qwen server's page.
+    NIBBLER_NEEDS_ALL_SERVERS();
     MainThread::adopt();
     application = std::make_unique<Application>("Nibbler test", Size(800, 600));
     NIBBLER_VERIFY(Paths::isFile(FAKE_NIBBLER_EXE));

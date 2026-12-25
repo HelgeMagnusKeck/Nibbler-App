@@ -578,6 +578,7 @@ NIBBLER_TEST_CASE(cellsAreTwoDevicePixelsApart)
 
 NIBBLER_TEST_CASE(thePageIsInTheNavigation)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     AppFixture f;
     NavigationView* nav = f.app->navigation();
     ModelViewPage* page = f.app->modelView();
@@ -596,6 +597,7 @@ NIBBLER_TEST_CASE(thePageIsInTheNavigation)
 
 NIBBLER_TEST_CASE(itPollsOnlyWhileOnShow)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     AppFixture f;
     NavigationView* nav = f.app->navigation();
     ModelViewPage* page = f.app->modelView();
@@ -1489,6 +1491,7 @@ NIBBLER_TEST_CASE(cellsOnlyIsTheCellsAlone)
 
 NIBBLER_TEST_CASE(theFlyoutsGridAsksOnlyWhileUpAndShown)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     // An installation with all its files: nothing lies over the flyout's
     // graph (FlyoutView::notice()).
     nibbler::test::TwoServers two;
@@ -1559,6 +1562,7 @@ NIBBLER_TEST_CASE(theFlyoutsGridAsksOnlyWhileUpAndShown)
 
 NIBBLER_TEST_CASE(theFlyoutsGridShowsTokensAndAnOldServerQuietly)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     std::atomic<bool> old { true };
     std::atomic<int> seq { 1 };
     LoopbackHttpServer server([&](const LoopbackHttpServer::Request&) {

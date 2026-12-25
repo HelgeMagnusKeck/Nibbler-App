@@ -1,5 +1,6 @@
 @echo off
-rem Builds Nibbler and packs it into Output\Nibbler-VERSION-arm64.exe.
+rem Builds Nibbler and packs it into Output\Nibbler-VERSION-arm64.exe, or
+rem -x64.exe on an x64 machine.
 rem
 rem Double-click it, or run it from a prompt; --clean rebuilds from
 rem scratch. See nibbler-windows-common.cmd for what it does.

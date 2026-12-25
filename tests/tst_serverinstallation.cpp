@@ -95,20 +95,23 @@ NIBBLER_TEST_CASE(inspectReadsPackageJson)
     NIBBLER_COMPARE(server.version, std::string("0.1.2"));
     NIBBLER_COMPARE(server.commit, std::string("8950e38"));
     NIBBLER_COMPARE(server.vcRuntime, std::string());
+    NIBBLER_COMPARE(server.cuda, std::string());
 }
 
-// A byte order mark, as an editor may leave, and a runtime asked for.
+// A byte order mark, as an editor may leave, and a runtime and a CUDA
+// version asked for.
 NIBBLER_TEST_CASE(inspectReadsPackageJsonWithBom)
 {
     TempDir dir("nibbler-installation");
     NIBBLER_VERIFY(dir.isValid());
     const ServerLayout layout(rootIn(dir));
     NIBBLER_VERIFY(writeText(layout.packageFile(),
-                             "\xef\xbb\xbf{\"version\": \"0.2.0\", \"vcRuntime\": \"14.44\"}"));
+                             "\xef\xbb\xbf{\"version\": \"0.2.0\", \"vcRuntime\": \"14.44\", \"cuda\": \"13.5\"}"));
     const InstalledServer server = ServerInstallation::inspect(layout);
     NIBBLER_VERIFY(!server.present);
     NIBBLER_COMPARE(server.version, std::string("0.2.0"));
     NIBBLER_COMPARE(server.vcRuntime, std::string("14.44"));
+    NIBBLER_COMPARE(server.cuda, std::string("13.5"));
 }
 
 #ifndef _WIN32

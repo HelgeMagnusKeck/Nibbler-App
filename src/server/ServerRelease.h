@@ -43,7 +43,7 @@ inline constexpr const char* kLatestUrl =
     "https://api.github.com/repos/HelgeMagnusKeck/Nibbler/releases/latest";
 
 // A release from the API's JSON. Nothing, and `error` in words, where it
-// is not a release or has no package for Windows on Arm.
+// is not a release or has no package for this machine.
 std::optional<ServerReleaseInfo> parse(const std::string& json, std::string* error);
 
 // Asks GitHub for the latest release: drafts and pre-releases are never

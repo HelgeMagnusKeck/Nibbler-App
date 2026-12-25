@@ -8,6 +8,7 @@
 // Cascade-3 server's folder and checkpoint the same way. Every stand-in a case started is ended with
 // the object, however the case ends.
 
+#include "BuildServers.h"
 #include "TempDir.h"
 
 #include "app/ServerController.h"

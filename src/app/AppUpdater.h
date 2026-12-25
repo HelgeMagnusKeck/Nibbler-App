@@ -22,7 +22,7 @@ struct Release;
 }
 
 // A release of the application, and the one file of it the update runs:
-// the installer for Windows on Arm.
+// the installer for this copy's processor.
 struct AppReleaseInfo {
     // "0.2.0", the tag without its "v"; "v0.2.0".
     std::string version;
@@ -31,7 +31,8 @@ struct AppReleaseInfo {
     std::string pageUrl;
     // "2026-12-20T10:00:00Z"; empty where GitHub did not say.
     std::string publishedAt;
-    // "Nibbler-0.2.0.0-arm64.exe", where to download it, and its size.
+    // "Nibbler-0.2.0.0-arm64.exe" (or -x64.exe), where to download it, and
+    // its size.
     std::string installerName;
     std::string installerUrl;
     int64_t installerSize = 0;
@@ -55,12 +56,12 @@ inline constexpr const wchar_t* kUpdatedArgument = L"--updated";
 
 // A release from the API's JSON, or from what GitHubRelease made of it.
 // Nothing, and `error` in words, where it is none or has no installer
-// for Windows on Arm.
+// for this copy's processor.
 std::optional<AppReleaseInfo> parse(const std::string& json, std::string* error);
 std::optional<AppReleaseInfo> fromRelease(const GitHubRelease::Release& release, std::string* error);
 
 // "Nibbler-<anything>-arm64.exe", any case, a plain file name: what the
-// release script names the installer.
+// release script names the installer; on x64 "-x64.exe".
 bool isInstallerName(const std::string& name);
 
 // Whether `release` is a later version than `current`: strictly, part by

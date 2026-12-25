@@ -40,13 +40,16 @@ class Window;
 //   0. Choose models -- Qwen4-35B-A3B, Mistral 5 Nano and Nemotron
 //                  Cascade-3, a card each with a line on what it is; those
 //                  installed ticked to begin with and marked so, Qwen where
-//                  nothing is. At least one.
+//                  nothing is. At least one. A build with one server
+//                  (ServerKinds::kSeveral) has no choice to make: its setup
+//                  begins with the next step.
 //                  The Qwen part works on ServerController::installation(),
 //                  which follows the active model: Next makes Qwen the
 //                  active model for the setup's length where it is ticked
 //                  (Cancel puts the one before back).
 //   1. This PC  -- what the server needs, checked (PcCheck): Windows on
-//                  Arm, the NVIDIA GPU and its driver, the memory, the
+//                  Arm (on x64 the laptop's own rows, the processor among
+//                  them), the NVIDIA GPU and its driver, the memory, the
 //                  GPU's share of it and what that leaves Windows, the
 //                  disk. Next once nothing fails; a warning -- a setting
 //                  to change before the model loads -- lets the user on.
@@ -106,6 +109,8 @@ class SetupPage : public Widget
 {
 public:
     enum Step { ChooseStep, PcStep, ServerStep, ModelStep, DoneStep, StepCount };
+    // Where it starts, and Back ends.
+    static constexpr Step kFirstStep = ServerKinds::kSeveral ? ChooseStep : PcStep;
 
     SetupPage(ServerController* controller, ServerAppSettings* settings, Window* owner,
               Widget* parent = nullptr);
@@ -138,7 +143,8 @@ public:
     // folder again.
     void useDownloadFolder(const std::string& folder);
 
-    // The Choose step's ticks, as clicks on its cards make them.
+    // The Choose step's ticks, as clicks on its cards make them. A server
+    // this build has not has no card: never ticked, its box null.
     void tick(ServerKind kind, bool on);
     bool ticked(ServerKind kind) const;
     CheckBox* choiceBox(ServerKind kind) const;

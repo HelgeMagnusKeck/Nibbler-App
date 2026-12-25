@@ -131,12 +131,15 @@ NIBBLER_TEST_CASE(theKindIsKeptByItsKey)
     for (const ServerKind kind : ServerKinds::kAll)
         NIBBLER_COMPARE(ServerKinds::fromKey(ServerKinds::key(kind)), kind);
     NIBBLER_COMPARE(std::string(ServerKinds::key(ServerKind::Cascade)), std::string("cascade"));
-    NIBBLER_COMPARE(ServerKinds::fromKey("something"), ServerKind::Qwen);
+    NIBBLER_COMPARE(ServerKinds::fromKey("something"), ServerKinds::kDefault);
 }
 
 NIBBLER_TEST_CASE(theSettingsKeepOnlyWhatDiffers)
 {
     NIBBLER_COMPARE(CascadeSettings().toJson(), std::string("{}"));
+    // The server's own default for the machine: the model's length, and on
+    // x64 what leaves the 8 GB GPU room for the model.
+    NIBBLER_COMPARE(CascadeSettings().ctx, Machine::kX64 ? 65536 : 262144);
     NIBBLER_COMPARE(CascadeSettings().slots, 1);
     NIBBLER_VERIFY(contains(everything().toJson(), R"("slots":4)"));
     CascadeSettings s;
@@ -243,7 +246,8 @@ NIBBLER_TEST_CASE(theHelpSaysWhatTheServerActsOn)
 
 NIBBLER_TEST_CASE(theSpeedOptionsGoOnlyToAServerThatHasThem)
 {
-    const std::string base = "--port 8087 --host 127.0.0.1 --model-dir models --ctx 262144";
+    const std::string base =
+        "--port 8087 --host 127.0.0.1 --model-dir models --ctx " + std::to_string(CascadeLimits::kCtxDefault);
     const CascadeSettings all = everything();
     // Not known yet: nothing on a guess.
     NIBBLER_COMPARE(joined(CascadeCommand::arguments(all, "models", ServerOptions())), base);
@@ -320,8 +324,8 @@ NIBBLER_TEST_CASE(theCommandLineHidesTheKeyAndLeavesOutWhatIsNotTaken)
     s.apiKey = "secret";
     s.thinkingLoop = 64;
     NIBBLER_COMPARE(joined(CascadeCommand::arguments(s, "models", ServerOptions())),
-                    std::string("--port 8087 --host 127.0.0.1 --model-dir models --ctx 262144 --api-key secret "
-                                "--thinking-loop 64"));
+                    "--port 8087 --host 127.0.0.1 --model-dir models --ctx "
+                        + std::to_string(CascadeLimits::kCtxDefault) + " --api-key secret --thinking-loop 64");
     NIBBLER_VERIFY(!contains(CascadeCommand::commandLine("nibbler", s, "models", ServerOptions(), true), "secret"));
     const ServerOptions older = CascadeCheck::readHelp("nibbler 0.4.12\n  --port N  port\n  --api-key KEY  key\n").options;
     NIBBLER_VERIFY(older.known);
@@ -423,6 +427,7 @@ NIBBLER_TEST_CASE(thePlanIsReadAsTheOtherServers)
     const ServerOptions options = CascadeCheck::probe(exe).options;
     std::string error;
     CascadeSettings s;
+    s.ctx = CascadeLimits::kCtxMax;
     s.hostCacheGib = 4;
     const std::optional<MemoryPlan> plan =
         ServerMemory::runPlanWith(exe, CascadeCommand::arguments(s, two.cascadeModel, options), &error);
@@ -500,6 +505,7 @@ NIBBLER_TEST_CASE(aStartNeverGivesAServerAnOptionItDoesNotKnow)
 // after its program changed.
 NIBBLER_TEST_CASE(itsOptionsAreKnownWhileAnotherServerIsActive)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready && two.setUpCascade("plan"));
     ServerController controller(two.settings.server());
@@ -559,9 +565,11 @@ NIBBLER_TEST_CASE(requestsAtOnceCountWhereTheServerTakesThem)
         s.slots = 2;
         NIBBLER_VERIFY(next.saveCascadeSettings(s));
         NIBBLER_COMPARE(next.installation().settings.slots, std::min(expected, 2));
-        NIBBLER_VERIFY(next.setKind(ServerKind::Qwen));
-        NIBBLER_VERIFY(next.setKind(ServerKind::Cascade));
-        NIBBLER_COMPARE(next.installation().settings.slots, std::min(expected, 2));
+        if constexpr (ServerKinds::kSeveral) {
+            NIBBLER_VERIFY(next.setKind(ServerKind::Qwen));
+            NIBBLER_VERIFY(next.setKind(ServerKind::Cascade));
+            NIBBLER_COMPARE(next.installation().settings.slots, std::min(expected, 2));
+        }
         next.start();
         NIBBLER_VERIFY(runUntil([&] { return next.status().state == ServerState::Running; }));
         two.track(next);
@@ -598,6 +606,7 @@ NIBBLER_TEST_CASE(aServerLeftInItsOwnFolderIsFound)
 
 NIBBLER_TEST_CASE(itsFoldersAreKeptAndForgotten)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.makeCascade());
@@ -647,6 +656,7 @@ NIBBLER_TEST_CASE(itsFoldersAreKeptAndForgotten)
 
 NIBBLER_TEST_CASE(aSwitchGoesFromEachToAnyOther)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -743,7 +753,8 @@ NIBBLER_TEST_CASE(theRealServerLoadsAnswersAndUnloads)
     NIBBLER_VERIFY(two.ready);
     const int port = nibbler::test::unusedPort();
     ServerController controller(two.settings.server());
-    NIBBLER_VERIFY(two.installQwenModel(controller));
+    if constexpr (ServerKinds::kSeveral)
+        NIBBLER_VERIFY(two.installQwenModel(controller));
     const CascadeCheck::ServerProbe probe = CascadeCheck::probe(MistralCheck::findExe(serverFolder));
     std::printf("e2e: version %s %s\n", probe.version.c_str(), probe.problem.c_str());
     NIBBLER_VERIFY(probe.ok());
@@ -760,15 +771,18 @@ NIBBLER_TEST_CASE(theRealServerLoadsAnswersAndUnloads)
     controller.checkOwnMemory(ServerKind::Cascade);
     NIBBLER_VERIFY(runUntil([&] { return !controller.ownMemoryCheckRunning(); }, 30000));
     if (const std::optional<MemoryPlan>& plan = controller.ownMemoryPlan(ServerKind::Cascade))
-        std::printf("e2e: plan %s, %.1f GiB of GPU memory, %.1f pinned, %d snapshots %s\n", plan->ok ? "ok" : "no",
-                    plan->deviceBytes / 1073741824.0, plan->pinnedBytes / 1073741824.0, plan->snapshots,
-                    plan->error.c_str());
+        std::printf("e2e: plan %s, %.1f GiB of GPU memory, %.1f pinned, %d snapshots, %d of %d experts on the GPU %s\n",
+                    plan->ok ? "ok" : "no", plan->deviceBytes / 1073741824.0, plan->pinnedBytes / 1073741824.0,
+                    plan->snapshots, plan->expertsGpu, plan->expertsTotal, plan->error.c_str());
 
-    // Qwen's stand-in first, then the switch to the real one.
+    // Qwen's stand-in first, then the switch to the real one; where there
+    // is no other server, a plain start.
     controller.start();
-    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
-    two.track(controller);
-    NIBBLER_VERIFY(controller.switchTo(ServerKind::Cascade));
+    if constexpr (ServerKinds::kSeveral) {
+        NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+        two.track(controller);
+        NIBBLER_VERIFY(controller.switchTo(ServerKind::Cascade));
+    }
     double seen = -1;
     NIBBLER_VERIFY(runUntil(
         [&] {

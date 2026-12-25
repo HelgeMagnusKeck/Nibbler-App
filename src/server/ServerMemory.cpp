@@ -650,6 +650,8 @@ std::optional<MemoryPlan> parsePlan(std::string_view json, std::string* error)
     plan.contextTokens = static_cast<int64_t>(numberOf(chosen, "context"));
     plan.slots = static_cast<int>(numberOf(chosen, "slots"));
     plan.kvPool = boolOf(chosen, "kvPool");
+    plan.expertsGpu = static_cast<int>(numberOf(chosen, "expertsGpu"));
+    plan.expertsTotal = static_cast<int>(numberOf(chosen, "expertsTotal"));
     const Json& advice = member(root, "advice");
     plan.minShareGb = static_cast<int>(numberOf(advice, "minShareGb"));
     plan.maxShareGb = static_cast<int>(numberOf(advice, "maxShareGb"));

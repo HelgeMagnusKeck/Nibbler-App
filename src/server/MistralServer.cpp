@@ -46,7 +46,7 @@ ServerKind ServerKinds::fromKey(std::string_view key)
     for (const ServerKind kind : kAll)
         if (lower == ServerKinds::key(kind))
             return kind;
-    return ServerKind::Qwen;
+    return kDefault;
 }
 
 const char* ServerKinds::modelName(ServerKind kind)
@@ -679,11 +679,7 @@ std::string MistralCheck::trunk4FileProblem(const std::string& path)
 
 std::string MistralRelease::packageName(const std::string& version, const Program& program)
 {
-#ifdef _WIN32
-    return std::string(program.assetPrefix) + "-" + version + "-win-arm64.zip";
-#else
-    return std::string(program.assetPrefix) + "-" + version + "-linux-arm64.tar.gz";
-#endif
+    return std::string(program.assetPrefix) + "-" + version + Machine::kPackageSuffix;
 }
 
 namespace {

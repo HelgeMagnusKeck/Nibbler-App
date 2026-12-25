@@ -197,7 +197,7 @@ private:
     int m_chartGroup = -1;
     double m_elapsed = 0.0;
     // The model whose results are on show, and those of the others.
-    ServerKind m_kind = ServerKind::Qwen;
+    ServerKind m_kind = ServerKinds::kDefault;
     struct Kept {
         std::vector<std::optional<BenchmarkResult>> results;
         std::vector<int64_t> written;
@@ -207,6 +207,7 @@ private:
         std::array<double, kGroups> highest;
         std::array<XyChart::Data, kGroups> charts;
     };
+    // By ServerKinds::indexOf().
     std::array<std::optional<Kept>, ServerKinds::kAll.size()> m_kept;
     // The run's totals of the last second and a half, for the charts'
     // rates.

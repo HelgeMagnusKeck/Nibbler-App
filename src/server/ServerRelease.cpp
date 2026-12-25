@@ -1,5 +1,6 @@
 #include "ServerRelease.h"
 
+#include "core/Machine.h"
 #include "core/logging/LogCategories.h"
 #include "core/utils/StringUtils.h"
 #include "net/GitHubRelease.h"
@@ -19,11 +20,7 @@ std::optional<ServerReleaseInfo> fromRelease(const GitHubRelease::Release& relea
 
     // The package's name is fixed by the server's release script; a
     // release with other files only, or none, has nothing to install.
-#ifdef _WIN32
-    const std::string wanted = "Nibbler-" + info.version + "-win-arm64.zip";
-#else
-    const std::string wanted = "Nibbler-" + info.version + "-linux-arm64.tar.gz";
-#endif
+    const std::string wanted = "Nibbler-" + info.version + Machine::kPackageSuffix;
     const GitHubRelease::Asset* zip = GitHubRelease::findAsset(release, wanted);
     const auto fail = [error](std::string why) -> std::optional<ServerReleaseInfo> {
         if (error)

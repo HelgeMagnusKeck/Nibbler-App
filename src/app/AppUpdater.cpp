@@ -2,6 +2,7 @@
 
 #include "AppUpdater.h"
 
+#include "core/Machine.h"
 #include "core/logging/LogCategories.h"
 #include "core/utils/Paths.h"
 #include "core/utils/Sha256.h"
@@ -99,7 +100,8 @@ bool isInstallerName(const std::string& name)
 {
     const std::string lower = toLower(name);
     const std::string prefix = "nibbler-";
-    const std::string suffix = "-arm64.exe";
+    // This copy's own processor: a release has an installer for each.
+    const std::string suffix = std::string("-") + Machine::kArchitecture + ".exe";
     return lower.size() > prefix.size() + suffix.size() && lower.starts_with(prefix)
            && lower.ends_with(suffix) && lower.find_first_of("\\/:*?\"<>|") == std::string::npos;
 }
@@ -125,8 +127,8 @@ std::optional<AppReleaseInfo> fromRelease(const GitHubRelease::Release& release,
     }
     if (info.installerName.empty() && kNeedsInstaller) {
         if (error)
-            *error = format("Release %s has no installer for Windows on Arm (Nibbler-%s-arm64.exe).",
-                            info.tag.c_str(), info.version.c_str());
+            *error = format("Release %s has no installer for %s (Nibbler-%s-%s.exe).", info.tag.c_str(),
+                            Machine::kSystem, info.version.c_str(), Machine::kArchitecture);
         return std::nullopt;
     }
     if (error)

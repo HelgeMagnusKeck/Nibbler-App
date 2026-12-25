@@ -7,9 +7,11 @@ short, non-technical introduction for people who use the app.
 ## What this is
 
 Nibbler: a C++20 / Dear ImGui desktop application for Windows 11 on ARM
-(ARM64), drawn through Direct3D 11, and for Linux on arm64 (DGX OS /
-Ubuntu 24.04, the DGX Spark), drawn through OpenGL, on its own widget
-toolkit (`src/ui`, `src/widgets`). It is the front end of the Nibbler inference server: it
+(ARM64) and on x64, drawn through Direct3D 11, and for Linux on arm64
+(DGX OS / Ubuntu 24.04, the DGX Spark), drawn through OpenGL, on its own
+widget toolkit (`src/ui`, `src/widgets`). The x64 build is for laptops with
+an RTX 4070 and has one server, Nemotron Cascade-3's (docs/DEVELOPMENT.md,
+"The x64 build"). It is the front end of the Nibbler inference server: it
 installs the server and its model, loads and unloads the model, and shows
 how fast the server works.
 
@@ -116,20 +118,26 @@ does.
   glyphs that identify a control and for accents (`tests/tst_theme.cpp`).
   Where a Windows colour falls short, darken or lighten it to the
   threshold, keep the hue, and say so in `Theme.cpp`.
-- **Windows 11 on ARM64 and Linux on arm64, nothing else.** Windows is
-  built with the MSVC ARM64 toolset, natively on an ARM64 machine, and
-  draws through Direct3D 11; Linux (DGX OS / Ubuntu 24.04, GNOME through
-  XWayland) with GCC 13 or newer, and draws through OpenGL on GLFW's X11
-  window. CMake refuses every other target. No x64, ARM64EC or macOS
-  builds.
+- **Windows 11 on ARM64 and x64, and Linux on arm64, nothing else.** Windows
+  is built with the MSVC toolset, each architecture natively on a machine of
+  its own, and draws through Direct3D 11; Linux (DGX OS / Ubuntu 24.04,
+  GNOME through XWayland) with GCC 13 or newer, and draws through OpenGL on
+  GLFW's X11 window. CMake refuses every other target. No Linux on x64, no
+  ARM64EC, no macOS builds.
+- **One place knows the processor.** `src/core/Machine.h` says what the
+  build is for, and `ServerKinds::kAll` (`src/server/MistralServer.h`) which
+  servers it has; the pages, the setup, the PC check, the updates and the
+  tests go by these two. No `_M_X64` elsewhere, but where the code itself is
+  the processor's (cpuid in `PcCheck.cpp`).
 - **Platform code comes in pairs.** `#ifdef _WIN32` with the Windows code
   unchanged, `#else` with the Linux code calling Linux directly (X11,
   D-Bus, Fontconfig, POSIX), no emulation of Win32; or a `<Name>Linux.cpp`
   beside the Windows file, each listed under its platform in
   `cmake/NibblerSources.cmake`. Windows must not lose anything by it.
-- **Both builds and both test runs, for every change.** `tools\build.cmd
+- **Every build and test run, for every change.** `tools\build.cmd
   debug --test` on Windows and `tools/build.sh debug --test` on Linux (in
-  WSL here: docs/DEVELOPMENT.md); a change is done when both pass. Linux
+  WSL here: docs/DEVELOPMENT.md); a change is done when both pass, and
+  before a release `tools\build.cmd debug --test` on an x64 PC too. Linux
   builds with `-Wall -Wextra -Werror`.
 - **Every change comes with tests** under `tests/` (one `tst_*.cpp` per area,
   listed in `tests/CMakeLists.txt`, on `tests/NibblerTest.h`).

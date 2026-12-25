@@ -5,6 +5,8 @@
 // is written -- the commit and the day it was built from, and the
 // processor it is for.
 
+#include "core/Machine.h"
+
 namespace nibbler::BuildInfo {
 
 // "0.1.0".
@@ -23,10 +25,10 @@ const char* commit();
 // The day the build was configured, "2026-12-14" (UTC).
 const char* buildDate();
 
-// The one processor Nibbler is built for.
+// The processor this copy is built for: "arm64" or "x64".
 inline const char* architecture()
 {
-    return "arm64";
+    return Machine::kArchitecture;
 }
 
 } // namespace nibbler::BuildInfo

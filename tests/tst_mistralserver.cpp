@@ -76,6 +76,7 @@ NIBBLER_INIT_TEST_CASE()
 
 NIBBLER_TEST_CASE(theKindIsKeptByItsKey)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     NIBBLER_COMPARE(std::string(ServerKinds::key(ServerKind::Qwen)), std::string("qwen"));
     NIBBLER_COMPARE(std::string(ServerKinds::key(ServerKind::Mistral)), std::string("mistral"));
     NIBBLER_COMPARE(ServerKinds::fromKey("mistral"), ServerKind::Mistral);
@@ -86,8 +87,39 @@ NIBBLER_TEST_CASE(theKindIsKeptByItsKey)
     NIBBLER_COMPARE(ServerKinds::other(ServerKind::Qwen), ServerKind::Mistral);
 }
 
+// The servers a build has: all three on Arm; on x64 the Nemotron Cascade-3
+// server alone, which then stands for whatever the settings keep.
+NIBBLER_TEST_CASE(aBuildKnowsTheServersOfItsMachine)
+{
+    NIBBLER_VERIFY(ServerKinds::has(ServerKind::Cascade));
+    NIBBLER_COMPARE(ServerKinds::has(ServerKind::Qwen), !Machine::kX64);
+    NIBBLER_COMPARE(ServerKinds::has(ServerKind::Mistral), !Machine::kX64);
+    NIBBLER_COMPARE(ServerKinds::kSeveral, !Machine::kX64);
+    NIBBLER_COMPARE(ServerKinds::kDefault, Machine::kX64 ? ServerKind::Cascade : ServerKind::Qwen);
+    NIBBLER_COMPARE(ServerKinds::fromKey("qwen"), ServerKinds::kDefault);
+    NIBBLER_COMPARE(ServerKinds::fromKey("cascade"), ServerKind::Cascade);
+    // One the build does not have is never made the active one.
+    TempDir dir("nibbler-kinds");
+    SettingsManager settings(dir.path() + "/settings.db");
+    ServerController controller(settings.server());
+    NIBBLER_COMPARE(controller.setKind(ServerKind::Mistral), ServerKinds::kSeveral);
+    NIBBLER_COMPARE(controller.kind(), ServerKinds::kSeveral ? ServerKind::Mistral : ServerKind::Cascade);
+    for (size_t i = 0; i < ServerKinds::kAll.size(); ++i)
+        NIBBLER_COMPARE(ServerKinds::indexOf(ServerKinds::kAll[i]), i);
+    // The packages by the machine, for every server.
+    NIBBLER_COMPARE(MistralRelease::packageName("0.4.12", CascadeRelease::kProgram),
+                    std::string("Nibbler-Cascade-0.4.12") + Machine::kPackageSuffix);
+#ifdef _WIN32
+    NIBBLER_COMPARE(std::string(Machine::kPackageSuffix),
+                    std::string(Machine::kX64 ? "-win-x64.zip" : "-win-arm64.zip"));
+#else
+    NIBBLER_COMPARE(std::string(Machine::kPackageSuffix), std::string("-linux-arm64.tar.gz"));
+#endif
+}
+
 NIBBLER_TEST_CASE(anExistingProfileStaysWithQwen)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     // A profile from before the choice: nothing about it in the database.
     TempDir dir("nibbler-mistral");
     {
@@ -754,6 +786,7 @@ NIBBLER_TEST_CASE(theStandInsSayWhatTheyAre)
 
 NIBBLER_TEST_CASE(theMistralServerIsReadFromItsFolders)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -811,6 +844,7 @@ NIBBLER_TEST_CASE(theMistralServerIsReadFromItsFolders)
 
 NIBBLER_TEST_CASE(aSwitchStopsOneServerAndStartsTheOther)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -876,6 +910,7 @@ NIBBLER_TEST_CASE(aSwitchStopsOneServerAndStartsTheOther)
 // and the next save drops the key.
 NIBBLER_TEST_CASE(anOldTmaKeyGoesToNoServer)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -907,6 +942,7 @@ NIBBLER_TEST_CASE(anOldTmaKeyGoesToNoServer)
 // at an option it does not know, so running is the proof.
 NIBBLER_TEST_CASE(theNewerOptionsGoOnlyToAServerThatTakesThem)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     for (const bool newer : { false, true }) {
         TwoServers two;
         NIBBLER_VERIFY(two.ready);
@@ -945,6 +981,7 @@ NIBBLER_TEST_CASE(theNewerOptionsGoOnlyToAServerThatTakesThem)
 // clean stop, in which it would write them.
 NIBBLER_TEST_CASE(aStopLetsTheMistralServerKeepItsConversations)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -973,6 +1010,7 @@ NIBBLER_TEST_CASE(aStopLetsTheMistralServerKeepItsConversations)
 // them (the stand-in, which ends at an option it does not know, runs).
 NIBBLER_TEST_CASE(theQwenServersUltraModeIsNotGivenToTheNanoServer)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -998,6 +1036,7 @@ NIBBLER_TEST_CASE(theQwenServersUltraModeIsNotGivenToTheNanoServer)
 
 NIBBLER_TEST_CASE(aSwitchToAServerWithoutItsModelSaysWhy)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -1015,6 +1054,7 @@ NIBBLER_TEST_CASE(aSwitchToAServerWithoutItsModelSaysWhy)
 
 NIBBLER_TEST_CASE(aMistralStartThatFailsSaysWhy)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();

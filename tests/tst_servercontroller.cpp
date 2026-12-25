@@ -2,6 +2,7 @@
 // Before anything that brings in windows.h: winsock2 has to come first.
 #include "RunningStandIn.h"
 
+#include "BuildServers.h"
 #include "NibblerTest.h"
 #include "TempDir.h"
 
@@ -33,10 +34,13 @@ using nibbler::test::TempDir;
 // holds, the folder chosen, and a model job that makes an installation
 // ready. The server's program here is a placeholder that is never
 // started, or the stand-in server, asked for its options and its dry run;
-// starting and stopping are ServerProcess's tests.
+// starting and stopping are ServerProcess's tests. The Qwen server's
+// installation throughout; the others' are tst_mistralserver's and
+// tst_cascadeserver's.
 
 NIBBLER_INIT_TEST_CASE()
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     MainThread::adopt();
 }
 

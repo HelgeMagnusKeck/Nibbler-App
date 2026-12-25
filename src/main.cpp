@@ -1,7 +1,8 @@
-// Native code for Windows on ARM and Linux on ARM only, as CMakeLists.txt
-// also insists.
-#if !((defined(_WIN32) && defined(_M_ARM64)) || (defined(__linux__) && defined(__aarch64__)))
-#error "Nibbler is built for Windows on ARM and Linux on ARM (ARM64) only."
+// Native code for Windows on ARM64 and x64 and Linux on ARM64 only, as
+// CMakeLists.txt also insists; ARM64EC is neither.
+#if !((defined(_WIN32) && (defined(_M_ARM64) || (defined(_M_X64) && !defined(_M_ARM64EC))))                        \
+      || (defined(__linux__) && defined(__aarch64__)))
+#error "Nibbler is built for Windows (ARM64 and x64) and Linux on ARM64 only."
 #endif
 
 #include "app/MainWindow.h"

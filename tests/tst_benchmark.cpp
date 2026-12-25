@@ -601,6 +601,7 @@ NIBBLER_TEST_CASE(aGroupsHeaderBoxPicksAllItsTests)
 // same request n times: at the default 8 requests at once, 1, 2, 4 and 8.
 NIBBLER_TEST_CASE(theCardAtOnceShowsTheDifferentRequestsBesideTheSame)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-benchmark-atonce");
     SettingsManager manager(dir.path() + "/settings.db");
     manager.server()->setInstallFolder(dir.path() + "/Nibbler");
@@ -1502,6 +1503,11 @@ NIBBLER_TEST_CASE(aSkippedRowSaysWhyAndStaysOutOfTheAverage)
     nibbler::test::writeText(root + "/settings.json",
                              "{\"port\": " + std::to_string(server.port()) + ", \"ctx\": 1048576}");
     manager.server()->setInstallFolder(root);
+    // The same of the server an x64 build has.
+    CascadeSettings alone;
+    alone.port = server.port();
+    alone.ctx = 262144;
+    manager.server()->setCascadeOptions(alone.toJson());
     ServerController controller(manager.server());
     NIBBLER_COMPARE(controller.servingPort(), server.port());
     BenchmarkPage page(&controller);
@@ -1555,6 +1561,7 @@ NIBBLER_TEST_CASE(aSkippedRowSaysWhyAndStaysOutOfTheAverage)
 // with them. The stand-in answers on the Cascade server's port.
 NIBBLER_TEST_CASE(eachModelKeepsItsOwnResults)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     using nibbler::test::runUntil;
     LoopbackHttpServer server(contextServer());
     nibbler::test::TwoServers two;
@@ -1620,6 +1627,7 @@ NIBBLER_TEST_CASE(eachModelKeepsItsOwnResults)
 // for 24,576 tokens: 12,288 a request, which the 16K read does not fit.
 NIBBLER_TEST_CASE(theOwnServersReportedContextLimitsTheReadsOffered)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     using nibbler::test::runUntil;
     nibbler::test::TwoServers two;
     NIBBLER_VERIFY(two.ready);

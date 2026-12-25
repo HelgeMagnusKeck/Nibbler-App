@@ -1,14 +1,14 @@
 ---
 name: build-and-test
-description: Build Nibbler on this Windows on ARM machine (and for Linux in WSL), run its unit tests (all, one executable or one case) and the app, regenerate the icon, and make the release build and the installer. Use whenever Nibbler has to be compiled, tested, run or packaged; cmake is not on PATH here, so everything goes through tools\build.cmd.
+description: Build Nibbler on this Windows on ARM machine (for Linux in WSL, and on an x64 PC), run its unit tests (all, one executable or one case) and the app, regenerate the icon, and make the release build and the installer. Use whenever Nibbler has to be compiled, tested, run or packaged; cmake is not on PATH here, so everything goes through tools\build.cmd.
 ---
 
 # Build and test Nibbler
 
 ## The machine
 
-- Windows 11 on ARM64. Nibbler builds natively here and nowhere else;
-  CMake refuses any compiler that does not target ARM64.
+- Windows 11 on ARM64. `tools\build.cmd` builds for the machine it runs
+  on: ARM64 here, x64 on an x64 PC (see "x64" below).
 - Visual Studio (Build Tools) with the ARM64 C++ tools. CMake and Ninja
   come with it and are **not on PATH**, and neither is `cl`: do not call
   `cmake` directly from a plain shell. `tools\build.cmd` finds Visual
@@ -332,12 +332,13 @@ tree, `ie4uinit.exe -show` does.
 
 - `tools\build.cmd release` builds `build-release\`, tests included.
 - `publish\Windows\Build.cmd` builds the same tree as it is published:
-  `Nibbler` alone, `-DNIBBLER_BUILD_TESTS=OFF`, and the ARM64 C++ runtime
+  `Nibbler` alone, `-DNIBBLER_BUILD_TESTS=OFF`, and the C++ runtime
   copied next to `Nibbler.exe`. CMake keeps that option in the tree's
   cache, so a later `tools\build.cmd release --test` finds no tests;
   add `--clean` to get them back.
 - `publish\Windows\Installer.cmd` builds, then compiles `setup.iss` with
-  Inno Setup 6 into `publish\Windows\Output\Nibbler-<version>-arm64.exe`.
+  Inno Setup 6 into `publish\Windows\Output\Nibbler-<version>-arm64.exe`
+  (`-x64.exe` on an x64 PC).
   Inno Setup is installed on this machine for the user, in
   `%LOCALAPPDATA%\Programs\Inno Setup 6`, where the script looks too.
 - Both scripts pause at the end for a double-click. From a shell, set
@@ -367,6 +368,14 @@ starting with `--updated`. That needs a release on GitHub newer than the
 installed version, which is the owner's to publish; then install the
 older version, click Update on Home, and check `%TEMP%\nibbler-update\setup.log`
 and that the server (Task Manager, `nibbler.exe`) kept running.
+
+## x64
+
+The x64 application is built on an x64 PC with the same scripts
+(`tools\build.cmd debug --test`, `publish\Windows\Installer.cmd`), which
+read the processor from the registry. It has the Nemotron Cascade-3 server
+alone, so the cases about the others are skipped there
+(docs/DEVELOPMENT.md, "The x64 build").
 
 ## Linux (in WSL here)
 

@@ -1,15 +1,17 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Nibbler VERSION 0.3.13 LANGUAGES C CXX)
+project(Nibbler VERSION 0.3.14 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------
-# Windows on ARM, and Linux on ARM.
+# Windows on ARM and on x64, and Linux on ARM.
 #
-# Nibbler is built for Windows 11 on ARM64 with the MSVC toolset (cl or
-# clang-cl), natively on an ARM64 machine: the build runs a tool it has
-# just built (tools/embed) and the tests run on the build machine, so the
-# host has to run what the target runs. x64, x86 and ARM64EC are refused,
-# as is macOS.
+# Nibbler is built for Windows 11 on ARM64 and on x64 with the MSVC toolset
+# (cl or clang-cl), each natively on a machine of its own: the build runs a
+# tool it has just built (tools/embed) and the tests run on the build
+# machine, so the host has to run what the target runs. x86 and ARM64EC are
+# refused, as is macOS. What the two builds have different is
+# src/core/Machine.h's to say: the x64 one offers the Nemotron Cascade-3
+# server alone, the only one there is for x64.
 #
 # And for Linux on ARM64 -- the DGX Spark's Ubuntu (DGX OS), drawn through
 # OpenGL on X11 (under GNOME's Wayland session through XWayland) -- with
@@ -19,12 +21,12 @@ if(WIN32)
     if(NOT MSVC)
         message(FATAL_ERROR "Nibbler builds with the MSVC toolset (cl or clang-cl) only.")
     endif()
-    if(NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
+    if(NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(ARM64|x64)$")
         message(FATAL_ERROR
-            "Nibbler builds for ARM64 only, and this compiler targets "
-            "'${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}'. Configure from an ARM64 "
-            "developer prompt (vcvarsarm64.bat), or run tools\\build.cmd, which "
-            "sets one up.")
+            "Nibbler builds for ARM64 and x64 only, and this compiler targets "
+            "'${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}'. Configure from a developer "
+            "prompt for this machine (vcvarsarm64.bat or vcvars64.bat), or run "
+            "tools\\build.cmd, which sets one up.")
     endif()
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13)
@@ -37,7 +39,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "Nibbler builds for ARM64 only, and this machine is '${CMAKE_SYSTEM_PROCESSOR}'.")
     endif()
 else()
-    message(FATAL_ERROR "Nibbler builds for Windows on ARM and Linux on ARM (ARM64) only.")
+    message(FATAL_ERROR "Nibbler builds for Windows (ARM64 and x64) and Linux on ARM64 only.")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
@@ -229,9 +231,9 @@ endforeach()
 
 # The C++ runtime next to the binary. Nibbler.exe links against the DLL
 # runtime, and MSVCP140 and VCRUNTIME140 are not part of Windows: without
-# an ARM64 Visual C++ Redistributable it does not start, and with one older
-# than this toolset it can crash (14.40 made std::mutex's constructor
-# constexpr). So the toolset's own ARM64 set goes next to it, where the
+# a Visual C++ Redistributable it does not start, and with one older than
+# this toolset it can crash (14.40 made std::mutex's constructor constexpr).
+# So the toolset's own set for the architecture goes next to it, where the
 # loader takes it before System32's, and publish/Windows/setup.iss ships it
 # from there. Not in Debug, whose runtime may not be redistributed.
 if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -239,8 +241,11 @@ if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     include(InstallRequiredSystemLibraries)
     # The ARM64 redistributable folder carries vcruntime140_1.dll as an x64
     # binary: x64 code's exception handling, for emulated processes. ARM64
-    # code never loads it, so it is not copied.
-    list(FILTER CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS EXCLUDE REGEX "vcruntime[0-9]+_1\\.dll$")
+    # code never loads it, so it is not copied there; the x64 build needs
+    # it.
+    if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
+        list(FILTER CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS EXCLUDE REGEX "vcruntime[0-9]+_1\\.dll$")
+    endif()
     if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
         set(_runtime_copy ${CMAKE_COMMAND} -E copy_if_different
             ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} "$<TARGET_FILE_DIR:Nibbler>/")

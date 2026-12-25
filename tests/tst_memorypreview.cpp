@@ -2,6 +2,7 @@
 #include "NibblerTest.h"
 
 #include "app/MemoryPreview.h"
+#include "core/Machine.h"
 #include "core/MainThread.h"
 #include "core/Timer.h"
 
@@ -276,6 +277,45 @@ NIBBLER_TEST_CASE(theCascadeServersPlanIsReadAsTheOthers)
     NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Snapshots), std::string("Takes 0.3 GB of RAM"));
     NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::HostTier), std::string());
     NIBBLER_COMPARE(MemoryView::costText(plan, MemoryCost::Drafter), std::string());
+}
+
+// Its answer on the x64 laptop, whose GPU has no room for the whole model:
+// the experts the processor computes are a part of the PC's memory of their
+// own, not of the tables they are counted with.
+NIBBLER_TEST_CASE(theProcessorsPartOfTheModelIsShown)
+{
+    const std::string laptop =
+        R"({"format":1,"ok":true,"error":"","system":{"gpuShare":8369733632,"gpuShareUsed":314572800,)"
+        R"("sharedGpuMemory":34158452736,"sharedGpuMemoryUsed":209715200,"ramTotal":68316905472,"ramFree":51539607552,)"
+        R"("ramInstalled":68719476736,"unified":false},"need":{"device":7516192768,"deviceWeights":6442450944,)"
+        R"("deviceExperts":5368709120,"deviceStaging":0,"deviceTables":0,"deviceEngine":1073741824,"deviceVision":0,)"
+        R"("deviceHeadroom":209715200,"engineKvPool":207618048,"engineSlots":49930240,"enginePrompt":500000000,)"
+        R"("engineDrafter":0,"engineOther":316193536,"pinned":13421772800,"pinnedTables":12884901888,)"
+        R"("pinnedExperts":12180258816,"pinnedSnapshots":299581440,"pinnedHostTier":0,"pinnedBuffers":237289472,)"
+        R"("pinnedStaging":0,"hostNgramCache":0,"freeShare":300000000},"plan":{"context":65536,"contextAsked":65536,)"
+        R"("slots":1,"snapshots":6,"snapshotsAuto":true,"kvTokens":65536,"kvGib":0.193,"kvPool":false,)"
+        R"("kvAuto":false,"kv8":true,"promptChunk":16384,"expertsGpu":956,"expertsTotal":2944,"why":""},)"
+        R"("advice":{"minShareGb":0,"maxShareGb":0,"installedGib":64.0,"text":""}})";
+    const MemoryPlan plan = parsed(laptop.c_str());
+    NIBBLER_VERIFY(plan.ok && plan.hasParts);
+    NIBBLER_COMPARE(plan.expertsGpu, 956);
+    NIBBLER_COMPARE(plan.expertsTotal, 2944);
+    const MemoryPicture picture = MemoryView::picture(plan);
+    NIBBLER_VERIFY(picture.fits);
+    const MemoryBarModel& ram = picture.bars[1];
+    NIBBLER_COMPARE(part(ram, "Model, on the processor")->bytes, 12180258816.0);
+    NIBBLER_COMPARE(part(ram, "Model tables")->bytes, 12884901888.0 - 12180258816.0);
+    NIBBLER_VERIFY(near(ram.needBytes(), 13421772800.0));
+
+    // Where the GPU holds them all, and of a server that names no experts
+    // (the Mistral one, with some of them in pinned memory), one part.
+    MemoryPlan whole = plan;
+    whole.expertsGpu = whole.expertsTotal;
+    NIBBLER_VERIFY(part(MemoryView::picture(whole).bars[1], "Model, on the processor") == nullptr);
+    whole.expertsGpu = whole.expertsTotal = 0;
+    const MemoryPicture unnamed = MemoryView::picture(whole);
+    NIBBLER_VERIFY(part(unnamed.bars[1], "Model, on the processor") == nullptr);
+    NIBBLER_COMPARE(part(unnamed.bars[1], "Model tables")->bytes, 12884901888.0);
 }
 
 // Newer servers name the CUDA graphs and the driver's headroom beside the
@@ -891,7 +931,8 @@ NIBBLER_TEST_CASE(aPassedCacheStandsWithTheModelLoaded)
     NIBBLER_COMPARE(unloaded.kvGib, 12.0);
     const MemoryPicture picture = MemoryView::picture(plan, true);
     NIBBLER_COMPARE(picture.verdict, std::string("With the model loaded"));
-    NIBBLER_VERIFY(contains(picture.detail, "of the GPU's 64.0 GB share"));
+    // A share of the one memory; on x64 the GPU's own.
+    NIBBLER_VERIFY(contains(picture.detail, Machine::kX64 ? "of the GPU's 64.0 GB and " : "of the GPU's 64.0 GB share"));
     NIBBLER_VERIFY(contains(picture.detail, "not with what is free now"));
     NIBBLER_VERIFY(!contains(picture.detail, "17.5"));
     NIBBLER_VERIFY(!contains(picture.detail, "estimated"));

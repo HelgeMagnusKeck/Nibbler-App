@@ -622,13 +622,17 @@ void ServerController::checkPc(bool cascadeOnly)
 {
     if (m_pcCheckRunning)
         return;
+    // The rows, and the package that says what it needs, of the server the
+    // setup installs.
+    const bool qwen = ServerKinds::has(ServerKind::Qwen);
+    cascadeOnly = cascadeOnly || !qwen;
     m_pcCheckRunning = true;
     m_pcCheckForCascade = cascadeOnly;
     pcChecked.emit();
     // What a download would not have to write again: the files there, and
     // the parts of those it stopped in.
     const ModelInstaller::Status models = cascadeOnly ? inspectCascadeModel({}) : m_installation.models;
-    PcCheck::runAsync(this, layout(), models.bytesPresent + models.bytesPartial,
+    PcCheck::runAsync(this, qwen ? layout() : ServerLayout(cascadeRoot()), models.bytesPresent + models.bytesPartial,
                       [this](std::vector<PcCheckItem> items) { finishPcCheck(std::move(items)); },
                       cascadeOnly ? PcCheck::cascadeLimits() : PcCheckLimits());
 }
@@ -1339,11 +1343,13 @@ void ServerController::shutdown()
 
 ServerKind ServerController::kind() const
 {
-    return m_settings ? ServerKinds::fromKey(m_settings->serverKind()) : ServerKind::Qwen;
+    return m_settings ? ServerKinds::fromKey(m_settings->serverKind()) : ServerKinds::kDefault;
 }
 
 bool ServerController::kindInstalled(ServerKind which) const
 {
+    if (!ServerKinds::has(which))
+        return false;
     if (which == ServerKind::Mistral)
         return m_settings && !m_settings->mistralServerFolder().empty()
             && !MistralCheck::findExe(m_settings->mistralServerFolder()).empty();
@@ -1361,6 +1367,8 @@ void ServerController::storeKind(ServerKind which)
 
 bool ServerController::setKind(ServerKind which)
 {
+    if (!ServerKinds::has(which))
+        return false;
     if (which == kind())
         return true;
     if (busy() || serverActive() || m_switching)
@@ -1582,6 +1590,8 @@ void ServerController::probeMistralServer(const std::string& folder)
 
 int ServerController::qwenPort() const
 {
+    if (!ServerKinds::has(ServerKind::Qwen))
+        return 0;
     if (m_installation.isQwen())
         return m_installation.settings.port;
     return ServerInstallation::readSettings(ServerLayout(installFolder())).port;
@@ -1691,7 +1701,7 @@ bool ServerController::forgetCascade(std::string* error)
     logInfo(lcServer) << "the Cascade server is forgotten; its folders are left as they are";
     if (kind() == ServerKind::Cascade) {
         const bool mistral = !kindInstalled(ServerKind::Qwen) && kindInstalled(ServerKind::Mistral);
-        storeKind(mistral ? ServerKind::Mistral : ServerKind::Qwen);
+        storeKind(mistral ? ServerKind::Mistral : ServerKinds::kDefault);
         reinspect();
         kindChanged.emit();
     } else {
@@ -1790,7 +1800,9 @@ void ServerController::probeCascadeServer(const std::string& folder)
 
 int ServerController::mistralPort() const
 {
-    return m_settings && !m_settings->mistralServerFolder().empty() ? mistralSettings().port : 0;
+    const bool there = ServerKinds::has(ServerKind::Mistral) && m_settings
+                    && !m_settings->mistralServerFolder().empty();
+    return there ? mistralSettings().port : 0;
 }
 
 int ServerController::cascadePort() const

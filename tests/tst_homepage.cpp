@@ -2,6 +2,7 @@
 // Before anything that brings in windows.h: winsock2 has to come first.
 #include "LoopbackHttpServer.h"
 
+#include "BuildServers.h"
 #include "NibblerTest.h"
 #include "TempDir.h"
 
@@ -158,7 +159,7 @@ std::string releaseJson(const LoopbackHttpServer& server, const std::string& tag
     return "{\"tag_name\":\"" + tag
            + "\",\"html_url\":\"https://github.com/HelgeMagnusKeck/Nibbler-App/releases/tag/" + tag
            + "\",\"published_at\":\"2026-12-20T10:00:00Z\",\"assets\":[{\"name\":\"Nibbler-"
-           + tag.substr(1) + ".0-arm64.exe\",\"size\":10,\"browser_download_url\":\""
+           + tag.substr(1) + ".0-" + Machine::kArchitecture + ".exe\",\"size\":10,\"browser_download_url\":\""
            + server.url("/installer.exe") + "\",\"digest\":\"sha256:" + std::string(64, 'a') + "\"}]}";
 }
 
@@ -201,7 +202,7 @@ NIBBLER_TEST_CASE(itSaysWhatTheApplicationIsAndWhereItLives)
     Widget* page = home.page.get();
     const std::string version = DisplayText::appVersion(BuildInfo::version(), BuildInfo::architecture(),
                                                         BuildInfo::buildDate(), BuildInfo::commit());
-    NIBBLER_VERIFY(version.starts_with(std::string(APP_VERSION) + " (arm64)"));
+    NIBBLER_VERIFY(version.starts_with(std::string(APP_VERSION) + " (" + Machine::kArchitecture + ")"));
     NIBBLER_VERIFY(labelSaying(page, version) != nullptr);
     NIBBLER_VERIFY(labelSaying(page, Paths::toNative(Paths::executableDir())) != nullptr);
     NIBBLER_VERIFY(labelSaying(page, Paths::toNative(Paths::appData())) != nullptr);
@@ -560,6 +561,7 @@ bool anyLabelStartsWith(Widget* root, const std::string& start, bool mustBeShown
 // from Nibbler's folder.
 NIBBLER_TEST_CASE(theSetupOffersOnlyTheDefaultCheckpoint)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-setup");
     SettingsManager settings(dir.path() + "/settings.db");
     const std::string root = dir.path() + "/Nibbler";
@@ -678,6 +680,7 @@ bool installAndWait(ServerController& controller, const std::string& source)
 // Download, not a Resume -- and Next waits for it.
 NIBBLER_TEST_CASE(theSetupLetsTheSideFileBeLeftOut)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-setup");
     SettingsManager settings(dir.path() + "/settings.db");
     const std::string root = dir.path() + "/Nibbler";
@@ -929,6 +932,7 @@ const InfoBar* shownInfoBar(Widget* root)
 // takes them and removes the older checkpoint's files.
 NIBBLER_TEST_CASE(theOlderCheckpointLoadedIsReplacedAfterTheModelIsUnloaded)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-setup");
     SettingsManager settings(dir.path() + "/settings.db");
     const std::string root = dir.path() + "/Nibbler";
@@ -1040,6 +1044,7 @@ NIBBLER_TEST_CASE(theOlderCheckpointLoadedIsReplacedAfterTheModelIsUnloaded)
 // then the folder is the model's.
 NIBBLER_TEST_CASE(aFileThatDiffersInTheModelFolderIsReplacedOnlyOnTheUsersWord)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-setup");
     SettingsManager settings(dir.path() + "/settings.db");
     const std::string root = dir.path() + "/Nibbler";
@@ -1156,6 +1161,7 @@ NIBBLER_TEST_CASE(aFileThatDiffersInTheModelFolderIsReplacedOnlyOnTheUsersWord)
 // and keeps the step within the setup's window.
 NIBBLER_TEST_CASE(theSetupsLastStepSaysWhetherTheModelFits)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-setup");
     SettingsManager settings(dir.path() + "/settings.db");
     const std::string root = dir.path() + "/Nibbler";
@@ -1226,6 +1232,7 @@ NIBBLER_TEST_CASE(theSetupsLastStepSaysWhetherTheModelFits)
 // window; and with a check failed besides, that check's fix first.
 NIBBLER_TEST_CASE(aWarningInThePcCheckLetsTheSetupGoOn)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-setup");
     SettingsManager settings(dir.path() + "/settings.db");
     settings.server()->setInstallFolder(dir.path() + "/Nibbler");
@@ -1348,6 +1355,7 @@ std::vector<PcCheckItem> pcWith64Gb()
 // user's own are kept, and a check after that does not change them.
 NIBBLER_TEST_CASE(aPcWith64GbGetsTheSettingsForItFromTheSetup)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-setup");
     SettingsManager settings(dir.path() + "/settings.db");
     const std::string root = dir.path() + "/Nibbler";
@@ -1410,6 +1418,7 @@ NIBBLER_TEST_CASE(aPcWith64GbGetsTheSettingsForItFromTheSetup)
 // names what it does not take.
 NIBBLER_TEST_CASE(anOlderServerOnA64GbPcIsToldWhatItLacks)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-setup");
     SettingsManager settings(dir.path() + "/settings.db");
     const std::string root = dir.path() + "/Nibbler";
@@ -1495,6 +1504,7 @@ void typeInto(TextField* box, const std::string& text)
 // file left as it is.
 NIBBLER_TEST_CASE(theNetworkIsTheServerCardsAndSavedFromThere)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     Fixture home(nullptr);
     const std::string root = home.dir.path() + "/Nibbler";
     writeText(root + "/settings.json",
@@ -1570,6 +1580,7 @@ NIBBLER_TEST_CASE(theNetworkIsTheServerCardsAndSavedFromThere)
 // be saved so; a key typed takes the warning away.
 NIBBLER_TEST_CASE(theNetworkWithoutAKeyIsSaidToBeOpen)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     Fixture home(nullptr);
     const std::string root = home.dir.path() + "/Nibbler";
     Widget* page = home.page.get();
@@ -1604,6 +1615,7 @@ NIBBLER_TEST_CASE(theNetworkWithoutAKeyIsSaidToBeOpen)
 // not brought back as after a good update.
 NIBBLER_TEST_CASE(updateOnHomeUpdatesTheServerAndUnloadsTheModelFirst)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TempDir dir("nibbler-update");
     SettingsManager settings(dir.path() + "/settings.db");
     const std::string root = dir.path() + "/Nibbler";
@@ -1733,6 +1745,7 @@ NIBBLER_TEST_CASE(updateOnHomeUpdatesTheServerAndUnloadsTheModelFirst)
 // older one, gone once it stops.
 NIBBLER_TEST_CASE(theServerCardShowsTheCacheCountsOfANewerServer)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     const auto setHelp = [](const char* value) {
         SetEnvironmentVariableW(L"FAKE_NIBBLER_HELP", value ? toWide(value).c_str() : nullptr);
     };

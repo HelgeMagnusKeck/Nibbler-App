@@ -280,8 +280,8 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
     // Models: the default one -- the one that runs, and starts with
     // Nibbler -- the switches to the others, which make one the default, and
     // the Mistral 5 Nano and Nemotron Cascade-3 servers added or taken away
-    // again.
-    {
+    // again. A build with one server has nothing to choose.
+    if (ServerKinds::kSeveral) {
         CardBuilder card(cards);
         card.setCollapsible(true);
         card.header("Models");
@@ -370,28 +370,30 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
     });
     m_dashboard->clicked.connect(this, [this] { ShellOpen::openUrl(m_controller->dashboardUrl()); });
     openFolder->clicked.connect(this, [this] { ShellOpen::openFolder(m_controller->serverFolder()); });
-    m_mistralAdd->clicked.connect(this, [this] {
-        m_modelsError.clear();
-        addMistralRequested.emit();
-    });
-    m_mistralRemove->clicked.connect(this, [this] {
-        // Its folders are left as they are: only Nibbler forgets them.
-        std::string error;
-        m_modelsError = m_controller->forgetMistral(&error) ? std::string() : error;
-        refresh();
-    });
-    m_cascadeOpen->clicked.connect(this, [this] {
-        m_cascadeError.clear();
-        if (cascadeKept())
-            cascadeRequested.emit();
-        else
-            addCascadeRequested.emit();
-    });
-    m_cascadeRemove->clicked.connect(this, [this] {
-        std::string error;
-        m_cascadeError = m_controller->forgetCascade(&error) ? std::string() : error;
-        refresh();
-    });
+    if (m_running) {
+        m_mistralAdd->clicked.connect(this, [this] {
+            m_modelsError.clear();
+            addMistralRequested.emit();
+        });
+        m_mistralRemove->clicked.connect(this, [this] {
+            // Its folders are left as they are: only Nibbler forgets them.
+            std::string error;
+            m_modelsError = m_controller->forgetMistral(&error) ? std::string() : error;
+            refresh();
+        });
+        m_cascadeOpen->clicked.connect(this, [this] {
+            m_cascadeError.clear();
+            if (cascadeKept())
+                cascadeRequested.emit();
+            else
+                addCascadeRequested.emit();
+        });
+        m_cascadeRemove->clicked.connect(this, [this] {
+            std::string error;
+            m_cascadeError = m_controller->forgetCascade(&error) ? std::string() : error;
+            refresh();
+        });
+    }
     m_controller->kindChanged.connect(this, [this] { refresh(); });
     m_loadOnStart->toggled.connect(this, [this](bool on) {
         if (m_settings)
@@ -404,7 +406,7 @@ HomePage::HomePage(ServerController* controller, ServerAppSettings* settings, Ap
         else if (!m_controller->installation().ready() && m_controller->installation().isCascade())
             // What the application installed is put back by the setup; the
             // user's own folders are chosen on the server's page.
-            m_controller->cascadeInstalledHere() ? addCascadeRequested.emit() : cascadeRequested.emit();
+            cascadeFoldersGone() ? cascadeRequested.emit() : addCascadeRequested.emit();
         else if (!m_controller->installation().ready())
             setupRequested.emit();
         else
@@ -753,7 +755,7 @@ void HomePage::refresh(const ServerStatus& status)
     } else if (!installed.ready()) {
         m_info->setSeverity(InfoBar::Severity::Warning);
         m_info->setTitle("Something is missing");
-        const bool folders = installed.isCascade() && !m_controller->cascadeInstalledHere();
+        const bool folders = installed.isCascade() && cascadeFoldersGone();
         m_info->setMessage(folders ? "The server or its model's files are not where they were. "
                                      "Choose their folders again."
                                    : "The server or its model's files are not all there. The setup "
@@ -811,6 +813,8 @@ void HomePage::refresh(const ServerStatus& status)
 
 void HomePage::refreshModels()
 {
+    if (!m_running)
+        return;
     const ServerKind kind = m_controller->kind();
     // Each other one that is there has its switch.
     bool others = false;
@@ -886,6 +890,12 @@ bool HomePage::cascadeKept() const
 {
     // A folder that lost its program too: it can be put right or forgotten.
     return !m_controller->cascadeServerFolder().empty() || !m_controller->cascadeModelFolder().empty();
+}
+
+bool HomePage::cascadeFoldersGone() const
+{
+    // None kept, where it is the build's only server: the setup's to do.
+    return cascadeKept() && !m_controller->cascadeInstalledHere();
 }
 
 void HomePage::refreshCache()

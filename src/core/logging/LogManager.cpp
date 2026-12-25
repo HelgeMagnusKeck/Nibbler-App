@@ -1,5 +1,6 @@
 #include "LogManager.h"
 
+#include "core/Machine.h"
 #include "core/MainThread.h"
 #include "core/utils/Paths.h"
 #include "core/utils/StringUtils.h"
@@ -72,8 +73,8 @@ std::string timestamp()
 std::string osDescription()
 {
 #ifdef _WIN32
-    // The only system and architecture the application is built for.
-    return "Windows (ARM64)";
+    // The system and the processor the application is built for.
+    return Machine::kX64 ? "Windows (x64)" : "Windows (ARM64)";
 #else
     // The kernel's release and the machine, as uname gives them.
     utsname name {};

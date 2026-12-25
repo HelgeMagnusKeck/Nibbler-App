@@ -14,17 +14,17 @@ struct InstalledServer {
     // not say.
     std::string version;
     std::string commit;
-    // The Visual C++ runtime (ARM64) this build of nibbler.exe needs, as
-    // package.json's vcRuntime has it ("14.44"); empty when it needs none,
-    // which is what a server built with a static runtime says.
+    // The Visual C++ runtime (of its architecture) this build of
+    // nibbler.exe needs, as package.json's vcRuntime has it ("14.44");
+    // empty when it needs none, which is what a server built with a static
+    // runtime says.
     std::string vcRuntime;
-#ifndef _WIN32
-    // What the Linux build needs of the machine, as its package.json says:
-    // the C library's version ("2.39") and the CUDA version it was built
-    // with ("13.5"), which the driver has to know. Empty where it does
-    // not say.
-    std::string glibc;
+    // The CUDA version it was built with ("13.5"), which the driver has to
+    // know, as the Linux packages say; empty where one does not.
     std::string cuda;
+#ifndef _WIN32
+    // The C library's version the Linux build needs ("2.39").
+    std::string glibc;
 #endif
     // models.json is there: the list of the model files this version
     // needs.

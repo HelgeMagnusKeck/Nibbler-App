@@ -17,11 +17,13 @@ struct PcCheckItem {
     // the installation, as the server's installer lets a free space it
     // cannot read pass. Warning: it passes, but the model will not load
     // until what the fix says is done -- a setting, not the hardware, so
-    // the installation goes on.
+    // the installation goes on -- or the fix says what is not known yet.
     enum class Status { Ok, Failed, Unknown, Warning };
     // "arm64", "gpu", "driver", "memory", "gpuShare", "windowsMemory",
     // "pagefile" (64 GB only), "vcRuntime", "disk". On Linux "arm64", "gpu", "driver",
-    // "cudaLibrary", "glibc", "memory", "memoryFree", "disk".
+    // "cudaLibrary", "glibc", "memory", "memoryFree", "disk". Of the x64
+    // laptop (PcCheckLimits::laptop) "x64", "cpu", "gpu", "driver",
+    // "memory", "memoryFree", "vcRuntime", "disk".
     std::string id;
     // "Windows on Arm", "NVIDIA GPU", ...
     std::string name;
@@ -71,15 +73,28 @@ struct PcFacts {
     // Bytes of the model files already in place, which need no space of
     // their own any more.
     int64_t modelBytesPresent = 0;
-    // The Visual C++ runtime (ARM64) the server needs and the one
-    // installed, as versions; empty when none is needed, and when none is
-    // installed.
+    // The Visual C++ runtime of this build's architecture the server needs
+    // and the one installed, as versions; empty when none is needed, and
+    // when none is installed.
     std::string vcRuntimeNeeded;
     std::string vcRuntimeInstalled;
+    // The CUDA version the driver supports, from nvidia-smi's own banner
+    // ("13.0"); empty where it does not say. Not read on Windows on Arm,
+    // where the driver's own version decides.
+    std::string cudaSupported;
+    // The CUDA version the server was built with (its package.json); empty
+    // where it does not say, and before one is installed: the limits'.
+    std::string cudaNeeded;
 #ifdef _WIN32
     // Windows' commit limit, its memory and its pagefile as large as it is
     // now (GlobalMemoryStatusEx's ullTotalPageFile); 0 where unknown.
     double commitLimitBytes = 0;
+    // The processor, read on x64 only: its name, and whether it has AVX2
+    // and AVX-VNNI, which the Cascade server computes a part of the model
+    // with there. 1 yes, 0 no, -1 not known.
+    std::string cpuName;
+    int cpuAvx2 = -1;
+    int cpuAvxVnni = -1;
 #endif
 #ifndef _WIN32
     // Linux (the DGX Spark). `architecture` is uname's machine
@@ -88,12 +103,6 @@ struct PcFacts {
     // share and the mappable part stay 0: the system and the GPU share all
     // of it.
     //
-    // The CUDA version the driver supports, from nvidia-smi's own banner
-    // ("13.0"); empty where it does not say.
-    std::string cudaSupported;
-    // The CUDA version the server was built with (its package.json; the
-    // installer's 13.0 before one is installed).
-    std::string cudaNeeded;
     // libcuda.so.1, the driver's library the server loads, among the
     // system's (ldconfig -p): 1 found, 0 not, -1 not known.
     int libcudaFound = -1;
@@ -121,6 +130,12 @@ struct PcCheckLimits {
     double minDiskGB = 50;
     std::string minDriver = "616.41";
     std::string computeCap = "12.1";
+    // The checks of the x64 laptop, whose GPU has a memory of its own
+    // (PcCheck::laptopLimits()), rather than of Windows on Arm; and the
+    // CUDA version its driver must support where the server's package does
+    // not say.
+    bool laptop = false;
+    std::string defaultCuda;
 #else
     // install.sh's: MemTotal is a few GB less than the 128 GB of modules,
     // so 100 only tells the DGX Spark from smaller machines; no driver
@@ -162,6 +177,11 @@ struct PcCheckLimits {
 // library, the C library, the memory (one pool for Linux and the GPU:
 // there is no share to set; 64 GB warns, as on Windows), what of it is
 // free now (with 64 GB: for the settings for it), and the disk.
+//
+// On x64 Windows they are those of the Nemotron Cascade-3 server there
+// (laptopLimits()): the processor's AVX2 and AVX-VNNI, a GPU of compute
+// capability 8.9 with 8 GB of its own, a driver for the server's CUDA, the
+// PC's memory for the part of the model the GPU does not hold, and the disk.
 namespace PcCheck {
 
 // Reads the facts from the system. Blocking -- nvidia-smi takes a moment
@@ -174,8 +194,13 @@ PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
 std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& limits = {});
 
 // The limits for Nemotron Cascade-3 alone, which takes far less than the
-// other models: a PC with 64 GB runs it as it is.
+// other models: a PC with 64 GB runs it as it is. On x64 laptopLimits().
 PcCheckLimits cascadeLimits();
+#ifdef _WIN32
+// What its server needs on x64: made for and tried on a laptop with the
+// GeForce RTX 4070 Laptop GPU and 64 GB of memory.
+PcCheckLimits laptopLimits();
+#endif
 
 // nvidia-smi's answer to --query-gpu=name,compute_cap,driver_version,
 // memory.total --format=csv,noheader,nounits. A row without a compute
@@ -184,11 +209,9 @@ PcCheckLimits cascadeLimits();
 // so a name with a comma in it stays whole.
 std::vector<GpuRow> parseNvidiaSmi(const std::string& csv);
 
-#ifndef _WIN32
 // The CUDA version in nvidia-smi's banner, "CUDA Version: 13.0" (newer
 // drivers write "CUDA UMD Version"); empty where it has none.
 std::string parseCudaVersion(const std::string& banner);
-#endif
 
 // Whether `have` is `need` or newer, both of numbers and dots ("621.47",
 // "14.44.35211"). False when `have` is not such a version.

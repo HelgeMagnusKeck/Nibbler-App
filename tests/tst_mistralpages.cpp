@@ -107,11 +107,13 @@ std::string fileText(const std::string& path)
 // A Mistral server package as the release script lays it out: the stand-in
 // as its program, told it is the Nano server by fake-nano beside it, zipped
 // with Windows' tar. The zip's path; empty where tar failed. The Cascade
-// server's is the same with its own name and marker.
+// server's is the same with its own name and marker. Named for this
+// build's machine, as the release's are.
 std::string makeMistralPackage(const std::string& dir, const std::string& version,
                                const std::string& prefix = "Nibbler-Mistral", const std::string& marker = "fake-nano")
 {
-    const std::string top = prefix + "-" + version + "-win-arm64";
+    std::string top = prefix + "-" + version + Machine::kPackageSuffix;
+    top.erase(top.rfind(".zip"));
     const std::string base = dir + "/package-src";
     const char* required[] = { "start-nibbler.ps1", "stop-nibbler.ps1", "banner.ps1", "Start Nibbler.cmd",
                                "Stop Nibbler.cmd", "uninstall.ps1", "Uninstall Nibbler.cmd", "LICENSE",
@@ -157,10 +159,10 @@ struct MistralGitHub {
         : zip(fileText(zipPath))
     {
         digest = withDigest ? sha256 : std::string();
-        const std::string sums = sha256 + " *" + prefix + "-" + version + "-win-arm64.zip\n";
+        const std::string sums = sha256 + " *" + prefix + "-" + version + Machine::kPackageSuffix + "\n";
         server = std::make_unique<LoopbackHttpServer>([this, sums, prefix](const LoopbackHttpServer::Request& request) {
             LoopbackHttpServer::Reply reply;
-            const std::string name = prefix + "-" + version + "-win-arm64.zip";
+            const std::string name = prefix + "-" + version + Machine::kPackageSuffix;
             if (request.path == "/latest") {
                 reply.contentType = "application/json";
                 reply.body = "{\"tag_name\":\"v" + version + "\",\"html_url\":\"" + server->url("/page")
@@ -454,6 +456,17 @@ struct Page {
     }
 };
 
+// The setup's choice of models: Nemotron Cascade-3 alone. A build with that
+// one server starts after it.
+void chooseCascade(SetupPage& page)
+{
+    if (page.currentStep() != SetupPage::ChooseStep)
+        return;
+    page.tick(ServerKind::Qwen, false);
+    page.tick(ServerKind::Cascade, true);
+    page.clickNext();
+}
+
 } // namespace
 
 NIBBLER_INIT_TEST_CASE()
@@ -475,6 +488,7 @@ NIBBLER_CLEANUP_TEST_CASE()
 // what is ticked.
 NIBBLER_TEST_CASE(theChooseStepTakesQwenMistralOrBothButNotNone)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     Page fixture(two);
@@ -528,6 +542,7 @@ NIBBLER_TEST_CASE(theChooseStepTakesQwenMistralOrBothButNotNone)
 // Finish loads it.
 NIBBLER_TEST_CASE(theMistralSetupChecksBothFoldersBeforeItKeepsThem)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     Page fixture(two);
@@ -637,6 +652,7 @@ NIBBLER_TEST_CASE(theMistralSetupChecksBothFoldersBeforeItKeepsThem)
 
 NIBBLER_TEST_CASE(theMistralServersReleaseIsInstalledBesideTheQwenServer)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     const std::string zip = makeMistralPackage(two.path(), "0.5.0");
@@ -687,6 +703,7 @@ NIBBLER_TEST_CASE(theMistralServersReleaseIsInstalledBesideTheQwenServer)
 
 NIBBLER_TEST_CASE(aReleaseWhosePackageFailsItsChecksumInstallsNothing)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     const std::string zip = makeMistralPackage(two.path(), "0.5.0");
@@ -715,6 +732,7 @@ NIBBLER_TEST_CASE(aReleaseWhosePackageFailsItsChecksumInstallsNothing)
 
 NIBBLER_TEST_CASE(theMistralModelIsDownloadedIntoAFolderOfItsOwn)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     MistralHub hub;
@@ -760,6 +778,7 @@ NIBBLER_TEST_CASE(theMistralModelIsDownloadedIntoAFolderOfItsOwn)
 // the button turns into Replace it, and only that click replaces it.
 NIBBLER_TEST_CASE(aFileThatDiffersInThePickedFolderIsReplacedOnlyOnTheUsersWord)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     MistralHub hub;
@@ -809,6 +828,7 @@ NIBBLER_TEST_CASE(aFileThatDiffersInThePickedFolderIsReplacedOnlyOnTheUsersWord)
 
 NIBBLER_TEST_CASE(aDownloadedShardWithTheWrongHashIsNotKept)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     MistralHub hub(true);
@@ -834,6 +854,7 @@ NIBBLER_TEST_CASE(aDownloadedShardWithTheWrongHashIsNotKept)
 // folder, not the model's; the one cache vouches for both.
 NIBBLER_TEST_CASE(theFourBitTicksSideFileFollowsTheModelsDownload)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     MistralHub hub;
@@ -882,6 +903,7 @@ NIBBLER_TEST_CASE(theFourBitTicksSideFileFollowsTheModelsDownload)
 // 4-bit trunk on with that file.
 NIBBLER_TEST_CASE(theFourBitTickWithAModelFolderDownloadsOnlyTheSideFile)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     MistralHub hub;
@@ -928,6 +950,7 @@ NIBBLER_TEST_CASE(theFourBitTickWithAModelFolderDownloadsOnlyTheSideFile)
 // tick goes off again and says why.
 NIBBLER_TEST_CASE(aSideFileWithTheWrongHashUnticksTheFourBitTrunk)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     MistralHub hub(false, true);
@@ -952,6 +975,7 @@ NIBBLER_TEST_CASE(aSideFileWithTheWrongHashUnticksTheFourBitTrunk)
 // server's install, the Qwen model's behind the Mistral model's download.
 NIBBLER_TEST_CASE(aSecondJobWaitsForTheFirstAndStartsByItself)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     const std::string zip = makeMistralPackage(two.path(), "0.5.0");
@@ -1020,6 +1044,7 @@ NIBBLER_TEST_CASE(aSecondJobWaitsForTheFirstAndStartsByItself)
 // active model, and Finish makes it the one that starts.
 NIBBLER_TEST_CASE(bothModelsShareEveryStepAndDoneAsksForTheActiveModel)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     App fixture(two);
@@ -1102,6 +1127,7 @@ NIBBLER_TEST_CASE(bothModelsShareEveryStepAndDoneAsksForTheActiveModel)
 // only at its Models step's Next.
 NIBBLER_TEST_CASE(qwenAloneRunsItsStepsAsBefore)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     App fixture(two);
@@ -1134,6 +1160,7 @@ NIBBLER_TEST_CASE(qwenAloneRunsItsStepsAsBefore)
 // -- and Cancel, there once the setup is kept, goes back to Home.
 NIBBLER_TEST_CASE(aCancelKeepsWhatIsThrough)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     {
@@ -1175,6 +1202,7 @@ NIBBLER_TEST_CASE(aCancelKeepsWhatIsThrough)
 
 NIBBLER_TEST_CASE(anExistingInstallationOpensOnHome)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.settings.server()->setSetupDone(true);
@@ -1190,6 +1218,7 @@ NIBBLER_TEST_CASE(anExistingInstallationOpensOnHome)
 // say they are done, and only Mistral's ask for something.
 NIBBLER_TEST_CASE(homesAddOpensTheWizardWithMistralTickedBesideTheInstalledQwen)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.settings.server()->setSetupDone(true);
@@ -1234,6 +1263,7 @@ NIBBLER_TEST_CASE(homesAddOpensTheWizardWithMistralTickedBesideTheInstalledQwen)
 // model again.
 NIBBLER_TEST_CASE(theSetupWorksOnQwenAndCancelPutsTheActiveModelBack)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -1270,6 +1300,7 @@ NIBBLER_TEST_CASE(theSetupWorksOnQwenAndCancelPutsTheActiveModelBack)
 // under a 32 px title bar).
 NIBBLER_TEST_CASE(bothModelsStepsFitTheSetupsWindow)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     Page fixture(two);
@@ -1379,6 +1410,7 @@ void settle(int ms = 600)
 // BMP files (<case>-<n>-<step>.bmp). Skipped otherwise.
 NIBBLER_TEST_CASE(wizardScreenshots)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
 #ifndef _WIN32
     NIBBLER_SKIP("Windows only");
 #else
@@ -1480,6 +1512,7 @@ NIBBLER_TEST_CASE(wizardScreenshots)
 
 NIBBLER_TEST_CASE(theSwitchMakesTheOtherTheDefaultForTheNextStart)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -1500,6 +1533,7 @@ NIBBLER_TEST_CASE(theSwitchMakesTheOtherTheDefaultForTheNextStart)
 
 NIBBLER_TEST_CASE(theSettingsPageChecksAndSavesTheStartOptions)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -1557,6 +1591,7 @@ NIBBLER_TEST_CASE(theSettingsPageChecksAndSavesTheStartOptions)
 // left as it is; a save on the settings page keeps them.
 NIBBLER_TEST_CASE(homesNetworkIsTheActiveServers)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -1651,6 +1686,7 @@ NIBBLER_TEST_CASE(homesNetworkIsTheActiveServers)
 // hand-edited setting) stays until the slider moves, and Save keeps it.
 NIBBLER_TEST_CASE(theContextAndTheRequestsAtOnceAreSliders)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -1712,6 +1748,7 @@ NIBBLER_TEST_CASE(theContextAndTheRequestsAtOnceAreSliders)
 // nothing on the page and goes with the next save.
 NIBBLER_TEST_CASE(thePageHasNoTmaSwitch)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -1741,6 +1778,7 @@ NIBBLER_TEST_CASE(thePageHasNoTmaSwitch)
 // stays; opened again, they are back.
 NIBBLER_TEST_CASE(everyCardOpensAndClosesOnItsHeader)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -1792,6 +1830,7 @@ NIBBLER_TEST_CASE(everyCardOpensAndClosesOnItsHeader)
 // day).
 NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     for (const bool newer : { false, true }) {
         TwoServers two;
         NIBBLER_VERIFY(two.ready);
@@ -1881,6 +1920,7 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
 // it; the field emptied, Use downloaded fills it without a download.
 NIBBLER_TEST_CASE(theSideFilesButtonDownloadsItAndFillsTheField)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -1951,6 +1991,7 @@ NIBBLER_TEST_CASE(theSideFilesButtonDownloadsItAndFillsTheField)
 // nothing in place, the field as it was, why under the row.
 NIBBLER_TEST_CASE(aSideFileWithTheWrongHashIsNotKept)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -1977,6 +2018,7 @@ NIBBLER_TEST_CASE(aSideFileWithTheWrongHashIsNotKept)
 // is the side file, Download where it only has its size.
 NIBBLER_TEST_CASE(aFieldNamingTheSideFileElsewhereSaysDownloaded)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -2011,6 +2053,7 @@ NIBBLER_TEST_CASE(aFieldNamingTheSideFileElsewhereSaysDownloaded)
 // with Ultra mode on in the Qwen server's settings.json.
 NIBBLER_TEST_CASE(theQwenPagesUltraRowsAreOffForTheNanoServer)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -2062,6 +2105,7 @@ bool hasEntry(const std::vector<std::string>& legend, const std::string& entry)
 // pictures and the MTP drafts what their part takes, all live.
 NIBBLER_TEST_CASE(aMistralServerWithAPlanShowsTheMemory)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -2120,6 +2164,7 @@ NIBBLER_TEST_CASE(aMistralServerWithAPlanShowsTheMemory)
 // --plan. No card, no lines under the rows; the form works as ever.
 NIBBLER_TEST_CASE(aMistralServerWithoutAPlanShowsNoMemory)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     for (const char* kind : { "current", "noplan" }) {
         NIBBLER_DATA_ROW(kind);
         TwoServers two;
@@ -2179,6 +2224,7 @@ void setVariable(const char* name, const char* value)
 // 16K, 2 at once, 20,480 a request: all of it).
 NIBBLER_TEST_CASE(theContextRowSaysWhatARequestGetsWhereLessFits)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -2219,6 +2265,7 @@ NIBBLER_TEST_CASE(theContextRowSaysWhatARequestGetsWhereLessFits)
 // experts in RAM take what the plan says of the RAM.
 NIBBLER_TEST_CASE(theSharedCacheTheExpertsInRamAndTheEarlierDraftsFollowTheServer)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     for (const char* kind : { "plan", "pool" }) {
         NIBBLER_DATA_ROW(kind);
         TwoServers two;
@@ -2294,6 +2341,7 @@ NIBBLER_TEST_CASE(theSharedCacheTheExpertsInRamAndTheEarlierDraftsFollowTheServe
 // it is no part of the memory plan.
 NIBBLER_TEST_CASE(theKeptConversationsFollowTheServerAndTheCache)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     for (const char* kind : { "pool", "kvdisk" }) {
         NIBBLER_DATA_ROW(kind);
         TwoServers two;
@@ -2362,6 +2410,7 @@ NIBBLER_TEST_CASE(theKeptConversationsFollowTheServerAndTheCache)
 // Never "Change folders": they change through Home's setup.
 NIBBLER_TEST_CASE(theMistralPagesBarOnlyEverOffersARestart)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -2417,6 +2466,7 @@ NIBBLER_TEST_CASE(theMistralPagesBarOnlyEverOffersARestart)
 
 NIBBLER_TEST_CASE(theApplicationShowsTheMistralPagesForTheMistralServer)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -2456,6 +2506,7 @@ NIBBLER_TEST_CASE(theApplicationShowsTheMistralPagesForTheMistralServer)
 // window is, the W4 part opened and its header at the top of the rows.
 NIBBLER_TEST_CASE(theW4SettingsAreAPartOfTheModelPage)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.settings.server()->setSetupDone(true);
@@ -2526,6 +2577,7 @@ std::string controllerSettingsWith(const std::string& json, const std::string& m
 
 NIBBLER_TEST_CASE(theCascadePageKeepsOnlyTheRightFolders)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -2668,8 +2720,10 @@ NIBBLER_TEST_CASE(theCascadePageShowsTheMemoryItsSettingsTake)
     NIBBLER_COMPARE(page.memoryCost("snapshots"), std::string("Takes 1.5 GB of RAM"));
     NIBBLER_COMPARE(page.memoryCost("promptChunk"), std::string("Takes 0.2 GB of GPU memory"));
     // The draft model, once its folder is one.
-    page.useDrafterFolder(writeDraftModel(two.path() + "/Draft model"));
-    NIBBLER_VERIFY(runUntil([&] { return page.memoryCost("drafter") == "Takes 0.8 GB of GPU memory"; }));
+    if (page.rowShown("drafterDir")) {
+        page.useDrafterFolder(writeDraftModel(two.path() + "/Draft model"));
+        NIBBLER_VERIFY(runUntil([&] { return page.memoryCost("drafter") == "Takes 0.8 GB of GPU memory"; }));
+    }
     NIBBLER_VERIFY(page.save());
     NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits"; }));
     NIBBLER_COMPARE(gpu->marker(), -1.0);
@@ -2728,6 +2782,79 @@ NIBBLER_TEST_CASE(theCascadePageSaysWhereTheSettingsDoNotFit)
     setVariable("FAKE_NIBBLER_PLAN", nullptr);
 }
 
+// What its page leaves out on this machine (CascadeSettingsPage.cpp).
+static bool notHere(const std::string& field)
+{
+    return Machine::kX64
+        && (field == "slots" || field == "copyWide" || field == "drafter" || field == "drafterDir"
+            || field == "prompt4bit");
+}
+
+// The settings that do something on this machine alone: on x64, where one
+// request runs at a time, no requests at once, no draft model, no wide
+// rounds, no 4-bit prompt path, though the server lists them all; and what
+// is kept of them stays through a save.
+NIBBLER_TEST_CASE(theCascadePageHasThisMachinesSettings)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade("slots"));
+    two.settings.server()->setServerKind("cascade");
+    ServerController controller(two.settings.server());
+    CascadeSettings kept = controller.cascadeSettings();
+    kept.copyWide = false;
+    NIBBLER_VERIFY(controller.saveCascadeSettings(kept));
+    TestRoot window;
+    CascadeSettingsPage page(&controller, nullptr, &window);
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits"; }));
+    for (const char* field : { "ctx", "slots", "alias", "thinkingLoop", "answerRoom", "snapshots", "snapStride",
+                               "hostCacheGib", "copyDrafts", "copyWide", "drafter", "drafterDir", "kv8", "prompt4bit",
+                               "promptChunk", "warmHold", "unknownCallsAsText" }) {
+        NIBBLER_DATA_ROW(field);
+        NIBBLER_COMPARE(page.rowShown(field), !notHere(field));
+        NIBBLER_COMPARE(page.rowLine(field).empty(), notHere(field));
+    }
+    page.typeInto("snapshots", "8");
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_COMPARE(controller.cascadeSettings().snapshots, std::optional<int>(8));
+    NIBBLER_VERIFY(!controller.cascadeSettings().copyWide);
+}
+
+// The laptop's figures from its server: 8 GB of its own for the GPU, a
+// quarter of the experts there.
+static const char* const kLaptopPlan =
+    R"({"format":1,"ok":true,"error":"","system":{"gpuShare":8585740288,"gpuShareUsed":0,)"
+    R"("sharedGpuMemory":34190917632,"sharedGpuMemoryUsed":0,"ramTotal":68381835264,)"
+    R"("ramFree":51539607552,"ramInstalled":68719476736,"unified":false},)"
+    R"("need":{"device":7516192768,"deviceWeights":6442450944,"deviceEngine":1073741824,)"
+    R"("deviceVision":0,"pinned":13314398617,"pinnedTables":12884901888,"pinnedExperts":12348030976,)"
+    R"("pinnedSnapshots":214748364,"pinnedHostTier":0,"pinnedBuffers":214748365},)"
+    R"("plan":{"context":65536,"slots":1,"snapshots":6,"expertsGpu":1664,"expertsTotal":6656},)"
+    R"("advice":{"minShareGb":0,"maxShareGb":0,"text":""}})";
+
+// A GPU without room for the whole model, as the laptop's 8 GB: how much
+// of it the GPU holds, and the rest in the system memory's bar.
+NIBBLER_TEST_CASE(theCascadePageSaysWhatTheProcessorComputes)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade("plan"));
+    two.settings.server()->setServerKind("cascade");
+    ServerController controller(two.settings.server());
+    TestRoot window;
+    setVariable("FAKE_NIBBLER_PLAN", kLaptopPlan);
+    CascadeSettingsPage page(&controller, nullptr, &window);
+    NIBBLER_VERIFY(runUntil([&] { return page.memoryStatus() == "Fits"; }));
+    setVariable("FAKE_NIBBLER_PLAN", nullptr);
+    NIBBLER_VERIFY(contains(page.memoryNote(), "The GPU holds 25 % of the model's experts"));
+    MemoryBar* ram = page.memoryBar(1);
+    NIBBLER_VERIFY(ram != nullptr);
+    if (!ram)
+        return;
+    NIBBLER_VERIFY(hasEntry(ram->legend(), "Model, on the processor 11.5 GB"));
+    NIBBLER_VERIFY(hasEntry(ram->legend(), "Model tables 0.5 GB"));
+}
+
 // The server of today's release says no figures: one line instead of the
 // bars, the rows whose options it does not take greyed, and those no
 // server before had left out. A newer one put in its folder: all of it.
@@ -2748,6 +2875,10 @@ NIBBLER_TEST_CASE(anOlderCascadeServersPageOffersOnlyWhatItTakes)
     NIBBLER_COMPARE(page.memoryPreview().runs(), 0);
     for (const char* field : { "snapshots", "hostCacheGib", "copyDrafts", "copyWide", "drafter", "drafterDir", "kv8" }) {
         NIBBLER_DATA_ROW(field);
+        if (notHere(field)) {
+            NIBBLER_VERIFY(!page.rowShown(field));
+            continue;
+        }
         NIBBLER_VERIFY(page.rowShown(field) && !page.rowEnabled(field));
         NIBBLER_VERIFY(contains(page.rowLine(field), "This server does not take --"));
     }
@@ -2758,8 +2889,10 @@ NIBBLER_TEST_CASE(anOlderCascadeServersPageOffersOnlyWhatItTakes)
     NIBBLER_VERIFY(!page.rowShown("snapStride") && !page.rowShown("unknownCallsAsText") && !page.rowShown("slots")
                    && !page.rowShown("prompt4bit"));
     // No draft model for a server that takes none.
-    NIBBLER_COMPARE(page.draftButton().text(), std::string("Download"));
-    NIBBLER_VERIFY(!page.draftButton().enabled());
+    if (!notHere("drafterDir")) {
+        NIBBLER_COMPARE(page.draftButton().text(), std::string("Download"));
+        NIBBLER_VERIFY(!page.draftButton().enabled());
+    }
     page.typeInto("promptChunk", "8192");
     page.typeInto("warmHold", "99999");
     NIBBLER_VERIFY(!page.canSave());
@@ -2787,6 +2920,7 @@ NIBBLER_TEST_CASE(anOlderCascadeServersPageOffersOnlyWhatItTakes)
 // fits each of them less. A server without it keeps what was set.
 NIBBLER_TEST_CASE(theCascadePageOffersRequestsAtOnceWhereTheServerDoes)
 {
+    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.setUpCascade("slots"));
@@ -2843,6 +2977,7 @@ NIBBLER_TEST_CASE(theCascadePageOffersRequestsAtOnceWhereTheServerDoes)
 // vouched for.
 NIBBLER_TEST_CASE(theDraftModelsButtonDownloadsItAndTurnsItOn)
 {
+    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.setUpCascade("draft"));
@@ -2919,6 +3054,7 @@ NIBBLER_TEST_CASE(theDraftModelsButtonDownloadsItAndTurnsItOn)
 // where it is, nothing downloaded or copied.
 NIBBLER_TEST_CASE(aDraftModelBesideTheCheckpointIsUsedWhereItIs)
 {
+    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.setUpCascade("draft"));
@@ -2946,6 +3082,7 @@ NIBBLER_TEST_CASE(aDraftModelBesideTheCheckpointIsUsedWhereItIs)
 // was, why under the row, and the button again.
 NIBBLER_TEST_CASE(aDraftModelWithTheWrongHashIsNotKept)
 {
+    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.setUpCascade("draft"));
@@ -2970,6 +3107,7 @@ NIBBLER_TEST_CASE(aDraftModelWithTheWrongHashIsNotKept)
 // defaults; and a setting of a newer application stays as well.
 NIBBLER_TEST_CASE(theCascadePagesSpeedOptions)
 {
+    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.setUpCascade("draft"));
@@ -3024,14 +3162,20 @@ NIBBLER_TEST_CASE(theSetupTakesTheCascadeServerAlone)
     // The application's page beside it, which keeps what is picked on it
     // and nothing of the setup's.
     CascadeSettingsPage settingsPage(&controller, nullptr);
-    page.tick(ServerKind::Qwen, false);
-    NIBBLER_VERIFY(!page.canGoOn());
-    page.tick(ServerKind::Cascade, true);
-    NIBBLER_VERIFY(page.canGoOn());
-    page.clickNext();
+    NIBBLER_COMPARE(page.currentStep(), ServerKinds::kSeveral ? SetupPage::ChooseStep : SetupPage::PcStep);
+    if (ServerKinds::kSeveral) {
+        page.tick(ServerKind::Qwen, false);
+        NIBBLER_VERIFY(!page.canGoOn());
+    }
+    chooseCascade(page);
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::PcStep);
+    // The check under way when it was chosen, then the one for it.
+    NIBBLER_VERIFY(runUntil([&] { return !controller.pcCheckRunning(); }));
+    NIBBLER_VERIFY(controller.pcCheckForCascade());
     NIBBLER_VERIFY(fixture.passPc());
     page.activateLayout();
-    NIBBLER_VERIFY(labelShown(&page, "Nemotron Cascade-3 needs about 20 GB"));
+    // What it takes of the shared memory; on x64 the check's rows say it.
+    NIBBLER_COMPARE(labelShown(&page, "Nemotron Cascade-3 needs about 20 GB"), !Machine::kX64);
     NIBBLER_VERIFY(!labelShown(&page, "64 GB GPU share"));
     page.clickNext();
 
@@ -3081,7 +3225,8 @@ NIBBLER_TEST_CASE(theSetupTakesTheCascadeServerAlone)
     NIBBLER_COMPARE(controller.kind(), ServerKind::Cascade);
     NIBBLER_VERIFY(!page.activeModelShown());
     page.activateLayout();
-    NIBBLER_VERIFY(labelShown(&page, "Nemotron Cascade-3 takes about 20 GB"));
+    NIBBLER_VERIFY(labelShown(&page, Machine::kX64 ? "Nemotron Cascade-3 takes nearly all of the GPU's memory"
+                                                   : "Nemotron Cascade-3 takes about 20 GB"));
     bool loadNow = false;
     ScopedConnection connection = page.finished.connect([&](bool load) { loadNow = load; });
     page.clickNext();
@@ -3091,10 +3236,62 @@ NIBBLER_TEST_CASE(theSetupTakesTheCascadeServerAlone)
     // The setup again: it is ticked and said to be there, as Qwen's server
     // is, whose model is not.
     page.restart();
-    NIBBLER_VERIFY(page.ticked(ServerKind::Cascade) && page.ticked(ServerKind::Qwen));
+    NIBBLER_VERIFY(page.ticked(ServerKind::Cascade));
+    NIBBLER_COMPARE(page.ticked(ServerKind::Qwen), ServerKinds::kSeveral);
     NIBBLER_VERIFY(!page.ticked(ServerKind::Mistral));
     page.activateLayout();
-    NIBBLER_VERIFY(labelShown(&page, "Installed"));
+    NIBBLER_COMPARE(labelShown(&page, "Installed"), ServerKinds::kSeveral);
+}
+
+// The build's servers in the setup and on Home: with one, no choice of
+// models as the first step and no Models card, whatever an application
+// that had them all kept.
+NIBBLER_TEST_CASE(aBuildWithOneServerOffersNoChoice)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade());
+    // Kept by an application that had them all: nothing of it here.
+    two.setUpMistral();
+    two.settings.server()->setServerKind("mistral");
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    App fixture(two);
+    NibblerApp& app = *fixture.app;
+    app.start();
+    HomePage* home = app.home();
+    SetupPage* setup = app.setup();
+    std::vector<Label*> labels;
+    collect(home, labels);
+    NIBBLER_COMPARE(std::any_of(labels.begin(), labels.end(), [](const Label* l) { return l->text() == "Models"; }),
+                    ServerKinds::kSeveral);
+    NIBBLER_COMPARE(shownButton(home, "Switch to Nemotron Cascade-3") != nullptr, ServerKinds::kSeveral);
+    NIBBLER_COMPARE(app.controller()->kind(), ServerKinds::kSeveral ? ServerKind::Mistral : ServerKind::Cascade);
+    NIBBLER_COMPARE(app.controller()->kindInstalled(ServerKind::Qwen), ServerKinds::kSeveral);
+    NIBBLER_COMPARE(app.controller()->kindInstalled(ServerKind::Mistral), ServerKinds::kSeveral);
+    app.navigation()->setSelectedIndex(1);
+    NIBBLER_COMPARE(app.cascadeSettings()->isHidden(), ServerKinds::kSeveral);
+    app.navigation()->setSelectedIndex(0);
+
+    home->setupRequested.emit();
+    NIBBLER_VERIFY(!setup->isHidden());
+    std::vector<StepIndicator*> steps;
+    collect(setup, steps);
+    NIBBLER_COMPARE(steps.size(), std::size_t(1));
+    if (steps.empty())
+        return;
+    NIBBLER_COMPARE(steps.front()->steps().front(), std::string(ServerKinds::kSeveral ? "Choose models" : "This PC"));
+    NIBBLER_COMPARE(steps.front()->steps().size(), std::size_t(ServerKinds::kSeveral ? 5 : 4));
+    NIBBLER_COMPARE(steps.front()->currentIndex(), 0);
+    NIBBLER_VERIFY(shownButton(setup, "Back") == nullptr);
+    NIBBLER_COMPARE(setup->ticked(ServerKind::Mistral), ServerKinds::kSeveral);
+    NIBBLER_VERIFY(setup->ticked(ServerKind::Cascade));
+    NIBBLER_VERIFY(runUntil([&] { return !app.controller()->pcCheckRunning(); }));
+    app.controller()->setPcCheck(passingPc());
+    setup->clickNext();
+    NIBBLER_COMPARE(steps.front()->currentIndex(), 1);
+    setup->clickBack();
+    NIBBLER_COMPARE(steps.front()->currentIndex(), 0);
 }
 
 // Nothing on the PC but the setup's own downloads: the server's release
@@ -3117,9 +3314,7 @@ NIBBLER_TEST_CASE(theCascadeServerAndModelAreDownloaded)
     hub.serve(controller);
     FlyoutView tray(&controller);
     tray.setSetupDone(false);
-    page.tick(ServerKind::Qwen, false);
-    page.tick(ServerKind::Cascade, true);
-    page.clickNext();
+    chooseCascade(page);
     NIBBLER_VERIFY(fixture.passPc());
     page.clickNext();
 
@@ -3180,6 +3375,7 @@ NIBBLER_TEST_CASE(theCascadeServerAndModelAreDownloaded)
 // on their word; then the Qwen model's job behind it.
 NIBBLER_TEST_CASE(theCascadeModelIsDownloadedInItsTurn)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     MistralHub mistralHub;
@@ -3257,6 +3453,7 @@ NIBBLER_TEST_CASE(theCascadeModelIsDownloadedInItsTurn)
 // its Next turns it on. The tray's flyout tells of it.
 NIBBLER_TEST_CASE(theDraftModelsTickDownloadsItWithTheModel)
 {
+    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.makeCascade("draft"));
@@ -3334,6 +3531,7 @@ NIBBLER_TEST_CASE(theDraftModelsTickDownloadsItWithTheModel)
 // tick; a download that is not the right file unticks it and says why.
 NIBBLER_TEST_CASE(theDraftModelsTickUsesTheOneThereIs)
 {
+    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.setUpCascade("draft"));
@@ -3421,10 +3619,12 @@ NIBBLER_TEST_CASE(aCascadeServerLeftOnThePcIsUsedAgain)
     NIBBLER_VERIFY(installCascadeAt(controller.cascadeRoot(), "plan"));
     nibbler::test::writeCascadeCheckpoint(controller.cascadeOwnModelFolder());
     controller.reinspect();
-    NIBBLER_VERIFY(labelShown(&home, "Its server is on this PC already"));
+    // On the Models card, where there is one.
+    NIBBLER_COMPARE(labelShown(&home, "Its server is on this PC already"), ServerKinds::kSeveral);
 
     page.restart(false, false, true);
-    page.clickNext();
+    if (ServerKinds::kSeveral)
+        page.clickNext();
     // What this model alone needs of the PC.
     NIBBLER_VERIFY(runUntil([&] { return !controller.pcCheckRunning(); }));
     NIBBLER_VERIFY(controller.pcCheckForCascade());
@@ -3443,7 +3643,8 @@ NIBBLER_TEST_CASE(aCascadeServerLeftOnThePcIsUsedAgain)
     NIBBLER_VERIFY(!labelShown(&home, "Its server is on this PC already"));
     page.activateLayout();
     NIBBLER_VERIFY(runUntil([&] { return labelShown(&page, "The model fits this PC's memory"); }));
-    NIBBLER_VERIFY(labelShown(&page, "A conversation can hold 262,144 tokens."));
+    NIBBLER_VERIFY(labelShown(&page, Machine::kX64 ? "A conversation can hold 65,536 tokens."
+                                                   : "A conversation can hold 262,144 tokens."));
     NIBBLER_VERIFY(page.loadNowBox()->isChecked());
 
     // And where it does not fit: why, and not loaded unless ticked again.
@@ -3458,6 +3659,8 @@ NIBBLER_TEST_CASE(aCascadeServerLeftOnThePcIsUsedAgain)
     NIBBLER_VERIFY(!page.loadNowBox()->isChecked());
 
     // Qwen ticked too: the PC checked for both.
+    if (!ServerKinds::kSeveral)
+        return;
     page.restart(true, false, true);
     NIBBLER_VERIFY(runUntil([&] { return !controller.pcCheckRunning(); }));
     page.clickNext();
@@ -3546,6 +3749,7 @@ NIBBLER_TEST_CASE(theCascadeServerIsUpdatedFromHome)
 // and Done asks which of the three is the active model.
 NIBBLER_TEST_CASE(allThreeModelsShareTheStepsAndScroll)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.makeCascade());
@@ -3623,6 +3827,7 @@ NIBBLER_TEST_CASE(allThreeModelsShareTheStepsAndScroll)
 // Network part is its own and the Model view is gone.
 NIBBLER_TEST_CASE(theApplicationShowsTheCascadeServer)
 {
+    NIBBLER_NEEDS_ALL_SERVERS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     two.setUpMistral();
@@ -3724,6 +3929,158 @@ NIBBLER_TEST_CASE(theApplicationShowsTheCascadeServer)
     NIBBLER_VERIFY(contains(app.cascadeSettings()->modelLine(), "model-00002-of-00002.safetensors"));
 }
 
+#ifdef _WIN32
+// The x64 laptop the App is made for, as the checks find it.
+static PcFacts laptopFacts()
+{
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    PcFacts facts;
+    facts.architecture = "x64";
+    facts.cpuName = "13th Gen Intel(R) Core(TM) i7-13800H";
+    facts.cpuAvx2 = facts.cpuAvxVnni = 1;
+    facts.nvidiaSmiFound = true;
+    facts.gpus = PcCheck::parseNvidiaSmi("NVIDIA GeForce RTX 4070 Laptop GPU, 8.9, 621.40, 8188\r\n");
+    facts.cudaSupported = "13.5";
+    facts.installedMemoryBytes = 64 * kGiB;
+    facts.windowsFreeBytes = 48 * kGiB;
+    facts.sharedGpuMemoryBytes = 31.8 * kGiB;
+    facts.freeDiskBytes = 300 * kGiB;
+    facts.diskName = "C:\\";
+    return facts;
+}
+#endif
+
+// The x64 laptop's checks on This PC, all fine and on another laptop: within
+// the setup's window, and Next where nothing blocks. With all that can be
+// missing at once the step scrolls, the foot in place.
+NIBBLER_TEST_CASE(theLaptopsChecksFitTheSetupsWindow)
+{
+#ifndef _WIN32
+    NIBBLER_SKIP("Windows only");
+#else
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    Page fixture(two);
+    SetupPage& page = fixture.page;
+    ServerController& controller = fixture.controller;
+    chooseCascade(page);
+    NIBBLER_COMPARE(page.currentStep(), SetupPage::PcStep);
+    NIBBLER_VERIFY(runUntil([&] { return !controller.pcCheckRunning(); }));
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    PcFacts facts = laptopFacts();
+    controller.setPcCheck(PcCheck::evaluate(facts, PcCheck::laptopLimits()));
+    page.activateLayout();
+    NIBBLER_VERIFY(page.canGoOn());
+    std::cout << "   the laptop's checks: " << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32);
+
+    facts.cpuAvxVnni = 0;
+    facts.gpus = PcCheck::parseNvidiaSmi("NVIDIA GeForce RTX 4050 Laptop GPU, 8.9, 591.40, 6141\r\n");
+    controller.setPcCheck(PcCheck::evaluate(facts, PcCheck::laptopLimits()));
+    page.activateLayout();
+    NIBBLER_VERIFY(!page.canGoOn());
+    NIBBLER_VERIFY(labelShown(&page, "The processor computes a part of the model"));
+    std::cout << "   another processor and GPU: " << page.heightForWidth(900) << " of " << 820 - 32 << " px\n";
+    NIBBLER_VERIFY(page.heightForWidth(900) <= 820 - 32);
+
+    facts.cudaSupported = "13.0";
+    facts.installedMemoryBytes = 16 * kGiB;
+    facts.vcRuntimeNeeded = "14.44";
+    facts.freeDiskBytes = 4 * kGiB;
+    controller.setPcCheck(PcCheck::evaluate(facts, PcCheck::laptopLimits()));
+    page.activateLayout();
+    std::vector<ScrollArea*> areas;
+    collect(&page, areas);
+    NIBBLER_COMPARE(areas.size(), std::size_t(1));
+    std::cout << "   and all that can be missing: " << page.heightForWidth(900) << " px, scrolls "
+              << areas.front()->maximumScroll() << '\n';
+    PushButton* next = shownButton(&page, "Next");
+    NIBBLER_VERIFY(next && next->mapTo(&page, Point(0, next->height())).y <= page.height());
+    NIBBLER_VERIFY(areas.front()->maximumScroll() > 0 || page.heightForWidth(900) <= page.height());
+#endif
+}
+
+// The server on its own, as on x64: loaded and unloaded from Home, its page
+// behind the navigation's item and no Model view; its Network part saved;
+// a file of it gone, its page where the folders are chosen; none ever
+// chosen, the setup.
+NIBBLER_TEST_CASE(homeLoadsTheCascadeServer)
+{
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    NIBBLER_VERIFY(two.setUpCascade());
+    two.settings.server()->setServerKind("cascade");
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    App fixture(two);
+    NibblerApp& app = *fixture.app;
+    ServerController* controller = app.controller();
+    app.start();
+    HomePage* home = app.home();
+    NIBBLER_VERIFY(app.setup()->isHidden());
+    PushButton* load = shownButton(home, "Load the model");
+    NIBBLER_VERIFY(load && load->isEnabled());
+    if (!load)
+        return;
+    load->clicked.emit();
+    NIBBLER_VERIFY(runUntil([&] { return controller->status().state == ServerState::Running; }));
+    two.track(*controller);
+    NIBBLER_COMPARE(controller->kind(), ServerKind::Cascade);
+    NIBBLER_COMPARE(controller->servingPort(), two.cascadePort);
+    NIBBLER_VERIFY(app.navigation()->isItemHidden(3));
+    app.navigation()->setSelectedIndex(1);
+    NIBBLER_VERIFY(!app.cascadeSettings()->isHidden());
+    NIBBLER_VERIFY(app.settingsPage()->isHidden() && app.mistralSettings()->isHidden());
+    app.navigation()->setSelectedIndex(0);
+    PushButton* unload = shownButton(home, "Unload the model");
+    NIBBLER_VERIFY(unload != nullptr);
+    if (!unload)
+        return;
+    unload->clicked.emit();
+    NIBBLER_VERIFY(runUntil([&] { return controller->status().state == ServerState::Stopped; }));
+
+    std::vector<ExpanderHeader*> heads;
+    collect(home, heads);
+    for (ExpanderHeader* head : heads)
+        head->setOpen(true);
+    std::vector<TextField*> boxes;
+    collect(home, boxes);
+    NIBBLER_COMPARE(boxes.size(), std::size_t(4));
+    if (boxes.size() != 4)
+        return;
+    NIBBLER_COMPARE(boxes[0]->text(), std::to_string(two.cascadePort));
+    boxes[0]->textEdited.emit("70000");
+    NIBBLER_VERIFY(labelShown(home, "Enter a whole number from 1 to 65535."));
+    boxes[0]->textEdited.emit(std::to_string(two.cascadePort));
+    boxes[1]->textEdited.emit("secret");
+    PushButton* save = shownButton(home, "Save");
+    NIBBLER_VERIFY(save && save->isEnabled());
+    if (!save)
+        return;
+    save->clicked.emit();
+    NIBBLER_COMPARE(controller->cascadeSettings().apiKey, std::string("secret"));
+
+    std::filesystem::remove(Paths::toFsPath(two.cascadeModel + "/config.json"));
+    controller->reinspect();
+    PushButton* choose = shownButton(home, "Choose folders");
+    NIBBLER_VERIFY(choose != nullptr);
+    if (!choose)
+        return;
+    choose->clicked.emit();
+    NIBBLER_VERIFY(!app.cascadeSettings()->isHidden());
+    if (ServerKinds::kSeveral)
+        return;
+    app.navigation()->setSelectedIndex(0);
+    NIBBLER_VERIFY(controller->forgetCascade());
+    PushButton* repair = shownButton(home, "Repair");
+    NIBBLER_VERIFY(repair != nullptr);
+    if (!repair)
+        return;
+    repair->clicked.emit();
+    NIBBLER_VERIFY(!app.setup()->isHidden());
+    NIBBLER_COMPARE(app.setup()->currentStep(), SetupPage::PcStep);
+}
+
 // Home and the Cascade page as drawn, for a look: into the folder
 // NIBBLER_WIZARD_SHOTS names.
 NIBBLER_TEST_CASE(cascadeScreenshots)
@@ -3731,6 +4088,7 @@ NIBBLER_TEST_CASE(cascadeScreenshots)
 #ifndef _WIN32
     NIBBLER_SKIP("Windows only");
 #else
+    NIBBLER_NEEDS_ALL_SERVERS();
     const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
     if (!folder || !*folder)
         NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
@@ -3821,6 +4179,7 @@ NIBBLER_TEST_CASE(cascadeDraftScreenshots)
 #ifndef _WIN32
     NIBBLER_SKIP("Windows only");
 #else
+    NIBBLER_NEEDS_ALL_SERVERS();
     const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
     if (!folder || !*folder)
         NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
@@ -3914,6 +4273,7 @@ NIBBLER_TEST_CASE(cascadeLeftHereScreenshot)
 #ifndef _WIN32
     NIBBLER_SKIP("Windows only");
 #else
+    NIBBLER_NEEDS_ALL_SERVERS();
     const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
     if (!folder || !*folder)
         NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
@@ -3944,6 +4304,7 @@ NIBBLER_TEST_CASE(cascadeSetupScreenshots)
 #ifndef _WIN32
     NIBBLER_SKIP("Windows only");
 #else
+    NIBBLER_NEEDS_ALL_SERVERS();
     const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
     if (!folder || !*folder)
         NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
@@ -4032,5 +4393,84 @@ NIBBLER_TEST_CASE(cascadeSetupScreenshots)
     NIBBLER_VERIFY(runUntil([&] { return !controller->ownMemoryCheckRunning(); }));
     setVariable("FAKE_NIBBLER_PLAN", nullptr);
     setupShot("c-done-does-not-fit");
+#endif
+}
+
+// A build with this one server as drawn: Home, its Model page with the
+// laptop's figures, and the setup's steps.
+NIBBLER_TEST_CASE(laptopScreenshots)
+{
+#ifndef _WIN32
+    NIBBLER_SKIP("Windows only");
+#else
+    if (ServerKinds::kSeveral)
+        NIBBLER_SKIP("this build has several servers");
+    const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
+    if (!folder || !*folder)
+        NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
+    Paths::makePath(folder);
+    setVariable("FAKE_NIBBLER_PLAN", kLaptopPlan);
+    {
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready && two.setUpCascade("slots"));
+        two.settings.server()->setServerKind("cascade");
+        two.settings.server()->setSetupDone(true);
+        two.settings.server()->setStartOnLaunch(false);
+        App fixture(two);
+        CascadeSettings kept = fixture.app->controller()->cascadeSettings();
+        kept.ctx = CascadeLimits::kCtxDefault;
+        NIBBLER_VERIFY(fixture.app->controller()->saveCascadeSettings(kept));
+        fixture.app->start();
+        fixture.window.present();
+        const auto shot = [&](const std::string& name) {
+            settle();
+            NIBBLER_VERIFY(captureWindow(fixture.window, std::string(folder) + "/x64-" + name + ".bmp"));
+        };
+        shot("home");
+        fixture.app->navigation()->setSelectedIndex(1);
+        CascadeSettingsPage* page = fixture.app->cascadeSettings();
+        NIBBLER_VERIFY(runUntil([&] { return page->memoryBar(0) && page->memoryStatus() == "Fits"; }));
+        std::vector<ExpanderHeader*> heads;
+        collect(page, heads);
+        for (ExpanderHeader* head : heads)
+            head->setOpen(true);
+        std::vector<ScrollArea*> areas;
+        collect(page, areas);
+        settle();
+        for (const int part : { 0, 1, 2 }) {
+            areas.front()->setScrollPosition(areas.front()->maximumScroll() * part / 2);
+            shot("model-" + std::to_string(part + 1));
+        }
+    }
+    TwoServers fresh;
+    NIBBLER_VERIFY(fresh.ready && fresh.makeCascade("plan"));
+    App setupApp(fresh);
+    setupApp.app->start();
+    SetupPage* setup = setupApp.app->setup();
+    ServerController* controller = setupApp.app->controller();
+    const auto shot = [&](const std::string& name) {
+        settle();
+        NIBBLER_VERIFY(captureWindow(setupApp.window, std::string(folder) + "/x64-setup-" + name + ".bmp"));
+    };
+    NIBBLER_VERIFY(runUntil([&] { return !controller->pcCheckRunning(); }));
+    controller->setPcCheck(PcCheck::evaluate(laptopFacts(), PcCheck::laptopLimits()));
+    shot("1-pc");
+    const std::string zip = makeMistralPackage(fresh.path(), "0.5.0", "Nibbler-Cascade", "fake-cascade");
+    const std::string bytes = fileText(zip);
+    MistralGitHub github(zip, Sha256::hex(bytes.data(), bytes.size()), true, "Nibbler-Cascade");
+    controller->setCascadeReleaseUrl(github.server->url("/latest"));
+    setup->clickNext();
+    NIBBLER_VERIFY(runUntil([&] { return controller->cascadeReleaseKnown(); }));
+    shot("2-server");
+    setup->cascade()->useServerFolder(fresh.cascadeFolder);
+    NIBBLER_VERIFY(runUntil([&] { return setup->cascade()->serverReady(); }));
+    setup->clickNext();
+    shot("3-model");
+    setup->cascade()->useModelFolder(fresh.cascadeModel);
+    NIBBLER_VERIFY(runUntil([&] { return setup->cascade()->modelReady(); }));
+    setup->clickNext();
+    NIBBLER_VERIFY(runUntil([&] { return controller->ownMemoryPlan(ServerKind::Cascade).has_value(); }));
+    shot("4-done");
+    setVariable("FAKE_NIBBLER_PLAN", nullptr);
 #endif
 }

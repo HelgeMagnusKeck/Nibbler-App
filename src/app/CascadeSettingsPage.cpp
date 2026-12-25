@@ -33,6 +33,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <span>
+#include <string_view>
 #include <utility>
 
 namespace nibbler {
@@ -381,6 +382,15 @@ void CascadeSettingsPage::buildRows(Widget* cards)
                  "server's own.",
                  CascadeFlags::kWarmHold, &S::warmHold, "Auto"),
     };
+    // On x64 the server works on one request at a time, reads prompts one
+    // way and checks up to 8 tokens a step whatever these say, and a draft
+    // model slows it: nothing to set.
+    if constexpr (Machine::kX64)
+        std::erase_if(m_rows, [](const Row& r) {
+            const std::string_view field = r.field;
+            return field == "slots" || field == "copyWide" || field == "drafter" || field == "drafterDir"
+                || field == "prompt4bit";
+        });
 
     const int boxWidth = settingsCardStyle().textBoxWidth;
     const int height = controlStyle().controlHeight;
@@ -918,6 +928,9 @@ std::string CascadeSettingsPage::draftLine() const
 
 void CascadeSettingsPage::refreshDraft()
 {
+    // No such row on x64.
+    if (!row("drafterDir"))
+        return;
     using Has = SideDownloadButton::Row::Has;
     SideDownloadButton::Row now;
     now.on = rowEnabled("drafterDir");
@@ -1078,6 +1091,11 @@ void CascadeSettingsPage::refreshMemory()
     else if (plan->minShareGb > 0 && plan->maxShareGb > 0 && plan->facts.installedBytes > 0
              && plan->facts.installedBytes <= 65 * MemoryView::kGiB)
         note += format(" On this 64 GB PC a GPU share of %d to %d GB fits them.", plan->minShareGb, plan->maxShareGb);
+    // A GPU without room for the whole model, on x64: how much it has.
+    if (now.fits && plan->expertsGpu < plan->expertsTotal)
+        note += format(" The GPU holds %d %% of the model's experts, the processor computes the rest. A shorter "
+                       "context leaves the GPU room for more, which is faster.",
+                       plan->expertsGpu * 100 / plan->expertsTotal);
     if (m_preview.busy() || !m_preview.formCurrent())
         status = "Checking";
     m_memoryStatus->setText(status);

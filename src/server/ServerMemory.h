@@ -124,8 +124,14 @@ struct MemoryPlan {
     double engineOtherBytes = -1;
     // Of the pinned tables: the routed experts read from pinned RAM rather
     // than the GPU share (the Mistral server's pinnedExperts, with
-    // --experts-host-gib). Below zero where not named.
+    // --experts-host-gib; the Cascade server's on x64). Below zero where
+    // not named.
     double pinnedExpertsBytes = -1;
+    // How many of the model's routed experts the GPU holds, of how many
+    // (the Cascade server's); the others lie in pinnedExperts and the
+    // processor computes them. 0 of 0 where not named.
+    int expertsGpu = 0;
+    int expertsTotal = 0;
     // Not in deviceBytes, and below zero where not named (servers up to
     // 0.4.6): the CUDA graphs the start builds after its block, and the
     // headroom the driver keeps of the share beyond Windows' counters. The

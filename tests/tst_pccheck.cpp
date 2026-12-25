@@ -2,6 +2,7 @@
 #include "NibblerTest.h"
 #include "TempDir.h"
 
+#include "core/Machine.h"
 #include "core/MainThread.h"
 #include "core/Object.h"
 #include "core/utils/Paths.h"
@@ -184,6 +185,24 @@ NIBBLER_TEST_CASE(comparesVersions)
     checkVersion("[N/A]", "616.41", false);
     checkVersion("616.41 beta", "616.41", false);
     checkVersion(" 621.47 ", "616.41", true);
+}
+
+// ---------------------------------------------------------------------
+// parseCudaVersion()
+// ---------------------------------------------------------------------
+
+// The banner's CUDA version, as drivers before and after 580 write it.
+NIBBLER_TEST_CASE(parsesTheCudaVersion)
+{
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion(
+                        "| NVIDIA-SMI 580.95.05    Driver Version: 580.95.05      CUDA Version: 13.0     |\n"),
+                    std::string("13.0"));
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion("| NVIDIA-SMI 595.01   Driver Version: 595.01   CUDA UMD Version: 13.5 |"),
+                    std::string("13.5"));
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion("CUDA Version:13.1."), std::string("13.1"));
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion("CUDA Version: N/A"), std::string());
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion("No devices were found"), std::string());
+    NIBBLER_COMPARE(PcCheck::parseCudaVersion(""), std::string());
 }
 
 // ---------------------------------------------------------------------
@@ -574,6 +593,10 @@ NIBBLER_TEST_CASE(limitsCanBeChanged)
 // the rows of the Qwen server's pinned tables are left out.
 NIBBLER_TEST_CASE(cascadeAloneNeedsFarLess)
 {
+    // An x64 build has the laptop's checks for it, below.
+    NIBBLER_COMPARE(PcCheck::cascadeLimits().laptop, Machine::kX64);
+    if (PcCheck::cascadeLimits().laptop)
+        return;
     PcFacts facts = passingFacts();
 #ifdef _WIN32
     facts.installedMemoryBytes = 64 * kGiB;
@@ -601,11 +624,168 @@ NIBBLER_TEST_CASE(cascadeAloneNeedsFarLess)
 }
 
 // ---------------------------------------------------------------------
+// The x64 laptop (laptopLimits())
+// ---------------------------------------------------------------------
+
+namespace {
+
+// The laptop the x64 server was made for: every check passes. The GPU's
+// memory is its own; of the PC's, Windows lets it map half.
+PcFacts laptopFacts()
+{
+    PcFacts facts;
+    facts.architecture = "x64";
+    facts.cpuName = "Intel(R) Core(TM) i9-14900HX";
+    facts.cpuAvx2 = 1;
+    facts.cpuAvxVnni = 1;
+    facts.nvidiaSmiFound = true;
+    facts.gpus = PcCheck::parseNvidiaSmi("NVIDIA GeForce RTX 4070 Laptop GPU, 8.9, 621.40, 8188\r\n");
+    facts.cudaSupported = "13.5";
+    facts.installedMemoryBytes = 64 * kGiB;
+    facts.gpuShareBytes = 7.8 * kGiB;
+    facts.gpuShareSource = "DXGI";
+    facts.windowsMemoryBytes = 63.7 * kGiB;
+    facts.windowsFreeBytes = 48 * kGiB;
+    facts.sharedGpuMemoryBytes = 31.8 * kGiB;
+    facts.freeDiskBytes = 300 * kGiB;
+    facts.diskName = "C:\\";
+    return facts;
+}
+
+// Only `id` is not Ok: `status`, with these words.
+void checkLaptop(const char* row, const PcFacts& facts, const std::string& id, Status status,
+                 const std::string& inValue, const std::string& inFix)
+{
+    NIBBLER_DATA_ROW(row);
+    const std::vector<PcCheckItem> items = PcCheck::evaluate(facts, PcCheck::laptopLimits());
+    NIBBLER_COMPARE(PcCheck::allPassed(items), status != Status::Failed);
+    // Never the Qwen server's settings for 64 GB.
+    NIBBLER_VERIFY(!PcCheck::sixtyFourGb(items));
+    NIBBLER_VERIFY(find(items, id) != nullptr);
+    for (const PcCheckItem& item : items) {
+        NIBBLER_DATA_ROW(std::string(row) + ": " + item.id);
+        if (item.id == id) {
+            NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(status));
+            NIBBLER_VERIFY(item.value.find(inValue) != std::string::npos);
+            NIBBLER_VERIFY(item.fix.find(inFix) != std::string::npos);
+        } else {
+            NIBBLER_VERIFY(item.status == Status::Ok || (item.id == "driver" && item.status == Status::Unknown));
+        }
+    }
+}
+
+} // namespace
+
+NIBBLER_TEST_CASE(theLaptopPasses)
+{
+    const std::vector<PcCheckItem> items = PcCheck::evaluate(laptopFacts(), PcCheck::laptopLimits());
+    // No share to set, no rows of the Qwen server's tables, and no runtime:
+    // the package asks for none.
+    NIBBLER_COMPARE(idsOf(items),
+                    (std::vector<std::string>{ "x64", "cpu", "gpu", "driver", "memory", "memoryFree", "disk" }));
+    for (const PcCheckItem& item : items) {
+        NIBBLER_DATA_ROW(item.id);
+        std::cout << "   " << item.name << ": " << item.value << '\n';
+        NIBBLER_COMPARE(static_cast<int>(item.status), static_cast<int>(Status::Ok));
+        NIBBLER_COMPARE(item.fix, std::string());
+        NIBBLER_VERIFY(item.name.find("Arm") == std::string::npos);
+        NIBBLER_VERIFY(item.value.find("N1X") == std::string::npos && item.value.find("share") == std::string::npos);
+    }
+    NIBBLER_COMPARE(find(items, "x64")->name, std::string("Windows on x64"));
+    NIBBLER_COMPARE(find(items, "cpu")->value,
+                    std::string("Intel(R) Core(TM) i9-14900HX, with AVX2 and AVX-VNNI"));
+    NIBBLER_COMPARE(find(items, "gpu")->value, std::string("NVIDIA GeForce RTX 4070 Laptop GPU, 8.0 GB"));
+    NIBBLER_COMPARE(find(items, "driver")->value,
+                    std::string("621.40, for CUDA 13.5 (needs CUDA 13.5 or newer)"));
+    NIBBLER_COMPARE(find(items, "memory")->value, std::string("64.0 GB installed (needs 32 GB; tried with 64 GB)"));
+    NIBBLER_COMPARE(find(items, "memoryFree")->value, std::string("48.0 GB (needs about 13 GB)"));
+    NIBBLER_COMPARE(find(items, "disk")->value, std::string("300.0 GB free on C:\\ (needs 24.0 GB)"));
+}
+
+NIBBLER_TEST_CASE(eachLaptopCheck)
+{
+    PcFacts facts = laptopFacts();
+    facts.architecture = "ARM64";
+    checkLaptop("Windows on Arm", facts, "x64", Status::Failed, "ARM64", "the one for Windows on Arm");
+
+    // The server refuses such a processor itself.
+    facts = laptopFacts();
+    facts.cpuAvxVnni = 0;
+    checkLaptop("no AVX-VNNI", facts, "cpu", Status::Failed, "without AVX-VNNI", "12th generation");
+    facts.cpuAvx2 = 0;
+    checkLaptop("no AVX2", facts, "cpu", Status::Failed, "without AVX2", "AMD Zen 5");
+    facts.cpuAvx2 = facts.cpuAvxVnni = -1;
+    checkLaptop("processor not read", facts, "cpu", Status::Unknown, "could not be read", "");
+
+    facts = laptopFacts();
+    facts.gpus = PcCheck::parseNvidiaSmi("NVIDIA GeForce RTX 3080 Laptop GPU, 8.6, 621.40, 16384\r\n");
+    checkLaptop("another generation", facts, "gpu", Status::Failed, "NVIDIA GeForce RTX 3080 Laptop GPU (8.6)",
+                "compute capability 8.9, 8 GB");
+    facts.gpus = PcCheck::parseNvidiaSmi("NVIDIA GeForce RTX 4050 Laptop GPU, 8.9, 621.40, 6141\r\n");
+    checkLaptop("6 GB", facts, "gpu", Status::Failed, "6.0 GB (needs 8 GB)", "at least 8 GB");
+    // Of the same generation with the memory: not tried, no reason to stop.
+    facts.gpus = PcCheck::parseNvidiaSmi("NVIDIA GeForce RTX 4080 Laptop GPU, 8.9, 621.40, 12282\r\n");
+    checkLaptop("an RTX 4080", facts, "gpu", Status::Warning, "NVIDIA GeForce RTX 4080 Laptop GPU, 12.0 GB",
+                "RTX 4070 Laptop GPU only");
+    facts.gpus.clear();
+    facts.nvidiaSmiFound = false;
+    checkLaptop("no nvidia-smi", facts, "gpu", Status::Failed, "nvidia-smi not found", "graphics driver");
+
+    // The driver by its CUDA, as the server judges it.
+    facts = laptopFacts();
+    facts.cudaSupported = "13.0";
+    checkLaptop("an older driver", facts, "driver", Status::Failed, "for CUDA 13.0 (needs CUDA 13.5 or newer)",
+                "for CUDA 13.5 or newer");
+    facts.cudaNeeded = "13.0";
+    NIBBLER_VERIFY(PcCheck::allPassed(PcCheck::evaluate(facts, PcCheck::laptopLimits())));
+    facts = laptopFacts();
+    facts.cudaSupported.clear();
+    checkLaptop("CUDA not read", facts, "driver", Status::Unknown, "could not be read (needs CUDA 13.5", "");
+
+    facts = laptopFacts();
+    facts.installedMemoryBytes = 16 * kGiB;
+    checkLaptop("16 GB", facts, "memory", Status::Failed, "16.0 GB installed (needs 32 GB", "at least 32 GB");
+    NIBBLER_VERIFY(!find(PcCheck::evaluate(facts, PcCheck::laptopLimits()), "memoryFree"));
+    facts.installedMemoryBytes = 32 * kGiB;
+    facts.windowsFreeBytes = 20 * kGiB;
+    facts.sharedGpuMemoryBytes = 15.8 * kGiB;
+    NIBBLER_VERIFY(PcCheck::allPassed(PcCheck::evaluate(facts, PcCheck::laptopLimits())));
+    facts.windowsFreeBytes = 9 * kGiB;
+    checkLaptop("little free", facts, "memoryFree", Status::Warning, "9.0 GB (needs about 13 GB)", "Close programs");
+    facts.windowsFreeBytes = 20 * kGiB;
+    facts.sharedGpuMemoryBytes = 8 * kGiB;
+    checkLaptop("little mapped", facts, "memoryFree", Status::Warning, "the GPU may use only 8.0 GB",
+                "half of the PC's memory");
+
+    facts = laptopFacts();
+    facts.vcRuntimeNeeded = "14.44";
+    checkLaptop("no runtime", facts, "vcRuntime", Status::Failed, "not installed (needs 14.44 or newer)",
+                "https://aka.ms/vc14/vc_redist.x64.exe");
+    const std::vector<PcCheckItem> withRuntime = PcCheck::evaluate(facts, PcCheck::laptopLimits());
+    NIBBLER_COMPARE(find(withRuntime, "vcRuntime")->name, std::string("Visual C++ runtime (x64)"));
+    facts = laptopFacts();
+    facts.freeDiskBytes = 4 * kGiB;
+    checkLaptop("full disk", facts, "disk", Status::Failed, "4.0 GB free on C:\\", "Free 20.0 GB on C:\\");
+}
+
+// ---------------------------------------------------------------------
 // This PC
 // ---------------------------------------------------------------------
 
-// What this PC is, read for real. The tests build and run only on Windows
-// on Arm; the rest depends on the machine, and is printed.
+namespace {
+
+// As Windows names the processor these tests are built for, and the checks
+// an application built for it makes.
+constexpr const char* kThisPc = Machine::kX64 ? "x64" : "ARM64";
+PcCheckLimits thisPcsLimits()
+{
+    return Machine::kX64 ? PcCheck::laptopLimits() : PcCheckLimits();
+}
+
+} // namespace
+
+// What this PC is, read for real. The tests run on the processor they are
+// built for; the rest depends on the machine, and is printed.
 NIBBLER_TEST_CASE(gathersThisPc)
 {
     TempDir dir("nibbler-pccheck");
@@ -613,7 +793,10 @@ NIBBLER_TEST_CASE(gathersThisPc)
     // A folder that is not there yet: its volume is read all the same.
     const ServerLayout target(Paths::fromFsPath(std::filesystem::path(dir.path())) + "/not/yet/there");
     const PcFacts facts = PcCheck::gather(target, 1234, "14.44");
-    NIBBLER_COMPARE(facts.architecture, std::string("ARM64"));
+    NIBBLER_COMPARE(facts.architecture, std::string(kThisPc));
+    // The processor is looked at on x64 only.
+    NIBBLER_COMPARE(!facts.cpuName.empty(), Machine::kX64);
+    NIBBLER_COMPARE(facts.cpuAvx2 >= 0 && facts.cpuAvxVnni >= 0, Machine::kX64);
     NIBBLER_VERIFY(facts.installedMemoryBytes > 0);
     NIBBLER_VERIFY(facts.freeDiskBytes >= 0);
     NIBBLER_VERIFY(!facts.diskName.empty());
@@ -633,7 +816,7 @@ NIBBLER_TEST_CASE(gathersThisPc)
               << " free, the GPU maps " << facts.sharedGpuMemoryBytes / kGiB << "), "
               << facts.freeDiskBytes / kGiB << " GB free on " << facts.diskName
               << ", Visual C++ runtime '" << facts.vcRuntimeInstalled << "'\n";
-    for (const PcCheckItem& item : PcCheck::evaluate(facts))
+    for (const PcCheckItem& item : PcCheck::evaluate(facts, thisPcsLimits()))
         std::cout << "   [" << (item.status == Status::Ok       ? "ok"
                                 : item.status == Status::Failed ? "FAIL"
                                 : item.status == Status::Warning ? "WARN"
@@ -656,7 +839,7 @@ NIBBLER_TEST_CASE(runsAsync)
         called = true;
         onMainThread = MainThread::isMainThread();
         received = std::move(items);
-    });
+    }, thisPcsLimits());
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (!called && std::chrono::steady_clock::now() < deadline) {
         MainThread::drain();
@@ -664,28 +847,10 @@ NIBBLER_TEST_CASE(runsAsync)
     }
     NIBBLER_VERIFY(called);
     NIBBLER_VERIFY(onMainThread);
-    NIBBLER_COMPARE(find(received, "arm64")->value, std::string("ARM64"));
+    NIBBLER_COMPARE(find(received, Machine::kArchitecture)->value, std::string(kThisPc));
 }
 
 #else
-// ---------------------------------------------------------------------
-// parseCudaVersion()
-// ---------------------------------------------------------------------
-
-// The banner's CUDA version, as drivers before and after 580 write it.
-NIBBLER_TEST_CASE(parsesTheCudaVersion)
-{
-    NIBBLER_COMPARE(PcCheck::parseCudaVersion(
-                        "| NVIDIA-SMI 580.95.05    Driver Version: 580.95.05      CUDA Version: 13.0     |\n"),
-                    std::string("13.0"));
-    NIBBLER_COMPARE(PcCheck::parseCudaVersion("| NVIDIA-SMI 595.01   Driver Version: 595.01   CUDA UMD Version: 13.5 |"),
-                    std::string("13.5"));
-    NIBBLER_COMPARE(PcCheck::parseCudaVersion("CUDA Version:13.1."), std::string("13.1"));
-    NIBBLER_COMPARE(PcCheck::parseCudaVersion("CUDA Version: N/A"), std::string());
-    NIBBLER_COMPARE(PcCheck::parseCudaVersion("No devices were found"), std::string());
-    NIBBLER_COMPARE(PcCheck::parseCudaVersion(""), std::string());
-}
-
 // /proc/meminfo: MemTotal is the memory, MemAvailable what is free, in kB;
 // other lines and broken ones are passed over.
 NIBBLER_TEST_CASE(readsMeminfo)

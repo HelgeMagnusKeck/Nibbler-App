@@ -3,6 +3,7 @@
 #include "ConsoleProgram.h"
 #include "ServerInstallation.h"
 #include "ServerMemory.h"
+#include "core/Machine.h"
 #include "core/MainThread.h"
 #include "core/Object.h"
 #include "core/logging/LogCategories.h"
@@ -27,6 +28,9 @@
 #include <windows.h>
 #include <dxgi.h>
 #include <wrl/client.h>
+#ifdef _M_X64
+#include <intrin.h>
+#endif
 #else
 #include <gnu/libc-version.h>
 #include <sys/stat.h>
@@ -52,6 +56,16 @@ constexpr UINT kNvidiaVendor = 0x10de;
 
 constexpr const char* kDriverPage = "NVIDIA app > Drivers, or https://www.nvidia.com/drivers";
 constexpr const char* kVcRedistUrl = "https://aka.ms/vc14/vc_redist.arm64.exe";
+
+// The Cascade server on x64. The GPU it was made for and tried on, by the
+// name in nvidia-smi's list.
+constexpr const char* kLaptopGpu = "RTX 4070 Laptop";
+// The part of the model the GPU does not hold and the load's buffers, in
+// the PC's own memory, which Windows keeps for the server.
+constexpr double kLaptopPinnedGB = 13;
+// Memory modules as Windows counts them can be a little short.
+constexpr double kLaptopMemorySlackGB = 2;
+constexpr const char* kX64VcRedistUrl = "https://aka.ms/vc14/vc_redist.x64.exe";
 #else
 constexpr const char* kDriverFix =
     "nvidia-smi must work: DGX OS ships the NVIDIA driver, so update the system (sudo apt update && "
@@ -238,11 +252,12 @@ void readDisk(const std::string& root, PcFacts* facts)
         facts->diskName = fromWide(volume);
 }
 
-// The Visual C++ runtime for ARM64 as its installer registers it; empty
-// when it is not installed.
+// The Visual C++ runtime for this architecture as its installer registers
+// it; empty when it is not installed.
 std::string installedVcRuntime()
 {
-    const wchar_t* key = L"SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\ARM64";
+    const wchar_t* key = Machine::kX64 ? L"SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\X64"
+                                       : L"SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\ARM64";
     const auto value = [key](const wchar_t* name, DWORD* out) {
         DWORD size = sizeof(DWORD);
         return RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
@@ -258,6 +273,33 @@ std::string installedVcRuntime()
         return {};
     return format("%lu.%lu.%lu", static_cast<unsigned long>(major),
                   static_cast<unsigned long>(minor), static_cast<unsigned long>(build));
+}
+
+// The processor's name and the two instruction sets the Cascade server
+// needs, by the same bits as its own check. Nothing on Arm.
+void readProcessor([[maybe_unused]] PcFacts* facts)
+{
+#ifdef _M_X64
+    wchar_t name[128] = {};
+    DWORD size = sizeof(name);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString",
+                     RRF_RT_REG_SZ, nullptr, name, &size)
+        == ERROR_SUCCESS)
+        facts->cpuName = trimmed(fromWide(name));
+    int registers[4] = {};
+    __cpuid(registers, 0);
+    facts->cpuAvx2 = 0;
+    facts->cpuAvxVnni = 0;
+    if (registers[0] >= 7) {
+        __cpuidex(registers, 7, 0);
+        facts->cpuAvx2 = registers[1] >> 5 & 1;
+        // eax: the last subleaf.
+        if (registers[0] >= 1) {
+            __cpuidex(registers, 7, 1);
+            facts->cpuAvxVnni = registers[0] >> 4 & 1;
+        }
+    }
+#endif
 }
 #else
 std::string nativeArchitecture()
@@ -459,7 +501,15 @@ PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
                                  << (result.started && result.error.empty()
                                          ? format("exit code %lu", result.exitCode)
                                          : result.error);
+        // Its banner names the CUDA version the driver supports, by which
+        // the x64 server judges it.
+        if constexpr (Machine::kX64) {
+            const ConsoleProgram::Result banner = ConsoleProgram::run(smi, {}, options);
+            if (banner.ok())
+                facts.cudaSupported = parseCudaVersion(banner.output);
+        }
     }
+    readProcessor(&facts);
 
     ULONGLONG kilobytes = 0;
     if (GetPhysicallyInstalledSystemMemory(&kilobytes) && kilobytes > 0)
@@ -485,9 +535,10 @@ PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
     facts.sharedGpuMemoryBytes = memory.sharedGpuBytes;
     facts.commitLimitBytes = memory.commitLimitBytes;
     // Without the modules' size: what Windows sees, and the share the GPU
-    // has of them, which Windows does not.
+    // has of them, which Windows does not. On x64 the GPU's memory is its
+    // own.
     if (facts.installedMemoryBytes <= 0 && facts.windowsMemoryBytes > 0)
-        facts.installedMemoryBytes = facts.windowsMemoryBytes + facts.gpuShareBytes;
+        facts.installedMemoryBytes = facts.windowsMemoryBytes + (Machine::kX64 ? 0.0 : facts.gpuShareBytes);
 
     readDisk(target.root, &facts);
     facts.vcRuntimeInstalled = installedVcRuntime();
@@ -497,6 +548,11 @@ PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
         gpus += (gpus.empty() ? "" : "; ")
                 + format("%s (%s, driver %s, %.0f MiB)", gpu.name.c_str(), gpu.computeCap.c_str(),
                          gpu.driver.c_str(), gpu.memoryMiB);
+    if constexpr (Machine::kX64)
+        logInfo(lcServer) << "this PC's processor:" << (facts.cpuName.empty() ? "?" : facts.cpuName)
+                          << (facts.cpuAvx2 == 1 ? "| AVX2" : "| no AVX2")
+                          << (facts.cpuAvxVnni == 1 ? "| AVX-VNNI" : "| no AVX-VNNI") << "| CUDA"
+                          << (facts.cudaSupported.empty() ? "?" : facts.cudaSupported);
     logInfo(lcServer) << "this PC:" << (facts.architecture.empty() ? "?" : facts.architecture)
                       << "| GPUs:" << (facts.nvidiaSmiFound ? (gpus.empty() ? "none" : gpus) : "no nvidia-smi")
                       << "| memory" << gb(facts.installedMemoryBytes) << "| GPU share"
@@ -580,8 +636,168 @@ PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
 // ---------------------------------------------------------------------
 
 #ifdef _WIN32
+namespace {
+
+// The Visual C++ runtime, where this build of the server needs it.
+void addVcRuntime(std::vector<PcCheckItem>& items, const PcFacts& facts, const char* architecture, const char* url)
+{
+    if (facts.vcRuntimeNeeded.empty())
+        return;
+    const bool ok = !facts.vcRuntimeInstalled.empty() && versionAtLeast(facts.vcRuntimeInstalled, facts.vcRuntimeNeeded);
+    items.push_back(item("vcRuntime", "Visual C++ runtime",
+                         ok ? PcCheckItem::Status::Ok : PcCheckItem::Status::Failed,
+                         format("%s (needs %s or newer)",
+                                facts.vcRuntimeInstalled.empty() ? "not installed" : facts.vcRuntimeInstalled.c_str(),
+                                facts.vcRuntimeNeeded.c_str()),
+                         format("Install the Microsoft Visual C++ Redistributable for %s: %s", architecture, url)));
+    items.back().name += std::string(" (") + architecture + ")";
+}
+
+// Free disk space, less what the model files already there take.
+void addDisk(std::vector<PcCheckItem>& items, const PcFacts& facts, const PcCheckLimits& limits)
+{
+    using Status = PcCheckItem::Status;
+    if (facts.freeDiskBytes < 0) {
+        items.push_back(item("disk", "Free disk space", Status::Unknown,
+                             facts.diskName.empty() ? "could not be read"
+                                                    : "could not be read on " + facts.diskName));
+        return;
+    }
+    const double present = static_cast<double>(std::max<int64_t>(0, facts.modelBytesPresent));
+    const double need = std::max(0.0, limits.minDiskGB * kGiB - present);
+    const std::string disk = facts.diskName.empty() ? "the drive" : facts.diskName;
+    // The model files there are named only when there are some.
+    const std::string needs = present >= 0.05 * kGiB
+        ? format("needs %s; %s of model files already there", gb(need).c_str(), gb(present).c_str())
+        : format("needs %s", gb(need).c_str());
+    items.push_back(item("disk", "Free disk space", facts.freeDiskBytes >= need ? Status::Ok : Status::Failed,
+                         format("%s free on %s (%s)", gb(facts.freeDiskBytes).c_str(), disk.c_str(), needs.c_str()),
+                         format("Free %s on %s, or install to another drive.",
+                                gb(need - facts.freeDiskBytes).c_str(), disk.c_str())));
+}
+
+// The x64 laptop, by what the Cascade server there asks of it: it refuses
+// another GPU or processor itself, and an older driver.
+std::vector<PcCheckItem> evaluateLaptop(const PcFacts& facts, const PcCheckLimits& limits)
+{
+    using Status = PcCheckItem::Status;
+    std::vector<PcCheckItem> items;
+    const auto passIf = [](bool ok) { return ok ? Status::Ok : Status::Failed; };
+
+    if (facts.architecture.empty())
+        items.push_back(item("x64", "Windows on x64", Status::Unknown, "could not be read"));
+    else
+        items.push_back(item("x64", "Windows on x64", passIf(facts.architecture == "x64"), facts.architecture,
+                             facts.architecture == "ARM64"
+                                 ? "This is the Nibbler for x64 PCs. Install the one for Windows on Arm, from its "
+                                   "releases on GitHub."
+                                 : "This Nibbler runs only on 64-bit x64 PCs with Windows 11."));
+
+    // The cores compute a part of the model.
+    const std::string cpu = facts.cpuName.empty() ? "unknown processor" : facts.cpuName;
+    if (facts.cpuAvx2 < 0 || facts.cpuAvxVnni < 0)
+        items.push_back(item("cpu", "Processor", Status::Unknown, "could not be read"));
+    else
+        items.push_back(item("cpu", "Processor", passIf(facts.cpuAvx2 == 1 && facts.cpuAvxVnni == 1),
+                             cpu + (facts.cpuAvx2 != 1        ? ", without AVX2"
+                                    : facts.cpuAvxVnni != 1 ? ", without AVX-VNNI"
+                                                             : ", with AVX2 and AVX-VNNI"),
+                             "The processor computes a part of the model and needs AVX2 and AVX-VNNI: Intel Core of "
+                             "the 12th generation or newer, AMD Zen 5 or newer."));
+
+    // The GPU: the largest of the compute capability, by its own memory.
+    const GpuRow* gpu = nullptr;
+    for (const GpuRow& row : facts.gpus)
+        if (trimmed(row.computeCap) == limits.computeCap && (!gpu || row.memoryMiB > gpu->memoryMiB))
+            gpu = &row;
+    if (!facts.nvidiaSmiFound) {
+        items.push_back(item("gpu", "NVIDIA GPU", Status::Failed, "nvidia-smi not found",
+                             std::string("Install the NVIDIA graphics driver: ") + kDriverPage));
+    } else if (!gpu) {
+        std::string seen;
+        for (const GpuRow& row : facts.gpus)
+            seen += (seen.empty() ? "" : "; ") + row.name + " (" + row.computeCap + ")";
+        items.push_back(item("gpu", "NVIDIA GPU", Status::Failed,
+                             seen.empty() ? "nvidia-smi lists no GPU" : "found: " + seen,
+                             format("On x64 Nibbler runs only on the GeForce RTX 4070 Laptop GPU and its kind (compute "
+                                    "capability %s, 8 GB).",
+                                    limits.computeCap.c_str())));
+    } else {
+        // Its memory by nvidia-smi, or by DXGI where that has none.
+        const double memory = gpu->memoryMiB > 0 ? gpu->memoryMiB * kMiB : facts.gpuShareBytes;
+        const std::string found = gpu->name + (memory > 0 ? ", " + gb(memory) : std::string());
+        if (memory > 0 && memory < limits.minShareGB * kGiB)
+            items.push_back(item("gpu", "NVIDIA GPU", Status::Failed, found + " (needs 8 GB)",
+                                 "The model needs a GPU with at least 8 GB of its own memory."));
+        else if (gpu->name.find(kLaptopGpu) == std::string::npos)
+            items.push_back(item("gpu", "NVIDIA GPU", Status::Warning, found,
+                                 "Nibbler was tried on the GeForce RTX 4070 Laptop GPU only. This one is of the same "
+                                 "kind and may work."));
+        else
+            items.push_back(item("gpu", "NVIDIA GPU", Status::Ok, found));
+    }
+
+    // Its driver, by the CUDA version it supports against the server's.
+    const std::string wantCuda = trimmed(facts.cudaNeeded).empty() ? limits.defaultCuda : trimmed(facts.cudaNeeded);
+    const std::string update = format("Update the NVIDIA driver to one for CUDA %s or newer: %s", wantCuda.c_str(),
+                                      kDriverPage);
+    if (!gpu) {
+        items.push_back(item("driver", "NVIDIA driver", Status::Unknown, "not read: no GPU for it was found"));
+    } else {
+        const std::string driver = gpu->driver.empty() ? "unknown" : gpu->driver;
+        if (facts.cudaSupported.empty())
+            items.push_back(item("driver", "NVIDIA driver", Status::Unknown,
+                                 format("%s; which CUDA version it is for could not be read (needs CUDA %s or newer)",
+                                        driver.c_str(), wantCuda.c_str())));
+        else
+            items.push_back(item("driver", "NVIDIA driver", passIf(versionAtLeast(facts.cudaSupported, wantCuda)),
+                                 format("%s, for CUDA %s (needs CUDA %s or newer)", driver.c_str(),
+                                        facts.cudaSupported.c_str(), wantCuda.c_str()),
+                                 update));
+    }
+
+    // The memory: the part of the model the GPU does not hold lies in it.
+    const bool enough = facts.installedMemoryBytes >= (limits.minMemoryGB - kLaptopMemorySlackGB) * kGiB;
+    if (facts.installedMemoryBytes <= 0)
+        items.push_back(item("memory", "Memory", Status::Unknown, "could not be read"));
+    else
+        items.push_back(item("memory", "Memory", passIf(enough),
+                             format("%s installed (needs %s GB; tried with 64 GB)",
+                                    gb(facts.installedMemoryBytes).c_str(), number(limits.minMemoryGB).c_str()),
+                             format("About %s GB of the model stay in the PC's memory, so it needs at least %s GB.",
+                                    number(kLaptopPinnedGB).c_str(), number(limits.minMemoryGB).c_str())));
+    // And what of it is free now, and may be kept for the GPU. Where the
+    // memory failed, that row says what to do.
+    if (facts.installedMemoryBytes <= 0 || enough) {
+        const double need = kLaptopPinnedGB * kGiB;
+        const bool mapped = facts.sharedGpuMemoryBytes <= 0 || facts.sharedGpuMemoryBytes >= need;
+        if (facts.windowsFreeBytes <= 0)
+            items.push_back(item("memoryFree", "Memory free now", Status::Unknown, "could not be read"));
+        else if (!mapped)
+            items.push_back(item("memoryFree", "Memory free now", Status::Warning,
+                                 format("%s, but the GPU may use only %s of it (needs about %s GB)",
+                                        gb(facts.windowsFreeBytes).c_str(), gb(facts.sharedGpuMemoryBytes).c_str(),
+                                        number(kLaptopPinnedGB).c_str()),
+                                 "Windows gives the GPU half of the PC's memory: with more memory the model loads."));
+        else
+            items.push_back(item("memoryFree", "Memory free now",
+                                 facts.windowsFreeBytes >= need ? Status::Ok : Status::Warning,
+                                 format("%s (needs about %s GB)", gb(facts.windowsFreeBytes).c_str(),
+                                        number(kLaptopPinnedGB).c_str()),
+                                 "Close programs that use much memory before the model loads."));
+    }
+
+    addVcRuntime(items, facts, "x64", kX64VcRedistUrl);
+    addDisk(items, facts, limits);
+    return items;
+}
+
+} // namespace
+
 std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& limits)
 {
+    if (limits.laptop)
+        return evaluateLaptop(facts, limits);
     using Status = PcCheckItem::Status;
     std::vector<PcCheckItem> items;
     const auto passIf = [](bool ok) { return ok ? Status::Ok : Status::Failed; };
@@ -704,40 +920,8 @@ std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& lim
                                  kPagefileFix));
     }
 
-    // The Visual C++ runtime, where this build of the server needs it.
-    if (!facts.vcRuntimeNeeded.empty()) {
-        const bool ok = !facts.vcRuntimeInstalled.empty()
-                        && versionAtLeast(facts.vcRuntimeInstalled, facts.vcRuntimeNeeded);
-        items.push_back(item("vcRuntime", "Visual C++ runtime (ARM64)", passIf(ok),
-                             format("%s (needs %s or newer)",
-                                    facts.vcRuntimeInstalled.empty()
-                                        ? "not installed"
-                                        : facts.vcRuntimeInstalled.c_str(),
-                                    facts.vcRuntimeNeeded.c_str()),
-                             format("Install the Microsoft Visual C++ Redistributable for ARM64: %s",
-                                    kVcRedistUrl)));
-    }
-
-    // Free disk space, less what the model files already there take.
-    if (facts.freeDiskBytes < 0) {
-        items.push_back(item("disk", "Free disk space", Status::Unknown,
-                             facts.diskName.empty() ? "could not be read"
-                                                    : "could not be read on " + facts.diskName));
-    } else {
-        const double present = static_cast<double>(std::max<int64_t>(0, facts.modelBytesPresent));
-        const double need = std::max(0.0, limits.minDiskGB * kGiB - present);
-        const std::string disk = facts.diskName.empty() ? "the drive" : facts.diskName;
-        // The model files there are named only when there are some.
-        const std::string needs = present >= 0.05 * kGiB
-            ? format("needs %s; %s of model files already there", gb(need).c_str(),
-                     gb(present).c_str())
-            : format("needs %s", gb(need).c_str());
-        items.push_back(item("disk", "Free disk space", passIf(facts.freeDiskBytes >= need),
-                             format("%s free on %s (%s)", gb(facts.freeDiskBytes).c_str(),
-                                    disk.c_str(), needs.c_str()),
-                             format("Free %s on %s, or install to another drive.",
-                                    gb(need - facts.freeDiskBytes).c_str(), disk.c_str())));
-    }
+    addVcRuntime(items, facts, "ARM64", kVcRedistUrl);
+    addDisk(items, facts, limits);
     return items;
 }
 #else
@@ -917,7 +1101,6 @@ std::vector<GpuRow> parseNvidiaSmi(const std::string& csv)
     return rows;
 }
 
-#ifndef _WIN32
 std::string parseCudaVersion(const std::string& banner)
 {
     for (const char* label : { "CUDA Version:", "CUDA UMD Version:" }) {
@@ -938,7 +1121,6 @@ std::string parseCudaVersion(const std::string& banner)
     }
     return {};
 }
-#endif
 
 bool versionAtLeast(const std::string& have, const std::string& need)
 {
@@ -970,6 +1152,24 @@ bool sixtyFourGb(const std::vector<PcCheckItem>& items)
     });
 }
 
+#ifdef _WIN32
+PcCheckLimits laptopLimits()
+{
+    PcCheckLimits limits;
+    limits.laptop = true;
+    limits.computeCap = "8.9";
+    limits.defaultCuda = "13.5";
+    limits.minDriver.clear();
+    // The GPU's own memory: 8 GB, which Windows reports a little short.
+    limits.minShareGB = 7.5;
+    limits.minMemoryGB = 32;
+    limits.experimentalMemoryGB = 32;
+    limits.minDiskGB = 24;
+    limits.pinnedTables = false;
+    return limits;
+}
+#endif
+
 PcCheckLimits cascadeLimits()
 {
     PcCheckLimits limits;
@@ -978,6 +1178,10 @@ PcCheckLimits cascadeLimits()
     limits.minShareGB = limits.minShareGB > 0 ? 24 : 0;
     limits.minDiskGB = 24;
     limits.pinnedTables = false;
+#ifdef _WIN32
+    if constexpr (Machine::kX64)
+        limits = laptopLimits();
+#endif
     return limits;
 }
 
@@ -987,8 +1191,10 @@ void runAsync(Object* context, const ServerLayout& target, int64_t modelBytesPre
     std::shared_ptr<const bool> alive = context ? context->lifetime() : nullptr;
     checkThreads().start([alive, target, modelBytesPresent, limits, done = std::move(done)] {
 #ifdef _WIN32
-        const std::string vcRuntime = ServerInstallation::inspect(target).vcRuntime;
-        std::vector<PcCheckItem> items = evaluate(gather(target, modelBytesPresent, vcRuntime), limits);
+        const InstalledServer installed = ServerInstallation::inspect(target);
+        PcFacts facts = gather(target, modelBytesPresent, installed.vcRuntime);
+        facts.cudaNeeded = installed.cuda;
+        std::vector<PcCheckItem> items = evaluate(facts, limits);
 #else
         // What the installed server needs; the installer's defaults
         // before one is installed.

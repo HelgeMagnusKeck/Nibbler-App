@@ -4,12 +4,14 @@ What the application does in detail, how the repository is laid out, how
 to build it and its installer, and where it keeps its data. The
 [README](../README.md) is the short introduction for people who use it.
 
-Nibbler is a desktop application for Windows on ARM, drawn through
-Direct3D 11, and for Linux on arm64 (DGX OS / Ubuntu 24.04, the DGX
-Spark), drawn through OpenGL, written in C++20 with Dear ImGui. It is
+Nibbler is a desktop application for Windows on ARM and on x64, drawn
+through Direct3D 11, and for Linux on arm64 (DGX OS / Ubuntu 24.04, the
+DGX Spark), drawn through OpenGL, written in C++20 with Dear ImGui. It is
 the front end of the
 Nibbler inference server: it installs the server and its model with a
 few clicks, loads and unloads the model, and shows how fast it works.
+What follows is the arm64 application, for Windows and Linux; the one for
+x64 is a part of it ("The x64 build" below).
 
 **The setup.** The first start opens the window on a wizard, at a fixed
 size: it cannot be resized or maximised until the setup is done. Its
@@ -403,7 +405,8 @@ at the start, quietly, where the setting is on, and on *Check for
 updates*. Only a tag strictly newer than `project(Nibbler VERSION ...)`,
 compared part by part as numbers (three parts or four, a leading `v`
 dropped), offers *Update*. That downloads the release's asset
-`Nibbler-*-arm64.exe` into `%TEMP%\nibbler-update` (emptied first), with
+`Nibbler-*-arm64.exe` (the x64 build's `-x64.exe`, each its own
+architecture's and no other) into `%TEMP%\nibbler-update` (emptied first), with
 the progress on the row and *Cancel*; checks it against the asset's size
 and its SHA-256 (GitHub's `digest`, else the release's `SHA256SUMS`;
 with neither nothing is downloaded, and nothing unverified is run); holds
@@ -671,7 +674,7 @@ version does not know, a newer application's, stays through a save
 - *The setup.* A card beside the other two in every step
   (`CascadeSetupCards`). The server's latest release is downloaded and
   installed as Mistral's is (`CascadeRelease`: a program-only package
-  `Nibbler-Cascade-<version>-win-arm64.zip` of
+  `Nibbler-Cascade-<version>-win-arm64.zip`, on x64 `-win-x64.zip`, of
   `Nibbler-Nemotron-Labs-Cascade-3-30B-A3B`, into `cascadeRoot()`), or a
   folder the user has is used; without a public release the card says so
   and takes the folder. The model is downloaded as Mistral's is, or a folder
@@ -771,13 +774,61 @@ version does not know, a newer application's, stays through a save
   draft model in `NIBBLER_E2E_CASCADE_DRAFT` where that is set: alone,
   through the GPU lock.
 
+### The x64 build
+
+For one kind of PC: a Windows 11 laptop with a GeForce RTX 4070 Laptop GPU
+(compute capability 8.9, 8 GB of its own) and a processor with AVX2 and
+AVX-VNNI. Only the Nemotron Cascade-3 server has a package for it; there
+the GPU holds the experts it has room for and the processor's cores compute
+the rest, from pinned system memory. The application is the same source,
+with what differs decided in two places:
+
+- `src/core/Machine.h`: the architecture, `Machine::kX64`, and the names
+  that go by it: the installer's suffix, the server packages'
+  (`Machine::kPackageSuffix`), the one in Home's version line.
+- `ServerKinds::kAll` (`src/server/MistralServer.h`): the servers the build
+  has. x64: Cascade; the others: all three. `ServerKinds::kSeveral` is
+  whether there is a choice, `ServerKinds::has()` whether one is there.
+
+What follows from them on x64:
+
+- *The setup* starts with *This PC* (`SetupPage::kFirstStep`), as there is
+  no model to choose, and Home has no Models card. The Qwen and Mistral
+  servers' pages, downloads and update checks are never reached: the active
+  server is Cascade's whatever the settings kept.
+- *This PC* (`PcCheck::laptopLimits()`): Windows on x64, the processor's
+  AVX2 and AVX-VNNI (cpuid), the GPU by its compute capability and memory
+  (the RTX 4070 Laptop GPU passes, another one of capability 8.9 with 8 GB
+  warns, as it was not tried), the CUDA version the driver supports (from
+  nvidia-smi's banner) against the package's, 32 GB of system memory, what
+  of it is free, the x64 Visual C++ runtime and the disk. Which rows come is
+  the limits' (`PcCheckLimits::laptop`), so both sets are tested on either
+  Windows.
+- *Memory.* The bars are the GPU's own memory and the system memory the GPU
+  can map, with the part of the model the processor computes as an entry of
+  its own; the note under them says how much of the experts the GPU holds
+  (`expertsGpu` of `expertsTotal` in the server's plan). The context is
+  64K by default (`CascadeLimits::kCtxDefault`), the server's own default
+  there: a longer one takes the GPU's memory from the experts.
+- *Settings* that do nothing there have no row: requests at once, the draft
+  model (which slows it), wide copy rounds and 4-bit prompt reading.
+- *Tests.* All suites build and run on x64. A case about another server, or
+  about the choice between them, starts with `NIBBLER_NEEDS_ALL_SERVERS()`
+  and one about a setting that is not there with `NIBBLER_NEEDS_N1X_OPTIONS()`
+  (`tests/BuildServers.h`), and is skipped; so are the suites of the Qwen
+  server's installation and page. `laptopScreenshots` in `tst_mistralpages`
+  draws Home, the Model page and the setup with `NIBBLER_WIZARD_SHOTS`. The
+  suites that open a window need a desktop: over SSH they end with "no
+  renderer".
+
 ## Requirements
 
-- Windows 11 on ARM64. Nibbler is built natively there and nowhere else:
-  the build runs a tool it has just built, and the tests, so the machine
-  has to run what it builds. CMake refuses x64, x86 and ARM64EC.
+- Windows 11 on ARM64 or on x64. Nibbler is built natively on each, for the
+  machine it is built on: the build runs a tool it has just built, and the
+  tests, so the machine has to run what it builds. CMake refuses x86 and
+  ARM64EC.
 - Visual Studio 2022 or later, or its Build Tools, with "Desktop
-  development with C++" and the ARM64 build tools
+  development with C++" and, on ARM64, the ARM64 build tools
   (`Microsoft.VisualStudio.Component.VC.Tools.ARM64`).
 - CMake 3.21 or later and Ninja. Visual Studio's "C++ CMake tools for
   Windows" ship both; `tools\build.cmd` finds them there.
@@ -903,14 +954,14 @@ cards should show, and in the page's switches on the group.
 tools\build.cmd [debug|release] [--target T] [--test] [--clean]
 ```
 
-It finds Visual Studio itself (vswhere) and sets up its ARM64 tools
-(`vcvarsarm64.bat`), so it runs from any shell: `debug` (the default)
-builds `build-debug\`, `release` builds `build-release\`, `--test` runs
+It finds Visual Studio itself (vswhere) and sets up its tools for the
+machine (`vcvarsarm64.bat` or `vcvars64.bat`), so it runs from any shell:
+`debug` (the default) builds `build-debug\`, `release` builds `build-release\`, `--test` runs
 the tests after the build. From Git Bash:
 `cmd //c "tools\\build.cmd debug --test"`.
 
-By hand, from a developer prompt for ARM64 (`vcvarsarm64.bat`, or "ARM64
-Native Tools Command Prompt"):
+By hand, from a developer prompt for the machine (`vcvarsarm64.bat`, or
+"ARM64 Native Tools Command Prompt"; on x64 `vcvars64.bat`):
 
 ```bat
 cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug
@@ -934,7 +985,8 @@ name>/<debug|release>`, so a Windows checkout can be built from WSL
 MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 -- bash /mnt/c/<work tree>/tools/build.sh debug --test
 ```
 
-A change is done when both builds and both test runs pass.
+A change is done when both builds and both test runs pass; before a
+release the x64 build and its tests too, on an x64 PC.
 
 **Running it in WSLg.** WSL 2's own display runs the Linux build (on
 Mesa's software OpenGL), enough to see a page; start it with a profile of
@@ -956,20 +1008,24 @@ AppIndicator extension, which Ubuntu's GNOME has on).
 
 | Build | Package | Install |
 | --- | --- | --- |
-| `publish\Windows\Build.cmd` | `publish\Windows\Installer.cmd` (Inno Setup 6) produces `publish\Windows\Output\Nibbler-<version>-arm64.exe` | the installer |
+| `publish\Windows\Build.cmd` | `publish\Windows\Installer.cmd` (Inno Setup 6.3 or later) produces `publish\Windows\Output\Nibbler-<version>-arm64.exe`, on an x64 PC `Nibbler-<version>-x64.exe` | the installer |
 | `publish/Linux/package.sh` | `Nibbler-<version>-linux-arm64.tar.gz`, beside the release build in `~/nibbler-app-build/<work tree folder>/package/` | `./install.sh` from the unpacked archive |
 
 The Windows scripts build `build-release\` at the repository root, the application
-alone with the tests switched off; a Release build puts the ARM64 C++
-runtime next to `Nibbler.exe`, and the installer ships it from there. The
-installer runs on Windows on ARM only. The version comes from
+alone with the tests switched off; a Release build puts the C++ runtime of
+its architecture next to `Nibbler.exe`, and the installer ships it from
+there. Both installers come from one `setup.iss`, which the scripts give the
+architecture (`/DArch=`), and each installs on its own Windows only: the
+ARM64 one refuses x64, the x64 one Windows on ARM. The version comes from
 `project(Nibbler VERSION ...)` in `CMakeLists.txt` and nowhere else.
 
 A release the application's own update finds: on
 `github.com/HelgeMagnusKeck/Nibbler-App`, tagged `v<version>` (three or
 four numbers), not a draft or a pre-release (the API's "latest" leaves
 those out), with the installer `Installer.cmd` built,
-`Nibbler-<version>.0-arm64.exe`, as an asset -- GitHub gives each asset
+`Nibbler-<version>.0-arm64.exe`, as an asset, and the x64 PC's
+`Nibbler-<version>.0-x64.exe` beside it (each application takes its own;
+where its own is missing it says so) -- GitHub gives each asset
 its SHA-256 as `digest` -- and a `SHA256SUMS` beside it (`sha256sum`'s
 format), which the update reads where an asset has no digest. A release
 without a SHA-256 for its installer is not installed. Publishing one is

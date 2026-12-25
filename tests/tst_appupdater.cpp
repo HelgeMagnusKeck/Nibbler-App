@@ -6,6 +6,7 @@
 #include "TempDir.h"
 
 #include "app/AppUpdater.h"
+#include "core/Machine.h"
 #include "core/MainThread.h"
 #include "core/utils/Paths.h"
 #include "core/utils/Sha256.h"
@@ -41,9 +42,14 @@ using State = AppUpdateStatus::State;
 
 namespace {
 
+// What the installer for this copy's processor ends with, and the other's.
+const std::string kExe = std::string("-") + Machine::kArchitecture + ".exe";
+const std::string kOtherExe = Machine::kX64 ? "-arm64.exe" : "-x64.exe";
+
 // GitHub's answer for the application's latest release as it came on
 // 2026-12-14, trimmed of the uploader's details; the digests are made up.
-const char* kLatestRelease = R"json({
+// Its installer is this processor's.
+const std::string kLatestRelease = replaceAll(R"json({
   "url": "https://api.github.com/repos/HelgeMagnusKeck/Nibbler-App/releases/1",
   "html_url": "https://github.com/HelgeMagnusKeck/Nibbler-App/releases/tag/v0.1.0",
   "id": 1,
@@ -73,7 +79,7 @@ const char* kLatestRelease = R"json({
     }
   ],
   "body": "First release."
-})json";
+})json", "-arm64.exe", kExe);
 
 std::string sha256Of(const std::string& data)
 {
@@ -167,7 +173,7 @@ std::string newerRelease(const LoopbackHttpServer& server, const std::string& in
     if (digest == "x")
         digest = "sha256:" + sha256Of(installer);
     std::vector<FakeAsset> assets = {
-        { "Nibbler-9.0.0.0-arm64.exe", server.url("/installer.exe"),
+        { "Nibbler-9.0.0.0" + kExe, server.url("/installer.exe"),
           size >= 0 ? size : static_cast<long long>(installer.size()), digest },
     };
     if (sums)
@@ -309,10 +315,10 @@ NIBBLER_TEST_CASE(theReleaseIsReadAsGitHubGivesIt)
     NIBBLER_COMPARE(release->pageUrl,
                     std::string("https://github.com/HelgeMagnusKeck/Nibbler-App/releases/tag/v0.1.0"));
     NIBBLER_COMPARE(release->publishedAt, std::string("2026-12-12T09:10:00Z"));
-    NIBBLER_COMPARE(release->installerName, std::string("Nibbler-0.1.0.0-arm64.exe"));
+    NIBBLER_COMPARE(release->installerName, "Nibbler-0.1.0.0" + kExe);
     NIBBLER_COMPARE(release->installerUrl,
-                    std::string("https://github.com/HelgeMagnusKeck/Nibbler-App/releases/download/v0.1.0/"
-                                "Nibbler-0.1.0.0-arm64.exe"));
+                    "https://github.com/HelgeMagnusKeck/Nibbler-App/releases/download/v0.1.0/Nibbler-0.1.0.0"
+                        + kExe);
     NIBBLER_COMPARE(release->installerSize, int64_t(4710809));
     NIBBLER_COMPARE(release->installerSha256,
                     std::string("c9c3a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccdd"));
@@ -332,21 +338,42 @@ NIBBLER_TEST_CASE(anInstallerWithoutADigestLeavesItToTheSums)
     NIBBLER_VERIFY(!release->sumsUrl.empty());
 }
 
+// A release with an installer for each processor: this copy takes its own,
+// wherever it stands among them.
+NIBBLER_TEST_CASE(eachProcessorTakesItsOwnInstaller)
+{
+    const FakeAsset mine { "Nibbler-9.0.0.0" + kExe, "https://example.invalid/mine", 10, "" };
+    const FakeAsset other { "Nibbler-9.0.0.0" + kOtherExe, "https://example.invalid/other", 20, "" };
+    const FakeAsset sums { "SHA256SUMS", "https://example.invalid/sums", 30, "" };
+    for (const std::vector<FakeAsset>& assets :
+         { std::vector<FakeAsset> { mine, other, sums }, std::vector<FakeAsset> { other, sums, mine } }) {
+        const std::optional<AppReleaseInfo> release = AppUpdate::parse(releaseJson("v9.0.0", assets), nullptr);
+        NIBBLER_VERIFY(release.has_value());
+        NIBBLER_COMPARE(release->installerName, mine.name);
+        NIBBLER_COMPARE(release->installerUrl, mine.url);
+        NIBBLER_COMPARE(release->installerSize, int64_t(10));
+        NIBBLER_COMPARE(release->sumsUrl, sums.url);
+    }
+}
+
 NIBBLER_TEST_CASE(aReleaseWithoutTheInstallerIsRefused)
 {
     // The server's package, or an installer for another processor: no
-    // installer for Windows on Arm.
-    for (const char* name : { "Nibbler-0.1.0-win-arm64.zip", "Nibbler-0.1.0.0-x64.exe" }) {
+    // installer for this one.
+    for (const std::string& name :
+         { std::string("Nibbler-0.1.0") + Machine::kPackageSuffix, "Nibbler-0.1.0.0" + kOtherExe }) {
         NIBBLER_DATA_ROW(name);
         const std::string json = releaseJson("v0.1.0", { { name, "https://example.invalid/a", 10, "" } });
         std::string error;
         NIBBLER_VERIFY(!AppUpdate::parse(json, &error).has_value());
-        NIBBLER_COMPARE(error, std::string("Release v0.1.0 has no installer for Windows on Arm "
-                                           "(Nibbler-0.1.0-arm64.exe)."));
+        NIBBLER_COMPARE(error, std::string(Machine::kX64 ? "Release v0.1.0 has no installer for Windows on x64 "
+                                                           "(Nibbler-0.1.0-x64.exe)."
+                                                         : "Release v0.1.0 has no installer for Windows on Arm "
+                                                           "(Nibbler-0.1.0-arm64.exe)."));
     }
     // Named right, but without an address to download it from.
     std::string error;
-    const std::string json = releaseJson("v0.1.0", { { "Nibbler-0.1.0.0-arm64.exe", "", 10, "" } });
+    const std::string json = releaseJson("v0.1.0", { { "Nibbler-0.1.0.0" + kExe, "", 10, "" } });
     NIBBLER_VERIFY(!AppUpdate::parse(json, &error).has_value());
     NIBBLER_VERIFY(error.find("has no installer") != std::string::npos);
 }
@@ -362,21 +389,23 @@ NIBBLER_TEST_CASE(whatIsNotAReleaseIsRefused)
     NIBBLER_COMPARE(error, std::string("GitHub's answer is not a release (it has no tag)."));
 }
 
-NIBBLER_TEST_CASE(onlyTheArmInstallerIsTaken)
+NIBBLER_TEST_CASE(onlyThisProcessorsInstallerIsTaken)
 {
     struct Row {
-        const char* name;
+        std::string name;
         bool taken;
     };
     for (const Row& row : {
-             Row { "Nibbler-0.1.0.0-arm64.exe", true },
-             Row { "nibbler-0.2.0-ARM64.EXE", true },
-             Row { "Nibbler-0.1.0.0-x64.exe", false },
+             Row { "Nibbler-0.1.0.0-arm64.exe", !Machine::kX64 },
+             Row { "nibbler-0.2.0-ARM64.EXE", !Machine::kX64 },
+             Row { "Nibbler-0.1.0.0-x64.exe", Machine::kX64 },
+             Row { "nibbler-0.2.0-X64.EXE", Machine::kX64 },
              Row { "Nibbler-0.1.2-win-arm64.zip", false },
-             Row { "Nibbler--arm64.exe", false },
-             Row { "Other-0.1.0-arm64.exe", false },
-             Row { "Nibbler-0.1/../x-arm64.exe", false },
-             Row { "Nibbler-0.1:x-arm64.exe", false },
+             Row { "Nibbler-0.1.2-win-x64.zip", false },
+             Row { "Nibbler-" + kExe, false },
+             Row { "Other-0.1.0" + kExe, false },
+             Row { "Nibbler-0.1/../x" + kExe, false },
+             Row { "Nibbler-0.1:x" + kExe, false },
              Row { "SHA256SUMS", false },
          }) {
         NIBBLER_DATA_ROW(row.name);
@@ -413,7 +442,7 @@ NIBBLER_TEST_CASE(theSumsNameTheInstaller)
 {
     const std::string hex(64, 'a');
     const std::string other(64, 'b');
-    const std::string name = "Nibbler-9.0.0.0-arm64.exe";
+    const std::string name = "Nibbler-9.0.0.0" + kExe;
     struct Row {
         const char* what;
         std::string sums;
@@ -424,7 +453,7 @@ NIBBLER_TEST_CASE(theSumsNameTheInstaller)
              Row { "binary mark", hex + " *" + name + "\n", hex },
              Row { "CRLF, among others", other + "  Other.zip\r\n" + hex + "  " + name + "\r\n", hex },
              Row { "upper-case hex", toUpper(hex) + "  " + name, hex },
-             Row { "name in another case", hex + "  nibbler-9.0.0.0-ARM64.exe", hex },
+             Row { "name in another case", hex + "  " + toUpper(name), hex },
              Row { "not listed", other + "  Other.zip\n", "" },
              Row { "short hash", std::string(63, 'a') + "  " + name, "" },
              Row { "not hex", std::string(64, 'g') + "  " + name, "" },
@@ -469,6 +498,25 @@ NIBBLER_TEST_CASE(theInstallerScriptStartsTheNewVersionAsTheUpdateAsks)
     NIBBLER_VERIFY(script.find("CloseApplicationsFilter") == std::string::npos);
 }
 
+// Each architecture's setup goes by the name its own copies look for, and
+// installs on its own Windows only: x64os, as x64compatible would take
+// Windows on Arm too. The build scripts say which it is.
+NIBBLER_TEST_CASE(theInstallerIsForOneProcessor)
+{
+    const std::string script = readFile(NIBBLER_SOURCE_DIR "/publish/Windows/setup.iss");
+    NIBBLER_VERIFY(script.find("\nOutputBaseFilename=Nibbler-{#MyAppVer}-{#Arch}") != std::string::npos);
+    NIBBLER_VERIFY(script.find("#define Arch \"arm64\"") != std::string::npos);
+    NIBBLER_VERIFY(script.find("#define ArchAllowed \"arm64\"") != std::string::npos);
+    NIBBLER_VERIFY(script.find("#define ArchAllowed \"x64os\"") != std::string::npos);
+    NIBBLER_VERIFY(script.find("#define ArchAllowed \"x64compatible\"") == std::string::npos);
+    NIBBLER_VERIFY(script.find("\nArchitecturesAllowed={#ArchAllowed}") != std::string::npos);
+    NIBBLER_VERIFY(script.find("\nArchitecturesInstallIn64BitMode={#ArchAllowed}") != std::string::npos);
+    const std::string build = readFile(NIBBLER_SOURCE_DIR "/publish/Windows/nibbler-windows-common.cmd");
+    NIBBLER_VERIFY(build.find("/DArch=%ARCH%") != std::string::npos);
+    // The names it gives them are the ones Machine.h has.
+    NIBBLER_VERIFY(build.find(std::string("set \"ARCH=") + Machine::kArchitecture + "\"") != std::string::npos);
+}
+
 NIBBLER_TEST_CASE(whatTheInstallersEndSays)
 {
     const std::string log = "C:/Temp/nibbler-update/setup.log";
@@ -503,7 +551,7 @@ NIBBLER_TEST_CASE(theLauncherStartsAHeldInstaller)
     // cmd.exe stands for the installer.
     TempDir dir("nibbler-appupdate");
     NIBBLER_VERIFY(dir.isValid());
-    const std::string copy = dir.path() + "/Nibbler-9.0.0.0-arm64.exe";
+    const std::string copy = dir.path() + "/Nibbler-9.0.0.0" + kExe;
     std::error_code error;
     std::filesystem::copy_file(systemProgram(L"cmd.exe"), Paths::toFsPath(copy), error);
     NIBBLER_VERIFY(!error);
@@ -538,7 +586,7 @@ NIBBLER_TEST_CASE(aCheckSaysUpToDateOrAvailable)
     TempDir dir("nibbler-appupdate");
     auto github = std::make_shared<FakeGitHub>();
     LoopbackHttpServer server(serving(github));
-    github->latest = releaseJson("v0.2.0", { { "Nibbler-0.2.0.0-arm64.exe", server.url("/installer.exe"), 10,
+    github->latest = releaseJson("v0.2.0", { { "Nibbler-0.2.0.0" + kExe, server.url("/installer.exe"), 10,
                                                "sha256:" + std::string(64, 'a') } });
     struct Row {
         const char* current;
@@ -586,7 +634,8 @@ NIBBLER_TEST_CASE(aFailedCheckSaysWhy)
              Row { "not JSON", 200, "<html>", "GitHub's answer is not a release (not JSON)." },
              Row { "no installer", 200,
                    releaseJson("v0.2.0", { { "Nibbler-0.2.0-win-arm64.zip", server.url("/x.zip"), 10, "" } }),
-                   "Release v0.2.0 has no installer for Windows on Arm (Nibbler-0.2.0-arm64.exe)." },
+                   std::string("Release v0.2.0 has no installer for ") + Machine::kSystem + " (Nibbler-0.2.0" + kExe
+                       + ")." },
          }) {
         NIBBLER_DATA_ROW(row.what);
         github->latestStatus = row.status;
@@ -640,7 +689,7 @@ NIBBLER_TEST_CASE(anUpdateDownloadsChecksHoldsAndStartsTheInstaller)
     config.launch = recordingLauncher(launched, L"/c exit 2");
     // Something from an earlier update, which goes first.
     NIBBLER_VERIFY(Paths::makePath(config.folder));
-    std::ofstream(Paths::toFsPath(config.folder + "/Nibbler-0.0.1.0-arm64.exe")) << "old";
+    std::ofstream(Paths::toFsPath(config.folder + "/Nibbler-0.0.1.0" + kExe)) << "old";
     AppUpdater updater(config);
     checkAndWait(updater);
     NIBBLER_COMPARE(updater.status().state, State::Available);
@@ -661,7 +710,7 @@ NIBBLER_TEST_CASE(anUpdateDownloadsChecksHoldsAndStartsTheInstaller)
     NIBBLER_COMPARE(launchCalls(launched), 1);
     {
         std::lock_guard lock(launched->mutex);
-        NIBBLER_COMPARE(launched->installer, config.folder + "/Nibbler-9.0.0.0-arm64.exe");
+        NIBBLER_COMPARE(launched->installer, config.folder + "/Nibbler-9.0.0.0" + kExe);
         NIBBLER_COMPARE(launched->arguments, AppUpdate::installerArguments(config.folder + "/setup.log"));
         NIBBLER_VERIFY(launched->content == github->installer);
         // Held against changes while it was started.
@@ -670,7 +719,7 @@ NIBBLER_TEST_CASE(anUpdateDownloadsChecksHoldsAndStartsTheInstaller)
     NIBBLER_COMPARE(seen, (std::vector<State> { State::Downloading, State::Installing, State::Available }));
     NIBBLER_COMPARE(lastDone, int64_t(300 * 1024));
     NIBBLER_COMPARE(updater.status().message, std::string("The update was cancelled; Nibbler was not changed."));
-    NIBBLER_VERIFY(!Paths::isFile(config.folder + "/Nibbler-0.0.1.0-arm64.exe"));
+    NIBBLER_VERIFY(!Paths::isFile(config.folder + "/Nibbler-0.0.1.0" + kExe));
     // It can be tried again.
     NIBBLER_COMPARE(updater.status().state, State::Available);
 }
@@ -728,7 +777,7 @@ NIBBLER_TEST_CASE(aDownloadThatFailsItsCheckIsNotRun)
         NIBBLER_COMPARE(updater.status().state, State::Available);
         NIBBLER_COMPARE(updater.status().message, row.message);
         // Not left about to be run by hand.
-        NIBBLER_VERIFY(!Paths::isFile(config.folder + "/Nibbler-9.0.0.0-arm64.exe"));
+        NIBBLER_VERIFY(!Paths::isFile(config.folder + "/Nibbler-9.0.0.0" + kExe));
     }
 }
 
@@ -738,7 +787,7 @@ NIBBLER_TEST_CASE(theSumsStandInForAMissingDigest)
     auto github = std::make_shared<FakeGitHub>();
     LoopbackHttpServer server(serving(github));
     github->installer = installerBytes(32 * 1024);
-    const std::string name = "Nibbler-9.0.0.0-arm64.exe";
+    const std::string name = "Nibbler-9.0.0.0" + kExe;
     const std::string refused = "Release v9.0.0 gives no SHA-256 for " + name + ", so it was not downloaded.";
     struct Row {
         const char* what;
@@ -803,7 +852,7 @@ NIBBLER_TEST_CASE(cancelEndsTheDownload)
     NIBBLER_COMPARE(launchCalls(launched), 0);
     NIBBLER_COMPARE(updater.status().state, State::Available);
     NIBBLER_COMPARE(updater.status().message, std::string("The download was cancelled; Nibbler was not changed."));
-    NIBBLER_VERIFY(!Paths::isFile(config.folder + "/Nibbler-9.0.0.0-arm64.exe"));
+    NIBBLER_VERIFY(!Paths::isFile(config.folder + "/Nibbler-9.0.0.0" + kExe));
 }
 
 NIBBLER_TEST_CASE(destroyedWhileItDownloadsItLetsGoAtOnce)

@@ -450,6 +450,12 @@ inline int runAll(const char* suite, int argc, char** argv)
         std::cout << "********* Finished testing of " << suite << " *********" << '\n';
         return 1;
     }
+    // NIBBLER_SKIP in the fixture: the suite has nothing to say here.
+    if (!caseSkipped().empty()) {
+        std::cout << "Totals: 0 passed, 0 failed, " << cases().size() << " skipped" << '\n';
+        std::cout << "********* Finished testing of " << suite << " *********" << '\n';
+        return 0;
+    }
 
     for (const Case& test : cases()) {
         if (only && std::strcmp(only, test.name) != 0)

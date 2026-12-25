@@ -3,31 +3,44 @@
 ; Build the application in Release first (into build-release at the
 ; repository root), then compile this:
 ;
-;     iscc setup.iss
+;     iscc /DArch=arm64 setup.iss
 ;
 ; Installer.cmd beside this file does both steps, build and compile, from
 ; a double-click. The setup program lands in Output\ next to this file.
 ;
-; Any other tree can be packed with /DSourcesFolder=<tree>\ .
+; Any other tree can be packed with /DSourcesFolder=<tree>\ . Arch is the
+; architecture that tree was built for, arm64 (the default) or x64: it goes
+; into the setup's name, and decides on which Windows it installs.
 ;
 ; The version is not written here: Nibbler.exe carries a VERSIONINFO
 ; resource (packaging\windows\Nibbler.rc.in, filled in by CMake from
 ; project(Nibbler VERSION ...)) and GetVersionNumbersString reads it back off
 ; the binary, so the two cannot drift apart.
 ;
-; Nibbler is built for Windows on ARM, and this installs it there only:
-; Nibbler.exe is an ARM64 program, and the setup refuses an x64 or x86
-; Windows rather than install something that does not start.
+; Each installs on its own Windows only: the ARM64 program does not start
+; on x64, and the x64 one would on Windows on ARM, emulated, but offers
+; only the server for x64, which does not run there.
 ;
 ; What ships is what the build leaves next to the binary. Beyond Windows,
-; Nibbler.exe needs only the ARM64 C++ runtime it was built with, which a
-; Release build copies next to it as well (CMakeLists.txt) -- rather than
-; the ARM64 redistributable's installer, which is many times the size of
-; the same files and, while another program has the old ones open,
-; replaces them only at the next restart.
+; Nibbler.exe needs only the C++ runtime it was built with, which a Release
+; build copies next to it as well (CMakeLists.txt) -- rather than the
+; redistributable's installer, which is many times the size of the same
+; files and, while another program has the old ones open, replaces them only
+; at the next restart.
 
 #ifndef SourcesFolder
   #define SourcesFolder "..\..\build-release\"
+#endif
+#ifndef Arch
+  #define Arch "arm64"
+#endif
+; x64os, not x64compatible, which Windows on ARM is too.
+#if Arch == "arm64"
+  #define ArchAllowed "arm64"
+#elif Arch == "x64"
+  #define ArchAllowed "x64os"
+#else
+  #error Arch is arm64 or x64.
 #endif
 
 #define AppFileName   "Nibbler.exe"
@@ -42,8 +55,9 @@
 ; written {{ here. Never change it, or an update installs beside the
 ; earlier version instead of replacing it.
 AppId={{FCDF29C8-ACC2-4534-B1F8-81390E9BDBB3}
-; The processor in the name, as the download is for Windows on ARM only.
-OutputBaseFilename=Nibbler-{#MyAppVer}-arm64
+; The processor in the name, as each download is for one only: the
+; application's update looks for its own by it (src/app/AppUpdater.cpp).
+OutputBaseFilename=Nibbler-{#MyAppVer}-{#Arch}
 AppName={#MyAppName}
 AppVerName={#MyAppName} {#MyAppVer}
 AppVersion={#MyAppVer}
@@ -78,11 +92,11 @@ SetupIconFile=..\..\packaging\windows\Nibbler.ico
 ChangesAssociations=yes
 DefaultGroupName={#MyAppName}
 ; {autopf} rather than {pf}, together with the two lines below: this
-; build is ARM64 only, and {pf} without them would land it in
+; build is 64-bit only, and {pf} without them would land it in
 ; Program Files (x86).
 DefaultDirName={autopf}\{#MyAppName}
-ArchitecturesAllowed=arm64
-ArchitecturesInstallIn64BitMode=arm64
+ArchitecturesAllowed={#ArchAllowed}
+ArchitecturesInstallIn64BitMode={#ArchAllowed}
 ; Windows 10 and later: the Universal CRT beneath the runtime shipped
 ; below is part of Windows from 10 on. An older system is told so rather
 ; than given a program that does not start.
@@ -111,13 +125,17 @@ Source: "{#SourcesFolder}{#AppFileName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
-; The ARM64 C++ runtime it was built with, which the build puts next to
+; The C++ runtime it was built with, which the build puts next to
 ; it: the toolset's MSVCP140, VCRUNTIME140 and the rest of their set. In
 ; {app} the loader takes them before System32's, and nothing else on the
-; machine sees them. VCRUNTIME140 by name: the ARM64 set's VCRUNTIME140_1
-; is an x64 binary for emulated processes, and the build leaves it out.
+; machine sees them. VCRUNTIME140 by name: VCRUNTIME140_1 is x64's
+; exception handling, in the ARM64 set an x64 binary for emulated
+; processes, which the build leaves out.
 Source: "{#SourcesFolder}msvcp140*.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourcesFolder}vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
+#if Arch == "x64"
+Source: "{#SourcesFolder}vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 Source: "{#SourcesFolder}concrt140.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 [Tasks]

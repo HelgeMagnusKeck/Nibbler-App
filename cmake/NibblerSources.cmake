@@ -70,6 +70,7 @@ set(NIBBLER_SOURCES
     "${NIBBLER_SOURCE_ROOT}/src/app/WindowGeometry.h"
     "${NIBBLER_SOURCE_ROOT}/src/core/BackgroundTask.h"
     "${NIBBLER_SOURCE_ROOT}/src/core/Geometry.h"
+    "${NIBBLER_SOURCE_ROOT}/src/core/Machine.h"
     "${NIBBLER_SOURCE_ROOT}/src/core/MainThread.cpp"
     "${NIBBLER_SOURCE_ROOT}/src/core/MainThread.h"
     "${NIBBLER_SOURCE_ROOT}/src/core/Object.cpp"
