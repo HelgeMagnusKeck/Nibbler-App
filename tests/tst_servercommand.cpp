@@ -154,7 +154,7 @@ const std::string kHelpNewest = kHelp048
 
 // A server with the n-gram table in fewer bits (from 2026-12-26).
 const std::string kHelpNgramBits = kHelpNewest
-    + "  --ngram-bits N         keep the n-gram table in 5 or 4 bits, 13.1 or 10.7 instead of 19.1 GiB of pinned\n"
+    + "  --ngram-bits N         keep the n-gram table in 5 or 4 bits, 12.5 or 10.7 instead of 19.1 GiB of pinned\n"
       "                         Windows RAM or, with --tables-gpu, of the GPU share, at the same speed; the text changes\n"
       "                         slightly. Default 8, the table as it is in the files; 5 and 4 not together with\n"
       "                         --ngram-ssd\n";

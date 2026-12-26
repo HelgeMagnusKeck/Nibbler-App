@@ -187,7 +187,7 @@ namespace ServerMemory {
 // settings for 64 GB has it), the smallest cache 1 GiB and the vision
 // tower 1.6 GiB. With tablesGpu the tables are on the GPU; with ngramSsd
 // their n-gram table (19.07 GiB) stays on the SSD, and with ngramBits 5 or
-// 4 it takes 13.11 or 10.73 GiB.
+// 4 it takes 12.52 or 10.73 GiB.
 ServerNeed need(const ServerSettings& settings = {}, int snapshots = 32);
 
 // The resume points an automatic snapshot pool takes once the cache is

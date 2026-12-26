@@ -99,7 +99,9 @@ Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewr
   but does not pass Nibbler's own quality gate, so answers can differ a little from the model's
   own. While it is on, a switch for each of its parts (lossy acceptance for greedy requests, for
   sampled requests, and the 16-bit linear-attention state) turns that part off again. It needs a
-  server that has it.
+  server that has it. Mistral 5 Nano's has *Nano mode* in the same place, also off by default: six more
+  speed options in one switch, with no measurable loss of quality, each of which can be turned off
+  again while it is on.
 - **Has a built-in benchmark.** Run real coding tasks (new code, rewriting and editing files,
   writing tests, in C++, C# and JavaScript), prose (a story, an essay, a letter, a rewrite, a
   translation), files with line numbers as agents' read tools show them, long prompts of up to
@@ -265,8 +267,9 @@ are on the server's [Benchmarks](https://github.com/HelgeMagnusKeck/Nibbler/blob
 The same tests on the same laptop with a 64 GB GPU share, in tokens per second: server 0.4.13 with the options the app
 sets by default; 0.4.14 with its fastest options (the 4-bit trunk, a little less exact, whose calibrated side file the
 app downloads where the 4-bit trunk is chosen, in the setup or on the Model page; 3 MTP drafts as they pay; wide copy
-rounds) and the shared attention cache; and 0.4.17 with these and its four new switches on, one run each. No other
-engine has been measured with this model yet.
+rounds) and the shared attention cache; and 0.4.17 with these and its four new switches on, one run each (*Nano mode*
+turns on these four, the MTP drafts as they pay and the shared attention cache). No other engine has been measured with
+this model yet.
 
 | Test (C++ / C# / JS) | The app's default options (0.4.13) | Its fastest options (0.4.14) | With the new switches (0.4.17) |
 | --- | ---: | ---: | ---: |

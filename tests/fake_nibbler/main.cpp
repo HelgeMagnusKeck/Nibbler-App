@@ -967,7 +967,7 @@ void usage()
                     "  --kv-on-demand         the conversation cache takes GPU memory as conversations need it instead of its\n"
                     "                         whole size at start (the same tokens). Default off, --no-kv-on-demand\n");
     if (newest() >= kNgramBits)
-        std::printf("  --ngram-bits N         keep the n-gram table in 5 or 4 bits, 13.1 or 10.7 instead of 19.1 GiB of pinned\n"
+        std::printf("  --ngram-bits N         keep the n-gram table in 5 or 4 bits, 12.5 or 10.7 instead of 19.1 GiB of pinned\n"
                     "                         Windows RAM or, with --tables-gpu, of the GPU share, at the same speed; the text\n"
                     "                         changes slightly. Default 8, the table as it is in the files; 5 and 4 not\n"
                     "                         together with --ngram-ssd\n");
@@ -1673,7 +1673,7 @@ int run(int argc, wchar_t** argv)
         // --qsa-key16) and the vision tower's 1.1 GiB with its picture
         // cache; pinned: tables 20 (on the GPU with --tables-gpu, named
         // there as deviceTables; 19.07 of them on the SSD with --ngram-ssd,
-        // 5.96 or 8.34 fewer with --ngram-bits 5 or 4),
+        // 6.56 or 8.34 fewer with --ngram-bits 5 or 4),
         // 32 snapshots of 74.4 MiB (or as many as --snapshots says), buffers
         // and the host tier; the n-gram page cache as hostNgramCache, by
         // servers that have the option.
@@ -1684,7 +1684,7 @@ int run(int argc, wchar_t** argv)
         const double vision = memory.vision ? 1.1 + memory.imageCacheMib / 1024.0 : 0.0;
         const double weights = 16.0;
         const double notInMemory = memory.ngramSsd         ? 19.07
-                                 : memory.ngramBits == 5 ? 5.96
+                                 : memory.ngramBits == 5 ? 6.56
                                  : memory.ngramBits == 4 ? 8.34
                                                          : 0.0;
         const double tables = 20.0 - notInMemory, buffers = 0.175;

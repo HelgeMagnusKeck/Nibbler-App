@@ -79,7 +79,6 @@ std::string MistralSettings::toJson() const
     put(out, "listen", listen, d.listen);
     put(out, "apiKey", apiKey, d.apiKey);
     put(out, "trunk8", trunk8, d.trunk8);
-    put(out, "router8", router8, d.router8);
     put(out, "head8", head8, d.head8);
     put(out, "headScreen", headScreen, d.headScreen);
     put(out, "trunk4", trunk4, d.trunk4);
@@ -88,20 +87,18 @@ std::string MistralSettings::toJson() const
     put(out, "promptT4x2", promptT4x2, d.promptT4x2);
     put(out, "promptA8", promptA8, d.promptA8);
     put(out, "promptMoe4", promptMoe4, d.promptMoe4);
-    put(out, "promptGdpc", promptGdpc, d.promptGdpc);
     put(out, "kv8", kv8, d.kv8);
-    put(out, "promptDsa8", promptDsa8, d.promptDsa8);
     put(out, "moeSparse", moeSparse, d.moeSparse);
     put(out, "mtp", mtp, d.mtp);
     put(out, "mtpHot", mtpHot, d.mtpHot);
-    put(out, "mtpAuto", mtpAuto, d.mtpAuto);
-    put(out, "mtpSample", mtpSample, d.mtpSample);
     put(out, "copy", copy, d.copy);
     put(out, "copyWide", copyWide, d.copyWide);
     put(out, "copyCorpusMib", copyCorpusMib, d.copyCorpusMib);
     put(out, "expertS2", expertS2, d.expertS2);
     put(out, "expertsHostGib", expertsHostGib, d.expertsHostGib);
-    put(out, "kvPool", kvPool, d.kvPool);
+    put(out, "nano", nano, d.nano);
+    for (const NanoPart& part : kNanoParts)
+        put(out, part.key, this->*part.on, d.*part.on);
     put(out, "ctxStrict", ctxStrict, d.ctxStrict);
     put(out, "trunk4Skip", trunk4Skip, d.trunk4Skip);
     put(out, "cache", cache, d.cache);
@@ -148,7 +145,6 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("listen", s.listen);
     r.read("apiKey", s.apiKey);
     r.read("trunk8", s.trunk8);
-    r.read("router8", s.router8);
     r.read("head8", s.head8);
     r.read("headScreen", s.headScreen);
     r.read("trunk4", s.trunk4);
@@ -157,20 +153,32 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("promptT4x2", s.promptT4x2);
     r.read("promptA8", s.promptA8);
     r.read("promptMoe4", s.promptMoe4);
-    r.read("promptGdpc", s.promptGdpc);
     r.read("kv8", s.kv8);
-    r.read("promptDsa8", s.promptDsa8);
     r.read("moeSparse", s.moeSparse);
     r.read("mtp", s.mtp);
     r.read("mtpHot", s.mtpHot);
-    r.read("mtpAuto", s.mtpAuto);
-    r.read("mtpSample", s.mtpSample);
     r.read("copy", s.copy);
     r.read("copyWide", s.copyWide);
     r.read("copyCorpusMib", s.copyCorpusMib);
     r.read("expertS2", s.expertS2);
     r.read("expertsHostGib", s.expertsHostGib);
-    r.read("kvPool", s.kvPool);
+    r.read("nano", s.nano);
+    for (const NanoPart& part : kNanoParts)
+        r.read(part.key, s.*part.on);
+    // An application before Nano mode kept a part only where it was on, and
+    // this one only where it is off: a part on and no word of Nano mode is
+    // its file, which starts the server as it did.
+    const auto keptOn = [&object](const NanoPart& part) {
+        const auto it = object.find(part.key);
+        return it != object.end() && it->is_boolean() && it->get<bool>();
+    };
+    const auto nanoKey = object.find("nano");
+    if ((nanoKey == object.end() || nanoKey->is_null())
+        && std::any_of(std::begin(kNanoParts), std::end(kNanoParts), keptOn)) {
+        s.nano = true;
+        for (const NanoPart& part : kNanoParts)
+            s.*part.on = keptOn(part);
+    }
     r.read("ctxStrict", s.ctxStrict);
     r.read("trunk4Skip", s.trunk4Skip);
     r.read("cache", s.cache);
@@ -344,7 +352,7 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--api-key", { forLog ? std::string("(hidden)") : s.apiKey });
     if (s.trunk8)
         add("--trunk8");
-    if (s.trunk8 && s.router8)
+    if (s.trunk8 && s.nanoPart(&MistralSettings::router8))
         add("--router8");
     if (s.head8)
         add("--head8");
@@ -365,9 +373,9 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--mtp", { std::to_string(s.mtp) });
     if (s.mtp > 0 && s.mtpHot > 0)
         add("--mtp-hot", { std::to_string(s.mtpHot) });
-    if (s.mtp > 0 && s.mtpAuto)
+    if (s.mtp > 0 && s.nanoPart(&MistralSettings::mtpAuto))
         add("--mtp-auto");
-    if (s.mtp > 0 && s.mtpSample)
+    if (s.mtp > 0 && s.nanoPart(&MistralSettings::mtpSample))
         add("--mtp-sample");
     if (s.copy > 0)
         add("--copy", { std::to_string(s.copy) });
@@ -396,13 +404,13 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--prompt-moe4");
     if (s.trunk4 && s.promptT4x2)
         add("--prompt-t4x2");
-    if (s.promptGdpc)
+    if (s.nanoPart(&MistralSettings::promptGdpc))
         add("--prompt-gdpc");
     if (s.kv8)
         add("--kv8");
-    if (s.kv8 && s.promptDsa8)
+    if (s.kv8 && s.nanoPart(&MistralSettings::promptDsa8))
         add("--prompt-dsa8");
-    if (s.kvPool)
+    if (s.nanoPart(&MistralSettings::kvPool))
         add("--kv-pool");
     if (s.moeSparse)
         add("--moe-sparse");

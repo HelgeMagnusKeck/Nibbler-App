@@ -681,8 +681,9 @@ NIBBLER_TEST_CASE(aFailureLiesOverTheGraphAndKeepsTheSize)
 // The real Mistral 5 Nano server, by hand only: skipped unless
 // NIBBLER_E2E_MISTRAL_SERVER (its folder) and NIBBLER_E2E_MISTRAL_MODEL
 // (its checkpoint) are set; NIBBLER_E2E_MISTRAL_TRUNK4 (the calibrated side
-// file) turns the 4-bit trunk on, as -Best has it. It loads the model on
-// the GPU: run this program through the GPU lock, never with the suite.
+// file) turns the 4-bit trunk on, as -Best has it, and
+// NIBBLER_E2E_MISTRAL_NANO=1 Nano mode with all its parts, which the server
+// must then have been given. It loads the model on the GPU: run this program through the GPU lock, never with the suite.
 NIBBLER_TEST_CASE(endToEndTheTraySwitchesBetweenTheRealMistralServerAndQwen)
 {
     const char* serverFolder = std::getenv("NIBBLER_E2E_MISTRAL_SERVER");
@@ -699,6 +700,8 @@ NIBBLER_TEST_CASE(endToEndTheTraySwitchesBetweenTheRealMistralServerAndQwen)
         options.trunk4 = true;
         options.trunk4File = trunk4;
     }
+    if (const char* nano = std::getenv("NIBBLER_E2E_MISTRAL_NANO"))
+        options.nano = std::string(nano) == "1";
     two.settings.server()->setMistralOptions(options.toJson());
     ServerController controller(two.settings.server());
     NIBBLER_VERIFY(two.installQwenModel(controller));
@@ -732,6 +735,14 @@ NIBBLER_TEST_CASE(endToEndTheTraySwitchesBetweenTheRealMistralServerAndQwen)
     NIBBLER_COMPARE(controller.status().state, ServerState::Running);
     NIBBLER_COMPARE(controller.kind(), ServerKind::Mistral);
     NIBBLER_VERIFY(contains(controller.installation().server.version, "0.4"));
+    // Its log does not say what it was started with: the command does.
+    const std::vector<std::string> given =
+        MistralCommand::arguments(controller.mistralSettings(), modelFolder, controller.serverOptions());
+    for (const NanoPart& part : kNanoParts) {
+        NIBBLER_DATA_ROW(part.option);
+        NIBBLER_COMPARE(std::find(given.begin(), given.end(), part.option) != given.end(), options.nano);
+    }
+    std::printf("e2e: Nano mode %s\n", options.nano ? "on, all its options given" : "off");
     const Http::Response health = Http::get("http://127.0.0.1:" + std::to_string(two.nanoPort) + "/health");
     NIBBLER_COMPARE(health.status, 200);
     std::printf("e2e: /health %s\n", health.body.substr(0, 300).c_str());

@@ -279,7 +279,7 @@ n-gram table's page cache takes 1.0 GB of Windows memory besides, not
 pinned.") and counted in the RAM of the header's difference; on unified
 memory a part of the one bar.
 With that table in 5 or 4 bits (`--ngram-bits`) the tables shrink by
-5.96 or 8.34 GiB, in the pinned bar or, with the tables in the share, in the GPU's.
+6.56 or 8.34 GiB, in the pinned bar or, with the tables in the share, in the GPU's.
 Every dry run the application asks is given the port of the server
 (`--port`, the one a running server was started with): servers from
 0.4.6 count a server running on that port as stopped and say so
@@ -622,7 +622,7 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   default root (`ServerLayout::defaultMistralKvDiskDir()`), or the folder
   the settings already name; and `kvDiskGib` (`--kv-disk-gib`, 1 to 1024,
   empty the server's 8), the most it holds. And of 2026-12-26, four
-  switches, each off by default: `router8` (`--router8`, the expert
+  switches, parts of Nano mode: `router8` (`--router8`, the expert
   routers in 8 bits too, only with the 8-bit trunk), `promptGdpc`
   (`--prompt-gdpc`, prompts over 512 tokens read in blocks of 16),
   `promptDsa8` (`--prompt-dsa8`, 8-bit attention while reading, only with
@@ -631,6 +631,17 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   with MTP drafts). The first three change the text slightly, with no
   measurable loss; with the last a seed gives another text, distributed as
   without it.
+- *Nano mode* (`nano`, off by default) is the last row of the page's
+  Performance card, as Ultra mode is of the Qwen server's: a switch of the
+  application's own, with no option of the server's behind it. While it is
+  on, a switch for each of its parts shows under it, each on by default:
+  those four, `mtpAuto` (`--mtp-auto`) and `kvPool` (`--kv-pool`), the
+  parts listed in `kNanoParts` (`MistralServer.h`). A part's option is
+  passed only with Nano mode on. Kept are `"nano":true` and a part that is
+  off (`"router8":false`), also while Nano mode is off. Up to 0.3.15 each
+  part was a switch of its own, off by default and kept as `true`: such
+  settings, a part on and no `nano`, are read as Nano mode on with those
+  parts alone, so the server's command line stays as it was.
 - *Switch.* `ServerController::switchTo()` stops the server that runs and
   starts the other, and makes it the active model from then on (the next
   start goes by it). The tray flyout shows a line with the model that runs
@@ -671,7 +682,8 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   last case of `tst_flyoutview` runs the real Mistral server and is skipped
   unless `NIBBLER_E2E_MISTRAL_SERVER` (its folder) and
   `NIBBLER_E2E_MISTRAL_MODEL` (its checkpoint) are set
-  (`NIBBLER_E2E_MISTRAL_TRUNK4`: the calibrated side file, which turns the
+  (`NIBBLER_E2E_MISTRAL_NANO=1` turns Nano mode on,
+  `NIBBLER_E2E_MISTRAL_TRUNK4`: the calibrated side file, which turns the
   4-bit trunk on). It loads the model: run that program alone, through the
   GPU lock.
 
@@ -1217,7 +1229,7 @@ way.
 | `tablesGpu` | `--tables-gpu` when `true` | experimental, for 64 GB machines: the model's lookup tables (20.3 GiB) in the GPU's share rather than pinned Windows RAM, of which the GPU can map only a part; the share then needs about 20 GiB more (48 GB on a 64 GB PC). The same tokens at the same speed. On the DGX Spark, one memory for both, it changes nothing. `false` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.5 |
 | `ngramSsd` | `--ngram-ssd` when `true` | for 64 GB machines: the model's n-gram table (19.07 GiB of the lookup tables) stays in the checkpoint's files on the SSD rather than pinned Windows RAM, or, with `tablesGpu`, the GPU's share; a page cache of plain RAM (`ngramCacheMib`) holds the rows in use. About 18 GB less Windows RAM (with `tablesGpu` a share 19 GiB smaller: 32 GB rather than 48 on a 64 GB PC) and a start a few seconds shorter, for writing about 9 % slower and long prompts read about 15 % slower (measured 2026-12-21 on the 128 GB laptop with the server's defaults). The same tokens. `false` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.8: an older one is passed nothing, its row is off and says so, and the start log names the option left out |
 | `ngramCacheMib` | `--ngram-cache-mib` with `ngramSsd`, where not 1024 | the n-gram page cache, 64 to 65536 MiB; left out, `null` or empty: the server's 1024, and a number out of range reads as that (with a warning). Kept in the file while `ngramSsd` is off, as the picture cache is with pictures off; the settings page shows its row only while the switch is on and checks it only then |
-| `ngramBits` | `--ngram-bits` where 5 or 4, and not with `ngramSsd` | the bits the model's n-gram table is kept in: 8 (or left out, `null`, empty or 0) as it is in the files, 19.1 GiB; 5 or 4 13.1 or 10.7 GiB of pinned Windows RAM, or with `tablesGpu` of the GPU's share, at the same speed, the text slightly different with no measurable loss. It needs no Ultra mode. The server refuses 5 and 4 together with `ngramSsd`, and its start scripts pass whatever the file holds: a file with both reads as 8 (with a warning), a save with `ngramSsd` on leaves the key out, and the settings page greys the row then. Any other value reads as 8 (with a warning). Servers from 2026-12-26: an older one is passed nothing, its row is off and says so, and the start log names the option left out |
+| `ngramBits` | `--ngram-bits` where 5 or 4, and not with `ngramSsd` | the bits the model's n-gram table is kept in: 8 (or left out, `null`, empty or 0) as it is in the files, 19.1 GiB; 5 or 4 12.5 or 10.7 GiB of pinned Windows RAM, or with `tablesGpu` of the GPU's share, at the same speed, the text slightly different with no measurable loss. It needs no Ultra mode. The server refuses 5 and 4 together with `ngramSsd`, and its start scripts pass whatever the file holds: a file with both reads as 8 (with a warning), a save with `ngramSsd` on leaves the key out, and the settings page greys the row then. Any other value reads as 8 (with a warning). Servers from 2026-12-26: an older one is passed nothing, its row is off and says so, and the start log names the option left out |
 | `promptSliceMs` | `--prompt-slice-ms N` when above 0 | 0 to 60000 ms: while other requests write, a long prompt is read in slices of about N ms between their rounds rather than in one go, so many agents at once each get their first token sooner (8 agents: about 4.0 s rather than 18.5 s, the whole run about 10 % faster), while a single answer being written pauses up to about 0.7 s at each slice; no extra memory. The settings page's switch writes `600` or leaves the key out; another number above 0 shows on and is kept while the switch stays on; `0` or left out: off, and anything else reads as that (with a warning). Servers after 0.4.6 |
 | `qsaKey16` | `--qsa-key16` when `true` | writing picks the attended parts of a long conversation from a 16-bit copy of the attention index: about 4 % faster at 128K tokens, 16 % at 512K, 30 % at 1M, the same tokens; the copy takes about 5 % of the conversation cache (660 bytes a token), so slightly fewer tokens fit; `false` or left out: off, and anything else reads as that (with a warning). Servers from 2026-12-17 on |
 | `ultra` | `--ultra` when `true` | Ultra mode: the server's speed levers that change the written text a little (drafted tokens the exact check turns down kept where likely, and the linear-attention state in 16 bits); the three keys below turn its parts off one by one. `false` or left out: off, and anything else reads as that (with a warning). The settings page's switch, off by default and in no preset, writes `true` or leaves the key out; a file's `false` is kept as it is. Passed only to a server whose `--help` names it; while it is off, none of its parts' options is passed |

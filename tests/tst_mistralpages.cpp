@@ -1819,8 +1819,9 @@ NIBBLER_TEST_CASE(everyCardOpensAndClosesOnItsHeader)
         for (Widget* part : parts)
             NIBBLER_COMPARE(part->isHidden(), part != head);
         head->setOpen(true);
-        NIBBLER_VERIFY(!parts.back()->isHidden());
+        NIBBLER_VERIFY(!parts[1]->isHidden());
     }
+    NIBBLER_VERIFY(page.rowShown("promptBudget") && page.rowShown("nano"));
 }
 
 // The rows of 2026-12-23's options: each greyed where it does not act
@@ -1853,6 +1854,7 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
                                    "answerRoom", "alias", "buildInfo", "promptChunk" })
             NIBBLER_VERIFY(page.rowEnabled(field));
         NIBBLER_VERIFY(contains(page.rowLine("copyWide"), "128 tokens"));
+        page.switchTo("nano", true);
 
         page.typeInto("copy", "15");
         NIBBLER_VERIFY(!page.rowEnabled("copyWide"));
@@ -1886,7 +1888,6 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
         NIBBLER_VERIFY(!page.rowInvalid("imageSize"));
 
         page.switchTo("copyWide", false);
-        page.switchTo("mtpAuto", true);
         page.switchTo("expertS2", false);
         page.switchTo("ctxStrict", true);
         page.switchTo("unknownCallsAsText", true);
@@ -1897,7 +1898,7 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
         NIBBLER_VERIFY(page.canSave());
         NIBBLER_VERIFY(page.save());
         const MistralSettings kept = controller.mistralSettings();
-        NIBBLER_VERIFY(!kept.copyWide && kept.mtpAuto && !kept.expertS2 && kept.ctxStrict);
+        NIBBLER_VERIFY(!kept.copyWide && kept.nano && kept.mtpAuto && !kept.expertS2 && kept.ctxStrict);
         NIBBLER_VERIFY(kept.unknownCallsAsText && kept.imageFetchPrivate);
         NIBBLER_COMPARE(kept.copy, 16);
         NIBBLER_COMPARE(kept.mtp, 3);
@@ -2307,7 +2308,8 @@ NIBBLER_TEST_CASE(theSharedCacheTheExpertsInRamAndTheEarlierDraftsFollowTheServe
         NIBBLER_VERIFY(!page.rowInvalid("copyCorpusMib"));
 
         // As kept: 16K, 2 at once, a pool a quarter more than both.
-        page.switchTo("kvPool", true);
+        NIBBLER_VERIFY(page.form().kvPool);
+        page.switchTo("nano", true);
         NIBBLER_VERIFY(runUntil([&] {
             return page.contextFit()
                    == "With these settings: 40,960 tokens shared by the requests, up to 16,384 for one.";
@@ -2323,12 +2325,12 @@ NIBBLER_TEST_CASE(theSharedCacheTheExpertsInRamAndTheEarlierDraftsFollowTheServe
         NIBBLER_VERIFY(page.canSave());
         NIBBLER_VERIFY(page.save());
         const MistralSettings kept = controller.mistralSettings();
-        NIBBLER_VERIFY(kept.kvPool);
+        NIBBLER_VERIFY(kept.nano && kept.kvPool);
         NIBBLER_COMPARE(kept.expertsHostGib, 4);
         NIBBLER_COMPARE(kept.copyCorpusMib, 256);
         NIBBLER_COMPARE(kept.slots, 2);
         page.resetToDefaults();
-        NIBBLER_VERIFY(!page.form().kvPool);
+        NIBBLER_VERIFY(!page.form().nano);
         NIBBLER_COMPARE(page.form().expertsHostGib, 0);
         NIBBLER_COMPARE(page.form().copyCorpusMib, 0);
     }
@@ -2402,11 +2404,84 @@ NIBBLER_TEST_CASE(theKeptConversationsFollowTheServerAndTheCache)
     }
 }
 
-// The switches of 2026-12-26: off where the server does not take them (the
-// kvdisk stand-in, 0.4.16's options); with one that does, the routers
-// follow the 8-bit trunk, the 8-bit prompt attention the FP8 caches and the
-// sampled drafts the MTP drafts, and the prompt in blocks nothing. Saved,
-// shown again as kept, off with a reset.
+// Nano mode, the last row of the Performance card, as Ultra mode is on the
+// Qwen server's page: off, its parts are out of sight and it rounds the
+// card's bottom; on, they are under it, all on, the last one at the bottom.
+// Off again they are gone, each switch as it was. Not for a server with
+// none of its options (0.4.8's). Settings with parts an older application
+// kept open with it on and those parts.
+NIBBLER_TEST_CASE(nanoModeShowsItsPartsUnderIt)
+{
+    NIBBLER_NEEDS_ALL_SERVERS();
+    for (const char* kind : { "", "router8" }) {
+        NIBBLER_DATA_ROW(kind);
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        two.setUpMistral();
+        if (*kind)
+            writeText(two.nanoFolder + "/bin/fake-nano", kind);
+        two.settings.server()->setServerKind("mistral");
+        ServerController controller(two.settings.server());
+        MistralSettingsPage page(&controller);
+        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+        const auto shown = [&] {
+            size_t count = 0;
+            for (const NanoPart& part : kNanoParts)
+                count += page.rowShown(part.key) ? 1 : 0;
+            return count;
+        };
+        const std::string last = std::end(kNanoParts)[-1].key;
+        NIBBLER_VERIFY(!page.form().nano);
+        NIBBLER_VERIFY(page.rowShown("nano"));
+        NIBBLER_COMPARE(shown(), size_t(0));
+        NIBBLER_COMPARE(page.rowCorners("nano"), static_cast<int>(RoundBottom));
+        if (!*kind) {
+            NIBBLER_VERIFY(!page.rowEnabled("nano"));
+            NIBBLER_COMPARE(page.rowLine("nano"), std::string("This server has none of its options."));
+            continue;
+        }
+        NIBBLER_VERIFY(page.rowEnabled("nano"));
+        NIBBLER_VERIFY(page.rowLine("nano").ends_with(" Default: off."));
+
+        page.switchTo("nano", true);
+        NIBBLER_COMPARE(shown(), std::size(kNanoParts));
+        NIBBLER_COMPARE(page.rowCorners("nano"), 0);
+        NIBBLER_COMPARE(page.rowCorners(last), static_cast<int>(RoundBottom));
+        for (const NanoPart& part : kNanoParts) {
+            NIBBLER_DATA_ROW(part.key);
+            NIBBLER_VERIFY(page.form().*part.on);
+            NIBBLER_VERIFY(page.rowEnabled(part.key));
+        }
+        page.switchTo("promptGdpc", false);
+        page.switchTo("nano", false);
+        NIBBLER_COMPARE(shown(), size_t(0));
+        NIBBLER_COMPARE(page.rowCorners("nano"), static_cast<int>(RoundBottom));
+        NIBBLER_VERIFY(!page.form().promptGdpc && page.form().router8);
+        page.switchTo("nano", true);
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(two.settings.server()->mistralOptions().find("\"nano\":true") != std::string::npos, true);
+        NIBBLER_VERIFY(controller.mistralSettings() == page.form());
+        page.resetToDefaults();
+        NIBBLER_VERIFY(!page.form().nano && page.form().promptGdpc);
+        NIBBLER_COMPARE(shown(), size_t(0));
+
+        // As 0.3.15 kept them, read as the application starts.
+        two.settings.server()->setMistralOptions(R"({"mtp":3,"mtpAuto":true,"kvPool":true})");
+        ServerController updated(two.settings.server());
+        MistralSettingsPage after(&updated);
+        NIBBLER_VERIFY(runUntil([&] { return updated.serverOptions().known; }));
+        NIBBLER_VERIFY(after.form().nano && after.form().mtpAuto && after.form().kvPool);
+        NIBBLER_VERIFY(!after.form().router8 && !after.form().mtpSample);
+        NIBBLER_VERIFY(after.rowShown("mtpAuto") && after.rowShown("router8"));
+        NIBBLER_VERIFY(!after.canSave());
+    }
+}
+
+// The switches of 2026-12-26, parts of Nano mode: off where the server does
+// not take them (the kvdisk stand-in, 0.4.16's options); with one that
+// does, the routers follow the 8-bit trunk, the 8-bit prompt attention the
+// FP8 caches and the sampled drafts the MTP drafts, and the prompt in
+// blocks nothing. Saved, shown again as kept.
 NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsFollowTheirSwitches)
 {
     NIBBLER_NEEDS_ALL_SERVERS();
@@ -2428,15 +2503,11 @@ NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsFollowTheirSwitches
         for (const auto& [field, flag] : rows) {
             NIBBLER_VERIFY(page.hasRow(field));
             NIBBLER_COMPARE(page.rowEnabled(field), newer);
-            if (newer)
-                NIBBLER_VERIFY(page.rowLine(field).ends_with(" Default: off."));
-            else
+            if (!newer)
                 NIBBLER_COMPARE(page.rowLine(field), "This server does not take " + flag + ".");
         }
         if (!newer)
             continue;
-        NIBBLER_VERIFY(!page.form().router8 && !page.form().promptGdpc && !page.form().promptDsa8
-                       && !page.form().mtpSample);
 
         // Each with its own switch alone.
         const auto enabled = [&] {
@@ -2458,17 +2529,18 @@ NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsFollowTheirSwitches
         NIBBLER_COMPARE(enabled(), std::string("router8 promptGdpc promptDsa8 mtpSample"));
         NIBBLER_VERIFY(!page.canSave());
 
+        page.switchTo("nano", true);
         for (const auto& row : rows)
-            page.switchTo(row.first, true);
+            page.switchTo(row.first, false);
         NIBBLER_VERIFY(page.canSave());
         NIBBLER_VERIFY(page.save());
         const MistralSettings kept = controller.mistralSettings();
-        NIBBLER_VERIFY(kept.router8 && kept.promptGdpc && kept.promptDsa8 && kept.mtpSample);
+        NIBBLER_VERIFY(kept.nano && !kept.router8 && !kept.promptGdpc && !kept.promptDsa8 && !kept.mtpSample);
         page.reload();
         NIBBLER_VERIFY(page.form() == kept);
         page.resetToDefaults();
-        NIBBLER_VERIFY(!page.form().router8 && !page.form().promptGdpc && !page.form().promptDsa8
-                       && !page.form().mtpSample);
+        NIBBLER_VERIFY(!page.form().nano && page.form().router8 && page.form().promptGdpc && page.form().promptDsa8
+                       && page.form().mtpSample);
     }
 }
 

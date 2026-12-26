@@ -37,7 +37,7 @@ constexpr double kTablesBytes = 20.26 * kGiB;
 // Of them the n-gram table, which --ngram-ssd leaves on the SSD, and the
 // bytes of one of its rows as in the files and with --ngram-bits 5 and 4.
 constexpr double kNgramTableBytes = 19.07 * kGiB;
-constexpr double kNgramRowBytes = 128, kNgramRowBytes5 = 88, kNgramRowBytes4 = 72;
+constexpr double kNgramRowBytes = 128, kNgramRowBytes5 = 84, kNgramRowBytes4 = 72;
 constexpr double kSnapshotBytes = 74.4 * kMiB;
 constexpr double kBuffersBytes = 160 * kMiB;
 constexpr double kWeightsBytes = 21.69 * kGiB;

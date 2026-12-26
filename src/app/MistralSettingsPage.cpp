@@ -46,6 +46,17 @@ constexpr int kTextMaxLength = 1024;
 // FolderSwitch: a switch whose setting is a folder, empty for off.
 enum class Kind { Toggle, FolderSwitch, Number, OptionalNumber, Text, Context, Slots };
 
+// Nano mode's row, over its parts' (kNanoParts).
+constexpr const char* kNano = "nano";
+
+// Whether the server takes any of Nano mode's parts.
+bool takesNano(const ServerOptions& options)
+{
+    return !options.known
+        || std::any_of(std::begin(kNanoParts), std::end(kNanoParts),
+                       [&options](const NanoPart& part) { return options.supports(part.option); });
+}
+
 // Whether a row acts, as far as the other settings go.
 using Active = bool (*)(const MistralSettings&);
 
@@ -90,6 +101,8 @@ struct MistralSettingsPage::Row {
     std::string MistralSettings::*text = nullptr;
     // An empty box's grey text: the server's own value.
     const char* placeholder = nullptr;
+    // A part of Nano mode: shown only while that is on.
+    bool nanoPart = false;
 
     TextField* box = nullptr;
     ToggleSwitch* toggle = nullptr;
@@ -97,6 +110,8 @@ struct MistralSettingsPage::Row {
     Label* readout = nullptr;
     Label* line = nullptr;
     Widget* control = nullptr;
+    // The row itself, a part of its card.
+    CardPart* cardPart = nullptr;
     // The part of the memory plan it governs, where one, and the line on
     // what that takes, under its own.
     std::optional<MemoryView::MemoryCost> costPart = std::nullopt;
@@ -258,10 +273,6 @@ void MistralSettingsPage::buildRows(Widget* page)
              "--build-info", &S::buildInfo),
         toggle("trunk8", "Performance", "8-bit trunk", "The block linears as 8-bit rows.", "--trunk8",
                &S::trunk8),
-        toggle("router8", "Performance", "8-bit expert routers",
-               "The expert routers in 8 bits too: a little faster, the text slightly different, no measurable loss. "
-               "Only with the 8-bit trunk. Default: off.",
-               "--router8", &S::router8, withTrunk8),
         toggle("head8", "Performance", "8-bit output head", "The output head as 8-bit rows.", "--head8",
                &S::head8),
         toggle("headScreen", "Performance", "Head screen",
@@ -287,20 +298,8 @@ void MistralSettingsPage::buildRows(Widget* page)
                "--prompt-t4x2", &S::promptT4x2, withTrunk4),
         toggle("promptMoe4", "Performance", "Prompt experts on FP4",
                "The prompt's routed experts on two-term FP4 rows.", "--prompt-moe4", &S::promptMoe4),
-        toggle("promptGdpc", "Performance", "Long prompts in blocks",
-               "Reads long prompts in blocks of 16 tokens: an estimated 3-6 % faster, the text slightly different, no "
-               "measurable loss. Default: off.",
-               "--prompt-gdpc", &S::promptGdpc),
         toggle("kv8", "Performance", "FP8 caches", "The attention caches in FP8: twice the context.", "--kv8",
                &S::kv8),
-        toggle("promptDsa8", "Performance", "8-bit prompt attention",
-               "Reads prompts with 8-bit attention: an estimated 2 % faster, the text slightly different, no "
-               "measurable loss. Only with FP8 caches. Default: off.",
-               "--prompt-dsa8", &S::promptDsa8, withKv8),
-        toggle("kvPool", "Performance", "Shared attention cache",
-               "One cache for all requests: a long request may take what short ones leave, more requests fit, and "
-               "newer servers keep more conversations than requests at once. Same answers. Default: off.",
-               "--kv-pool", &S::kvPool),
         toggle("moeSparse", "Performance", "Sparse experts", "The experts' w2 over the hidden units in use.",
                "--moe-sparse", &S::moeSparse),
         toggle("expertS2", "Performance", "2-bit expert scales",
@@ -314,13 +313,6 @@ void MistralSettingsPage::buildRows(Widget* page)
                "--mtp", &S::mtp),
         number("mtpHot", "Performance", "Frequent ids", "The MTP head over this many ids; 0 the whole head.",
                "--mtp-hot", &S::mtpHot, withMtp),
-        toggle("mtpAuto", "Performance", "MTP drafts as they pay",
-               "Each round drafts only as many as their odds pay for; meant for 3 MTP drafts. Default: off.",
-               "--mtp-auto", &S::mtpAuto, withMtp),
-        toggle("mtpSample", "Performance", "Sampled MTP drafts",
-               "With a temperature above 0 more drafts are kept: prose a little faster and just as good, but a seed "
-               "gives another text. Only with MTP drafts. Default: off.",
-               "--mtp-sample", &S::mtpSample, withMtp),
         number("copy", "Performance", "Copy drafts", "Drafts a round copied from the context; 0 off.", "--copy",
                &S::copy),
         toggle("copyWide", "Performance", "Wide copy rounds",
@@ -345,7 +337,36 @@ void MistralSettingsPage::buildRows(Widget* page)
                "--prompt-chunk", &S::promptChunk),
         number("promptBudget", "Performance", "Prompt rows per round",
                "While others write; 0 a whole chunk.", "--prompt-budget", &S::promptBudget),
+        // Nano mode last, its parts under it, as the Qwen page has Ultra
+        // mode: a switch each, shown only while it is on (refresh()). No
+        // option of its own: the parts are the server's.
+        toggle(kNano, "Performance", "Nano mode",
+               "Reads and writes a little faster and shares the memory between requests. The text can differ "
+               "slightly, with no measurable loss. Default: off.",
+               "", &S::nano),
+        toggle("router8", "Performance", "8-bit expert routers",
+               "The expert routers in 8 bits too: a little faster. Only with the 8-bit trunk.", "--router8",
+               &S::router8, withTrunk8),
+        toggle("mtpAuto", "Performance", "MTP drafts as they pay",
+               "Each round drafts only as many as their odds pay for; meant for 3 MTP drafts.", "--mtp-auto",
+               &S::mtpAuto, withMtp),
+        toggle("mtpSample", "Performance", "Sampled MTP drafts",
+               "With a temperature above 0 more drafts are kept: prose a little faster and just as good, but a seed "
+               "gives another text. Only with MTP drafts.",
+               "--mtp-sample", &S::mtpSample, withMtp),
+        toggle("promptGdpc", "Performance", "Long prompts in blocks",
+               "Reads long prompts in blocks of 16 tokens: an estimated 3-6 % faster.", "--prompt-gdpc",
+               &S::promptGdpc),
+        toggle("promptDsa8", "Performance", "8-bit prompt attention",
+               "Reads prompts with 8-bit attention: an estimated 2 % faster. Only with FP8 caches.",
+               "--prompt-dsa8", &S::promptDsa8, withKv8),
+        toggle("kvPool", "Performance", "Shared attention cache",
+               "One cache for all requests: a long request may take what short ones leave, more requests fit, and "
+               "newer servers keep more conversations than requests at once. Same answers.",
+               "--kv-pool", &S::kvPool),
     };
+    for (const NanoPart& part : kNanoParts)
+        row(part.key)->nanoPart = true;
     row("snapshots")->optionalNumber = &S::snapshots;
     // The rows whose part the memory plan names; the vision weights are
     // the pinned buffers.
@@ -441,6 +462,7 @@ void MistralSettingsPage::buildRows(Widget* page)
             m_trunk4->buildButton(cell);
         }
         r.line = card->detailRow(r.name, cell, true);
+        r.cardPart = static_cast<CardPart*>(r.line->parentWidget()->parentWidget());
         if (sideFile)
             m_trunk4->buildTexts(r.line->parentWidget());
         if (r.costPart) {
@@ -904,6 +926,18 @@ bool MistralSettingsPage::hasRow(const std::string& field) const
     return row(field) != nullptr;
 }
 
+bool MistralSettingsPage::rowShown(const std::string& field) const
+{
+    const Row* r = row(field);
+    return r && !r->cardPart->isHidden();
+}
+
+int MistralSettingsPage::rowCorners(const std::string& field) const
+{
+    const Row* r = row(field);
+    return r ? r->cardPart->corners() : 0;
+}
+
 bool MistralSettingsPage::rowEnabled(const std::string& field) const
 {
     const Row* r = row(field);
@@ -965,7 +999,8 @@ void MistralSettingsPage::refresh()
         for (const MistralProblem& p : problems)
             if (problem.empty() && p.field == r.field)
                 problem = p.message;
-        const bool listed = !options.known || !*r.flag || options.supports(r.flag);
+        const bool isNano = r.flagMember == &MistralSettings::nano;
+        const bool listed = isNano ? takesNano(options) : !options.known || !*r.flag || options.supports(r.flag);
         const bool active = r.active(m_form);
         r.control->setEnabled(listed && active);
         if (r.box)
@@ -975,12 +1010,16 @@ void MistralSettingsPage::refresh()
             r.line->setText(problem);
         } else if (!listed) {
             r.line->setTextRole(TextRole::Caution);
-            r.line->setText(std::string("This server does not take ") + r.flag + ".");
+            r.line->setText(isNano ? std::string("This server has none of its options.")
+                                   : std::string("This server does not take ") + r.flag + ".");
         } else {
             r.line->setTextRole(TextRole::Secondary);
             r.line->setText(r.kind == Kind::FolderSwitch ? DisplayText::keptConversations(kvDiskFolder())
                                                          : std::string(r.note));
         }
+        if (r.nanoPart)
+            if (ExpanderHeader* head = r.cardPart->owner())
+                head->setPartShown(r.cardPart, m_form.nano && takesNano(options));
     }
 
     const bool changed = !(m_form == m_saved) || !m_typed.empty();

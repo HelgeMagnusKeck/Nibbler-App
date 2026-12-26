@@ -2049,8 +2049,8 @@ NIBBLER_TEST_CASE(theMemoryCardFollowsTheNgramTablesBits)
     if (!box)
         return;
     box->activated.emit(1);
-    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: \xe2\x88\x92" "6.0 GB RAM"; }));
-    NIBBLER_COMPARE(page.memoryCost(SettingsField::TablesGpu), std::string("Takes 14.0 GB of RAM"));
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: \xe2\x88\x92" "6.6 GB RAM"; }));
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::TablesGpu), std::string("Takes 13.4 GB of RAM"));
     box->activated.emit(2);
     NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: \xe2\x88\x92" "8.3 GB RAM"; }));
     MemoryBar* ram = page.memoryBar(1);

@@ -183,9 +183,9 @@ NIBBLER_TEST_CASE(theServersNeeds)
                              - 19.07 * kGiB)
                    < 0.01 * kGiB);
     NIBBLER_COMPARE(ServerMemory::need(tablesSsd).pinnedBytes, ServerMemory::need(tables).pinnedBytes);
-    // The table in 5 or 4 bits: 5.96 or 8.34 GiB less, pinned or in the
+    // The table in 5 or 4 bits: 6.56 or 8.34 GiB less, pinned or in the
     // share; on the SSD the bits change nothing.
-    for (const auto& [bits, less] : { std::pair { 5, 5.96 }, std::pair { 4, 8.34 } }) {
+    for (const auto& [bits, less] : { std::pair { 5, 6.56 }, std::pair { 4, 8.34 } }) {
         NIBBLER_DATA_ROW(std::to_string(bits));
         ServerSettings fewer;
         fewer.ngramBits = bits;
@@ -892,7 +892,7 @@ NIBBLER_TEST_CASE(thePlanIsAskedOfTheServer)
     const std::optional<MemoryPlan> onSsd = ServerMemory::runPlan(layout, fewer, withBits, &error);
     setVariable("FAKE_NIBBLER_HELP", nullptr);
     NIBBLER_VERIFY(five && five->ok && four && four->ok && onGpu && onGpu->ok && onSsd && onSsd->ok);
-    NIBBLER_VERIFY(std::fabs(inMemory.pinnedTablesBytes - five->pinnedTablesBytes - 5.96 * kGiB) < 0.01 * kGiB);
+    NIBBLER_VERIFY(std::fabs(inMemory.pinnedTablesBytes - five->pinnedTablesBytes - 6.56 * kGiB) < 0.01 * kGiB);
     NIBBLER_VERIFY(std::fabs(inMemory.pinnedTablesBytes - four->pinnedTablesBytes - 8.34 * kGiB) < 0.01 * kGiB);
     NIBBLER_COMPARE(onGpu->pinnedTablesBytes, 0.0);
     NIBBLER_VERIFY(std::fabs(onGpu->deviceTablesBytes - 11.66 * kGiB) < 0.01 * kGiB);

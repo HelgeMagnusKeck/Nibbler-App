@@ -287,7 +287,7 @@ struct ServerSettings {
     // The bits the n-gram table is kept in (ngramBits, --ngram-bits;
     // servers from 2026-12-26), one of ServerLimits::kNgramBits: 8, the
     // table as it is in the checkpoint's files, passed as no option; 5 or 4
-    // take 13.1 or 10.7 GiB instead of 19.1, pinned or with tablesGpu in
+    // take 12.5 or 10.7 GiB instead of 19.1, pinned or with tablesGpu in
     // the GPU's share, at the same speed, and change the text slightly.
     // The server refuses 5 and 4 together with ngramSsd: with it they are
     // neither passed nor written.

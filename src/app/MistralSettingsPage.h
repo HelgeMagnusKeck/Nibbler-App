@@ -38,15 +38,17 @@ class ToggleSwitch;
 //                   picture, picture cache
 //   Compatibility   Model name, unknown tool calls as text, build info
 //   Performance     8-bit trunk, 8-bit head, head screen, 8-bit prompt
-//                   rows, TMA tiles, 4-bit trunk with its groups, blocks
-//                   left out and side file (with its download beside the
-//                   field: refreshTrunk4()), two-term FP4 prompt rows,
-//                   prompt experts on FP4, FP8 caches, sparse experts and
-//                   their 2-bit scales, MTP drafts, frequent ids, MTP
-//                   drafts as they pay, copy drafts, wide copy rounds,
-//                   drafts from earlier requests, snapshot stride, prompt
-//                   rows per pass and per round (as the Qwen page has its
-//                   follow-up and prompt-chunk switches there)
+//                   rows, 4-bit trunk with its groups, blocks left out
+//                   and side file (with its download beside the field:
+//                   refreshTrunk4()), two-term FP4 prompt rows, prompt
+//                   experts on FP4, FP8 caches, sparse experts and their
+//                   2-bit scales, MTP drafts, frequent ids, copy drafts,
+//                   wide copy rounds, drafts from earlier requests,
+//                   snapshot stride, prompt rows per pass and per round
+//                   (as the Qwen page has its follow-up and prompt-chunk
+//                   switches there); last Nano mode, with a switch for
+//                   each of its parts (kNanoParts) under it while it is
+//                   on, as the Qwen page has Ultra mode
 //
 // Every option of the server's --help but its tests' (--fake..., --plan),
 // those the setup's folders give (--models) and the network's (the port,
@@ -105,6 +107,10 @@ public:
     int sliderValue(const std::string& field) const;
     std::string sliderReadout(const std::string& field) const;
     bool hasRow(const std::string& field) const;
+    // Shown in its card where that is open: Nano mode's parts only while
+    // it is on. And the card's corners it rounds (RoundCorners).
+    bool rowShown(const std::string& field) const;
+    int rowCorners(const std::string& field) const;
     bool rowEnabled(const std::string& field) const;
     std::string rowLine(const std::string& field) const;
     bool rowInvalid(const std::string& field) const;

@@ -846,11 +846,11 @@ void SettingsPage::addSlotsRow(Widget* group)
 void SettingsPage::addNgramBitsRow(Widget* group)
 {
 #ifdef _WIN32
-    const char* note = "Takes 13.1 GiB (5 bits) or 10.7 GiB (4 bits) of Windows RAM instead of 19.1, or of the GPU "
+    const char* note = "Takes 12.5 GiB (5 bits) or 10.7 GiB (4 bits) of Windows RAM instead of 19.1, or of the GPU "
                        "share with the lookup tables there. The same speed, the text slightly different, no "
                        "measurable loss. Default: 8 bits.";
 #else
-    const char* note = "Takes 13.1 GiB (5 bits) or 10.7 GiB (4 bits) of memory instead of 19.1. The same speed, the "
+    const char* note = "Takes 12.5 GiB (5 bits) or 10.7 GiB (4 bits) of memory instead of 19.1. The same speed, the "
                        "text slightly different, no measurable loss. Default: 8 bits.";
 #endif
     auto* choice = new ComboBox;
