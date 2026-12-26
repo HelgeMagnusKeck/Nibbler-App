@@ -266,7 +266,8 @@ NIBBLER_TEST_CASE(theSpeedOptionsGoOnlyToAServerThatHasThem)
     // where it is on.
     ServerOptions coming = CascadeCheck::readHelp(std::string(kNewHelp) + "  --copy-wide N  rows\n"
                                                                           "  --drafter-dir DIR  folder\n").options;
-    NIBBLER_COMPARE(joined(CascadeCommand::arguments(CascadeSettings(), "models", coming)), base + " --copy-wide 64");
+    NIBBLER_COMPARE(joined(CascadeCommand::arguments(CascadeSettings(), "models", coming)),
+                    base + (Machine::kX64 ? " --copy-wide 256" : " --copy-wide 128"));
     NIBBLER_VERIFY(contains(joined(CascadeCommand::arguments(all, "models", coming)), "--copy-wide 0 --drafter-dir drafts"));
     NIBBLER_COMPARE(joined(CascadeCommand::arguments(none, "models", coming)), base + " --no-copy");
     CascadeSettings off = all;

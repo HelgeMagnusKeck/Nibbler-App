@@ -269,6 +269,7 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                "The RAM that holds the parts of the n-gram table in use, in MiB, from 64 to 65536 (plain RAM, "
                "not pinned). Empty: 1024.",
                kNumberWidth, std::to_string(ServerLimits::kNgramCacheMibDefault));
+    addNgramBitsRow(model);
     {
         // The server's start for 64 GB, filled in at a click and kept
         // with Save, as the presets set the Performance card's switches.
@@ -842,6 +843,41 @@ void SettingsPage::addSlotsRow(Widget* group)
     slider->released.connect(this, take);
 }
 
+void SettingsPage::addNgramBitsRow(Widget* group)
+{
+#ifdef _WIN32
+    const char* note = "Takes 13.1 GiB (5 bits) or 10.7 GiB (4 bits) of Windows RAM instead of 19.1, or of the GPU "
+                       "share with the lookup tables there. The same speed, the text slightly different, no "
+                       "measurable loss. Default: 8 bits.";
+#else
+    const char* note = "Takes 13.1 GiB (5 bits) or 10.7 GiB (4 bits) of memory instead of 19.1. The same speed, the "
+                       "text slightly different, no measurable loss. Default: 8 bits.";
+#endif
+    auto* choice = new ComboBox;
+    std::vector<std::string> names;
+    for (const int bits : ServerLimits::kNgramBits)
+        names.push_back(std::to_string(bits) + " bits");
+    choice->setItems(names);
+    addRow(group, SettingsField::NgramBits, "N-gram table precision", note, choice).choice = choice;
+    choice->activated.connect(this, [this](int index) {
+        if (index < 0 || index >= static_cast<int>(ServerLimits::kNgramBits.size()))
+            return;
+        m_form.ngramBits = ServerLimits::kNgramBits[static_cast<size_t>(index)];
+        m_justSaved = false;
+        m_saveError.clear();
+        formChanged();
+    });
+}
+
+void SettingsPage::showNgramBits()
+{
+    // With the table on the SSD what the server has then: as in the files.
+    const int bits = m_form.ngramSsd ? ServerLimits::kNgramBitsDefault : m_form.ngramBits;
+    const auto& all = ServerLimits::kNgramBits;
+    m_rows.at(SettingsField::NgramBits)
+        .choice->setCurrentIndex(static_cast<int>(std::find(all.begin(), all.end(), bits) - all.begin()));
+}
+
 void SettingsPage::showSlots()
 {
     const auto it = m_rows.find(SettingsField::Slots);
@@ -1009,7 +1045,9 @@ void SettingsPage::refreshRows()
         // off or not there.
         const bool promptOption = field == SettingsField::PromptK8 || field == SettingsField::PromptK8Min;
         const bool noEffect = promptOption && !block.empty();
-        row.card->setEnabled(supported && !picturesOff && !fetchOff && !noEffect);
+        // The table on the SSD is read as it is in the files.
+        const bool onSsd = field == SettingsField::NgramBits && m_form.ngramSsd;
+        row.card->setEnabled(supported && !picturesOff && !fetchOff && !noEffect && !onSsd);
 
         std::string message;
         TextRole role = TextRole::Critical;
@@ -1021,6 +1059,9 @@ void SettingsPage::refreshRows()
         } else if (noEffect) {
             message = block;
             role = TextRole::Caution;
+        } else if (onSsd) {
+            message = "Not with the n-gram table on the SSD, which stays as it is in the model's files.";
+            role = TextRole::Secondary;
         } else if (field == SettingsField::W4File && !m_w4PickMessage.empty()) {
             // The folder just picked held no side file: said first, the
             // field as it was.
@@ -1037,6 +1078,7 @@ void SettingsPage::refreshRows()
         row.message->setText(message);
         row.message->setVisible(!message.empty());
     }
+    showNgramBits();
     if (const auto it = m_rows.find(SettingsField::NgramCacheMib); it != m_rows.end()) {
         // The page cache's size matters only with the table on the SSD, and
         // only to a server that can put it there.
@@ -1296,6 +1338,12 @@ TextField* SettingsPage::textField(SettingsField field) const
 {
     const auto it = m_rows.find(field);
     return it == m_rows.end() ? nullptr : it->second.text;
+}
+
+ComboBox* SettingsPage::comboBox(SettingsField field) const
+{
+    const auto it = m_rows.find(field);
+    return it == m_rows.end() ? nullptr : it->second.choice;
 }
 
 ToggleSwitch* SettingsPage::toggleSwitch(SettingsField field) const

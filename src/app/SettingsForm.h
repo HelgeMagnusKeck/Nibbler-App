@@ -50,6 +50,7 @@ enum class SettingsField {
     TablesGpu,
     NgramSsd,
     NgramCacheMib,
+    NgramBits,
     W4,
     W4File,
     PromptK8,
@@ -121,6 +122,11 @@ struct SettingsForm {
     // (ngramCacheMib; its row shows only with the switch on).
     bool ngramSsd = false;
     std::string ngramCacheMib;
+    // The bits that table is kept in (ngramBits), one of
+    // ServerLimits::kNgramBits. No choice with the table on the SSD, where
+    // it stays as it is in the files: what was picked is kept here for when
+    // that is off again, and the settings are given the default.
+    int ngramBits = 8;
     // The dense W4 side file used at all (w4); on by default.
     bool w4 = true;
     std::string w4File;

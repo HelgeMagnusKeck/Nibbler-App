@@ -206,7 +206,8 @@ constexpr const char* kOptionKeys[] = { "alias",          "images",        "imag
                                         "promptChunk",    "kv8",           "promptK8Min",  "copyWide",
                                         "snapStride",     "hostCacheGib",  "qsaKey16",     "snapshots",
                                         "tablesGpu",      "promptSliceMs", "agentSliceMs", "w4",
-                                        "ngramSsd",       "ngramCacheMib", "ultra",        "copyCorpusMib",
+                                        "ngramSsd",       "ngramCacheMib", "ngramBits",    "ultra",
+                                        "copyCorpusMib",
                                         "kvOnDemand",     "kvDiskDir",     "kvDiskGib" };
 
 // The ways back to the kernels before those of 2026-12-21 and to the
@@ -315,6 +316,10 @@ std::optional<OrderedJson> optionValue(const ServerSettings& s, const std::strin
     // pictures off: the start script passes it only with ngramSsd.
     if (key == "ngramCacheMib" && s.ngramCacheMib)
         return OrderedJson(*s.ngramCacheMib);
+    // Not with the table on the SSD: the start scripts pass whatever the
+    // file holds, and the server refuses the two together.
+    if (key == "ngramBits" && s.ngramBits != ServerLimits::kNgramBitsDefault && !s.ngramSsd)
+        return OrderedJson(s.ngramBits);
     // Ultra mode, off by default: written only as true. Its parts, on by
     // default, only where off, as the start scripts take them ("0" for an
     // acceptance, false for the 16-bit state); kept with Ultra mode off.
@@ -563,6 +568,19 @@ ServerSettings readSettings(const ServerLayout& layout, std::string* warning, bo
     readSwitch("ngramSsd", &settings.ngramSsd);
     readOption(file, "ngramCacheMib", L::kNgramCacheMibMin, L::kNgramCacheMibMax, &settings.ngramCacheMib,
                &problems);
+    if (!isUnset(file, "ngramBits")) {
+        // The bits the server takes; 0 is its default, as left out.
+        // Anything else is read as the default, and said; so are 5 and 4
+        // with the table on the SSD, which the server refuses together.
+        const std::optional<double> bits = numberOf(file["ngramBits"]);
+        const bool taken = bits && std::find(L::kNgramBits.begin(), L::kNgramBits.end(), *bits) != L::kNgramBits.end();
+        if (taken && *bits != L::kNgramBitsDefault && settings.ngramSsd)
+            problems.push_back("ngramBits does not go with ngramSsd");
+        else if (taken)
+            settings.ngramBits = static_cast<int>(*bits);
+        else if (!bits || *bits != 0)
+            problems.push_back("ngramBits is not 8, 5 or 4");
+    }
     // The kernel forms' ways back and the scale codes' (k8Tma, qfuse,
     // pickParts, sc5) are not read: the new kernels stay on, whatever an
     // older App wrote, and a save drops the keys (kRetiredKeys).

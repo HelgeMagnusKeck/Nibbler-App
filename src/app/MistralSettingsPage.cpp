@@ -53,6 +53,7 @@ bool always(const MistralSettings&) { return true; }
 bool withHead8(const MistralSettings& s) { return s.head8; }
 bool withTrunk8(const MistralSettings& s) { return s.trunk8; }
 bool withTrunk4(const MistralSettings& s) { return s.trunk4; }
+bool withKv8(const MistralSettings& s) { return s.kv8; }
 bool withMtp(const MistralSettings& s) { return s.mtp > 0; }
 bool withCopy(const MistralSettings& s) { return s.copy > 0; }
 bool withWideCopy(const MistralSettings& s) { return s.copy >= MistralLimits::kCopyWideMinCopy; }
@@ -257,6 +258,10 @@ void MistralSettingsPage::buildRows(Widget* page)
              "--build-info", &S::buildInfo),
         toggle("trunk8", "Performance", "8-bit trunk", "The block linears as 8-bit rows.", "--trunk8",
                &S::trunk8),
+        toggle("router8", "Performance", "8-bit expert routers",
+               "The expert routers in 8 bits too: a little faster, the text slightly different, no measurable loss. "
+               "Only with the 8-bit trunk. Default: off.",
+               "--router8", &S::router8, withTrunk8),
         toggle("head8", "Performance", "8-bit output head", "The output head as 8-bit rows.", "--head8",
                &S::head8),
         toggle("headScreen", "Performance", "Head screen",
@@ -282,11 +287,19 @@ void MistralSettingsPage::buildRows(Widget* page)
                "--prompt-t4x2", &S::promptT4x2, withTrunk4),
         toggle("promptMoe4", "Performance", "Prompt experts on FP4",
                "The prompt's routed experts on two-term FP4 rows.", "--prompt-moe4", &S::promptMoe4),
+        toggle("promptGdpc", "Performance", "Long prompts in blocks",
+               "Reads long prompts in blocks of 16 tokens: an estimated 3-6 % faster, the text slightly different, no "
+               "measurable loss. Default: off.",
+               "--prompt-gdpc", &S::promptGdpc),
         toggle("kv8", "Performance", "FP8 caches", "The attention caches in FP8: twice the context.", "--kv8",
                &S::kv8),
+        toggle("promptDsa8", "Performance", "8-bit prompt attention",
+               "Reads prompts with 8-bit attention: an estimated 2 % faster, the text slightly different, no "
+               "measurable loss. Only with FP8 caches. Default: off.",
+               "--prompt-dsa8", &S::promptDsa8, withKv8),
         toggle("kvPool", "Performance", "Shared attention cache",
-               "One cache for all requests: a long request may take what short ones leave, and more requests "
-               "fit. Same answers. Default: off.",
+               "One cache for all requests: a long request may take what short ones leave, more requests fit, and "
+               "newer servers keep more conversations than requests at once. Same answers. Default: off.",
                "--kv-pool", &S::kvPool),
         toggle("moeSparse", "Performance", "Sparse experts", "The experts' w2 over the hidden units in use.",
                "--moe-sparse", &S::moeSparse),
@@ -304,6 +317,10 @@ void MistralSettingsPage::buildRows(Widget* page)
         toggle("mtpAuto", "Performance", "MTP drafts as they pay",
                "Each round drafts only as many as their odds pay for; meant for 3 MTP drafts. Default: off.",
                "--mtp-auto", &S::mtpAuto, withMtp),
+        toggle("mtpSample", "Performance", "Sampled MTP drafts",
+               "With a temperature above 0 more drafts are kept: prose a little faster and just as good, but a seed "
+               "gives another text. Only with MTP drafts. Default: off.",
+               "--mtp-sample", &S::mtpSample, withMtp),
         number("copy", "Performance", "Copy drafts", "Drafts a round copied from the context; 0 off.", "--copy",
                &S::copy),
         toggle("copyWide", "Performance", "Wide copy rounds",

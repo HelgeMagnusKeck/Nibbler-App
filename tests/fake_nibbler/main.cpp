@@ -99,6 +99,10 @@
 //                                   names a host tier of 2 GiB, as the
 //                                   real one reads kept conversations
 //                                   back through one
+//   FAKE_NIBBLER_HELP=ngrambits     is the server's master of 2026-12-26:
+//                                   all of kvdisk's, and --ngram-bits N:
+//                                   8, 5 or 4, and 5 and 4 not together
+//                                   with --ngram-ssd, or it ends with 2
 //   FAKE_NIBBLER_STOP=ignore        that stage ignores the clean stop
 //                                   (its event is there, or SIGTERM is
 //                                   ignored), so only a kill ends it
@@ -138,6 +142,11 @@
 //                                   pool's, --kv-disk-dir DIR,
 //                                   --kv-disk-gib G, and the clean stop as
 //                                   kvdisk's
+//   FAKE_NIBBLER_HELP=nano-router8  is the Mistral 5 Nano server of
+//                                   2026-12-26 (fake-nano: router8): all
+//                                   of kvdisk's, and --router8,
+//                                   --prompt-gdpc, --prompt-dsa8 and
+//                                   --mtp-sample
 //   FAKE_NIBBLER_HELP=cascade       is the Nemotron Cascade-3 server 0.4.12
 //                                   (also where a file fake-cascade lies
 //                                   beside the program): the Qwen server's
@@ -311,7 +320,7 @@ int environmentNumber(const char* name, int fallback)
 // (without any picture option); 0.4.1 has all but --no-prompt-k4x2, --prompt-hc2 and --plan, 0.4.2 all but
 // --prompt-hc2 and --plan, 0.4.6 all but --prompt-slice-ms and --no-w4, 0.4.8 all but --no-w4.
 enum Since { kAlways, kVision, kImageFetch, kAfter030, kAfter041, kAfter042, kAfter046, kAfter048, kNewDefaults,
-             kKernelForms, kUltra, kCorpus, kAgents, kKvDisk };
+             kKernelForms, kUltra, kCorpus, kAgents, kKvDisk, kNgramBits };
 
 Since newest()
 {
@@ -342,6 +351,8 @@ Since newest()
         return kAgents;
     if (help && std::string(help) == "kvdisk")
         return kKvDisk;
+    if (help && std::string(help) == "ngrambits")
+        return kNgramBits;
     return kAfter048;
 }
 
@@ -394,6 +405,7 @@ constexpr Known kKnown[] = {
     { L"--image-fetch-private", false, kAgents },
     { L"--kv-disk-dir", true, kKvDisk },     { L"--kv-disk-gib", true, kKvDisk },
     { L"--kv-on-demand", false, kKvDisk },   { L"--no-kv-on-demand", false, kKvDisk },
+    { L"--ngram-bits", true, kNgramBits },
 };
 
 // The Mistral 5 Nano server's options, as its --help lists them.
@@ -444,11 +456,16 @@ constexpr Known kNanoPool[] = {
 constexpr Known kNanoKvDisk[] = {
     { L"--kv-disk-dir", true, kAlways },     { L"--kv-disk-gib", true, kAlways },
 };
+// And those of its build of 2026-12-26, besides the above.
+constexpr Known kNanoRouter8[] = {
+    { L"--router8", false, kAlways },        { L"--prompt-gdpc", false, kAlways },
+    { L"--prompt-dsa8", false, kAlways },    { L"--mtp-sample", false, kAlways },
+};
 
 // Which Mistral 5 Nano server it is, if one: FAKE_NIBBLER_HELP=nano,
 // nano-k8tma or nano-current, or a file fake-nano beside the program
 // (saying k8tma or current for the newer ones).
-enum class Nano { None, NoPlan, First, K8Tma, Current, Plan, Pool, KvDisk };
+enum class Nano { None, NoPlan, First, K8Tma, Current, Plan, Pool, KvDisk, Router8 };
 
 // The Nemotron Cascade-3 server's, all of its versions'.
 constexpr Known kCascade[] = {
@@ -546,6 +563,8 @@ Nano nanoKind()
             return Nano::Pool;
         if (help && std::string(help) == "nano-kvdisk")
             return Nano::KvDisk;
+        if (help && std::string(help) == "nano-router8")
+            return Nano::Router8;
         if (help && std::string(help) == "nano-noplan")
             return Nano::NoPlan;
 #ifdef _WIN32
@@ -570,6 +589,7 @@ Nano nanoKind()
         std::fclose(file);
         const std::string_view said(text, got);
         return said.starts_with("noplan")    ? Nano::NoPlan
+             : said.starts_with("router8")   ? Nano::Router8
              : said.starts_with("kvdisk")    ? Nano::KvDisk
              : said.starts_with("pool")      ? Nano::Pool
              : said.starts_with("plan")      ? Nano::Plan
@@ -632,6 +652,9 @@ const Known* known(const std::wstring& name)
                 return &option;
         for (const Known& option : kNanoKvDisk)
             if (name == option.name && nanoKind() >= Nano::KvDisk)
+                return &option;
+        for (const Known& option : kNanoRouter8)
+            if (name == option.name && nanoKind() >= Nano::Router8)
                 return &option;
         return nullptr;
     }
@@ -706,6 +729,14 @@ void nanoUsage()
             std::printf("  --kv-disk-dir DIR      Nano engine: keep the cached conversations across a restart: a clean stop writes\n"
                         "                         them to DIR, a later start reads one back when a request continues it\n"
                         "  --kv-disk-gib G        the most DIR holds, newest conversations first (default 8)\n");
+        // Worded as the real one's: each names the option it goes with.
+        if (nanoKind() >= Nano::Router8)
+            std::printf("  --router8              Nano engine, with --trunk8: the expert routers as 8-bit rows too\n"
+                        "  --prompt-gdpc          Nano engine: prompt chunks run the GDP layers' recurrence in chunks of 16 tokens\n"
+                        "  --prompt-dsa8          Nano engine, with --kv8 (nothing without it): prompt chunks run the attention on\n"
+                        "                         8-bit tensor cores\n"
+                        "  --mtp-sample           Nano engine, with --mtp N: drafts of sampled requests (temperature > 0) drawn\n"
+                        "                         from the draft head's distribution and tested against the model's\n");
         std::printf("Video is not served. The Qwen engine's options (--prompt-*, --host-cache-gib,\n"
                     "--qsa-key16, --tables-gpu, --kv-gib, --w4-file, --drafter-dir, --image-max-pixels) are\n"
                     "accepted and change nothing.\n");
@@ -935,6 +966,11 @@ void usage()
                     "  --kv-disk-gib G        the most DIR holds, newest conversations first (default 8)\n"
                     "  --kv-on-demand         the conversation cache takes GPU memory as conversations need it instead of its\n"
                     "                         whole size at start (the same tokens). Default off, --no-kv-on-demand\n");
+    if (newest() >= kNgramBits)
+        std::printf("  --ngram-bits N         keep the n-gram table in 5 or 4 bits, 13.1 or 10.7 instead of 19.1 GiB of pinned\n"
+                    "                         Windows RAM or, with --tables-gpu, of the GPU share, at the same speed; the text\n"
+                    "                         changes slightly. Default 8, the table as it is in the files; 5 and 4 not\n"
+                    "                         together with --ngram-ssd\n");
     std::printf("  --fake-speed T       fake: tokens written per second per request (150)\n");
 }
 
@@ -1298,6 +1334,7 @@ int run(int argc, wchar_t** argv)
         bool tablesGpu = false;
         bool ngramSsd = false;
         double ngramCacheMib = 1024;
+        int ngramBits = 8;
         int snapshots = -1;
         double kvGib = 0;
         double hostCacheGib = 0;
@@ -1390,6 +1427,14 @@ int run(int argc, wchar_t** argv)
                 return 2;
             }
         }
+        else if (name == L"--ngram-bits") {
+            memory.ngramBits = static_cast<int>(std::wcstol(value.c_str(), nullptr, 10));
+            // As the real one: no other number of bits.
+            if (memory.ngramBits != 8 && memory.ngramBits != 5 && memory.ngramBits != 4) {
+                std::fprintf(stderr, "nibbler: --ngram-bits must be 8, 5 or 4, not %s\n", narrow(value).c_str());
+                return 2;
+            }
+        }
         else if (name == L"--ngram-cache-mib") {
             memory.ngramCacheMib = std::wcstod(value.c_str(), nullptr);
             // As the real one: checked with the other arguments.
@@ -1435,6 +1480,11 @@ int run(int argc, wchar_t** argv)
         }
     }
     options.slots = options.slots < 1 ? 1 : options.slots > 64 ? 64 : options.slots;
+    // As the real one: checked with the other arguments.
+    if (memory.ngramBits != 8 && memory.ngramSsd) {
+        std::fprintf(stderr, "nibbler: --ngram-bits %d and --ngram-ssd exclude each other\n", memory.ngramBits);
+        return 2;
+    }
 
     if (nanoKind() >= Nano::Plan && plan) {
         // The Nano server with a memory plan, in the Qwen server's JSON:
@@ -1622,7 +1672,8 @@ int run(int argc, wchar_t** argv)
         // unless set (49,344 tokens a GiB, twice with --kv8, 3 % fewer with
         // --qsa-key16) and the vision tower's 1.1 GiB with its picture
         // cache; pinned: tables 20 (on the GPU with --tables-gpu, named
-        // there as deviceTables; 19.07 of them on the SSD with --ngram-ssd),
+        // there as deviceTables; 19.07 of them on the SSD with --ngram-ssd,
+        // 5.96 or 8.34 fewer with --ngram-bits 5 or 4),
         // 32 snapshots of 74.4 MiB (or as many as --snapshots says), buffers
         // and the host tier; the n-gram page cache as hostNgramCache, by
         // servers that have the option.
@@ -1632,7 +1683,11 @@ int run(int argc, wchar_t** argv)
             + (memory.largeChunks ? 1.0 : 0.0);
         const double vision = memory.vision ? 1.1 + memory.imageCacheMib / 1024.0 : 0.0;
         const double weights = 16.0;
-        const double tables = memory.ngramSsd ? 20.0 - 19.07 : 20.0, buffers = 0.175;
+        const double notInMemory = memory.ngramSsd         ? 19.07
+                                 : memory.ngramBits == 5 ? 5.96
+                                 : memory.ngramBits == 4 ? 8.34
+                                                         : 0.0;
+        const double tables = 20.0 - notInMemory, buffers = 0.175;
         const int snapshotCount = memory.snapshots >= 0 ? memory.snapshots : 32;
         const double snapshots = snapshotCount * 74.4 / 1024.0;
         const double onDevice = memory.tablesGpu ? tables : 0.0;

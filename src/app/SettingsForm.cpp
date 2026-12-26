@@ -203,6 +203,7 @@ SettingsForm SettingsForm::fromSettings(const ServerSettings& s)
     form.tablesGpu = s.tablesGpu;
     form.ngramSsd = s.ngramSsd;
     form.ngramCacheMib = optionalText(s.ngramCacheMib);
+    form.ngramBits = s.ngramBits;
     form.w4 = s.w4;
     form.w4File = s.w4File;
     form.promptK8 = s.promptK8;
@@ -275,6 +276,7 @@ bool SettingsForm::isDefault(SettingsField field) const
     case SettingsField::TablesGpu: return !tablesGpu;
     case SettingsField::NgramSsd: return ngramSsd == d.ngramSsd;
     case SettingsField::NgramCacheMib: return trimmed(ngramCacheMib).empty();
+    case SettingsField::NgramBits: return ngramBits == d.ngramBits;
     case SettingsField::W4: return w4 == d.w4;
     case SettingsField::W4File: return unquoted(w4File).empty();
     case SettingsField::PromptK8: return promptK8.empty();
@@ -339,6 +341,7 @@ void SettingsForm::resetField(SettingsField field)
     case SettingsField::TablesGpu: setTablesGpu(false); break;
     case SettingsField::NgramSsd: ngramSsd = d.ngramSsd; break;
     case SettingsField::NgramCacheMib: ngramCacheMib.clear(); break;
+    case SettingsField::NgramBits: ngramBits = d.ngramBits; break;
     case SettingsField::W4: w4 = d.w4; break;
     case SettingsField::W4File: w4File.clear(); break;
     case SettingsField::PromptK8: promptK8.clear(); break;
@@ -508,6 +511,7 @@ std::string SettingsForm::problem(SettingsField field, const SideFileCheck& side
     case SettingsField::QsaKey16:
     case SettingsField::TablesGpu:
     case SettingsField::NgramSsd:
+    case SettingsField::NgramBits:
     case SettingsField::W4:
     case SettingsField::PromptSliceMs:
     case SettingsField::AgentSliceMs:
@@ -644,6 +648,7 @@ ServerSettings SettingsForm::toSettings(const ServerSettings& base) const
         s.ngramCacheMib.reset();
     else if (inRange(ngramCacheMib, L::kNgramCacheMibMin, L::kNgramCacheMibMax))
         s.ngramCacheMib = static_cast<int>(*wholeNumber(ngramCacheMib));
+    s.ngramBits = ngramSsd ? L::kNgramBitsDefault : ngramBits;
     s.newDefaults = newDefaults;
     s.promptSliceMs = sliceOf(promptSlices, promptSliceMs);
     s.agentSliceMs = sliceOf(agentSlices, agentSliceMs);
@@ -685,6 +690,7 @@ const char* SettingsForm::optionOf(SettingsField field)
     case SettingsField::TablesGpu: return "--tables-gpu";
     case SettingsField::NgramSsd: return "--ngram-ssd";
     case SettingsField::NgramCacheMib: return "--ngram-cache-mib";
+    case SettingsField::NgramBits: return "--ngram-bits";
     case SettingsField::W4: return "--no-w4";
     case SettingsField::PromptSliceMs: return "--prompt-slice-ms";
     case SettingsField::AgentSliceMs: return "--agent-slice-ms";
@@ -701,7 +707,7 @@ const std::vector<SettingsField>& SettingsForm::allFields()
         SettingsField::Slots,          SettingsField::KvGib,        SettingsField::KvOnDemand,
         SettingsField::Snapshots,
         SettingsField::TablesGpu,      SettingsField::NgramSsd,     SettingsField::NgramCacheMib,
-        SettingsField::W4,             SettingsField::W4File,
+        SettingsField::NgramBits,      SettingsField::W4,           SettingsField::W4File,
         SettingsField::PromptK8,       SettingsField::PromptChunk,  SettingsField::Kv8,
         SettingsField::PromptK8Min,    SettingsField::CopyWide,     SettingsField::SnapStride,
         SettingsField::HostCacheGib,   SettingsField::KvDisk,       SettingsField::KvDiskGib,

@@ -152,6 +152,13 @@ const std::string kHelpNewest = kHelp048
       "                         default off)\n"
       "  --ngram-cache-mib N    with --ngram-ssd: the page cache in MiB (default 1024)\n";
 
+// A server with the n-gram table in fewer bits (from 2026-12-26).
+const std::string kHelpNgramBits = kHelpNewest
+    + "  --ngram-bits N         keep the n-gram table in 5 or 4 bits, 13.1 or 10.7 instead of 19.1 GiB of pinned\n"
+      "                         Windows RAM or, with --tables-gpu, of the GPU share, at the same speed; the text changes\n"
+      "                         slightly. Default 8, the table as it is in the files; 5 and 4 not together with\n"
+      "                         --ngram-ssd\n";
+
 // A server with the newer defaults (after 0.4.8, the server's master of
 // 2026-12-20): the same options, the 8-bit cache, the prompt options, the
 // wide rounds, the snapshot stride and the index copy on by default, their
@@ -948,6 +955,56 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsPassedOnlyWhenOnAndTaken)
     }
     // Nor before the server has said what it takes.
     NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, on, ServerOptions()), "--ngram-ssd"));
+}
+
+// The n-gram table in 5 or 4 bits: --ngram-bits with the number, only to a
+// server that lists it; nothing at 8, the server's own, and nothing with
+// the table on the SSD, which the server refuses beside it.
+NIBBLER_TEST_CASE(theNgramTablesBitsArePassedOnlyWhereTakenAndNotWithTheSsd)
+{
+    const ServerLayout layout("C:/N");
+    const ServerOptions takes = ServerOptions::parseHelp(kHelpNgramBits);
+    NIBBLER_VERIFY(takes.supports("--ngram-bits"));
+    NIBBLER_COMPARE(takes.flags.size(), everything().flags.size() + 1);
+
+    ServerSettings s;
+    NIBBLER_COMPARE(s.ngramBits, 8);
+    NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, takes), "--ngram-bits"));
+    NIBBLER_VERIFY(ServerCommand::leftOut(s, everything()).empty());
+
+    for (const int bits : { 5, 4 }) {
+        NIBBLER_DATA_ROW(std::to_string(bits));
+        s = ServerSettings();
+        s.ngramBits = bits;
+        const std::vector<std::string> args = ServerCommand::arguments(layout, s, takes);
+        NIBBLER_COMPARE(countOf(args, "--ngram-bits"), 1);
+        NIBBLER_COMPARE(valueOf(args, "--ngram-bits"), std::to_string(bits));
+        // Ultra mode is no part of it.
+        NIBBLER_VERIFY(!has(args, "--ultra"));
+        NIBBLER_VERIFY(ServerCommand::commandLine(layout, s, takes).find(" --ngram-bits " + std::to_string(bits))
+                       != std::string::npos);
+        NIBBLER_VERIFY(ServerCommand::leftOut(s, takes).empty());
+
+        // With the tables in the GPU's share too.
+        s.tablesGpu = true;
+        NIBBLER_COMPARE(valueOf(ServerCommand::arguments(layout, s, takes), "--ngram-bits"), std::to_string(bits));
+
+        // An older server is told nothing, and the start says so.
+        for (const ServerOptions& older : { everything(), installed048(), installed030() }) {
+            NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, older), "--ngram-bits"));
+            const std::vector<std::string> left = ServerCommand::leftOut(s, older);
+            NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--ngram-bits") != left.end());
+        }
+        // Nor before the server has said what it takes.
+        NIBBLER_VERIFY(!has(ServerCommand::arguments(layout, s, ServerOptions()), "--ngram-bits"));
+
+        // On the SSD: that switch alone, and nothing said to be left out.
+        s.ngramSsd = true;
+        const std::vector<std::string> ssd = ServerCommand::arguments(layout, s, takes);
+        NIBBLER_VERIFY(has(ssd, "--ngram-ssd"));
+        NIBBLER_VERIFY(!has(ssd, "--ngram-bits"));
+        NIBBLER_VERIFY(ServerCommand::leftOut(s, takes).empty());
+    }
 }
 
 // The kernel forms of 2026-12-21 and the scale codes: the servers that
@@ -1851,6 +1908,24 @@ NIBBLER_TEST_CASE(theServerIsAskedWhatItTakes)
                     0);
     NIBBLER_COMPARE(exitOf("agents", { "--plan", "--kv-disk-dir", dir.path() + "/kv" }), 2);
     NIBBLER_COMPARE(exitOf("agents", { "--plan", "--kv-on-demand" }), 2);
+
+    // The master of 2026-12-26: the n-gram table in 5 or 4 bits, refused
+    // with the table on the SSD and by the servers before.
+    setVariable("FAKE_NIBBLER_HELP", "ngrambits");
+    const ServerOptions withBits = ServerOptions::probe(exe, &why);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(withBits.known);
+    NIBBLER_VERIFY(withBits.supports("--ngram-bits"));
+    NIBBLER_VERIFY(!withKvDisk.supports("--ngram-bits"));
+    NIBBLER_COMPARE(withBits.flags.size(), withKvDisk.flags.size() + 1);
+    for (const char* bits : { "8", "5", "4" }) {
+        NIBBLER_DATA_ROW(bits);
+        NIBBLER_COMPARE(exitOf("ngrambits", { "--plan", "--ngram-bits", bits }), 0);
+    }
+    NIBBLER_COMPARE(exitOf("ngrambits", { "--plan", "--ngram-bits", "6" }), 2);
+    NIBBLER_COMPARE(exitOf("ngrambits", { "--plan", "--ngram-bits", "5", "--ngram-ssd" }), 2);
+    NIBBLER_COMPARE(exitOf("ngrambits", { "--plan", "--ngram-bits", "8", "--ngram-ssd" }), 0);
+    NIBBLER_COMPARE(exitOf("kvdisk", { "--plan", "--ngram-bits", "5" }), 2);
 
     // 0.4.7 and 0.4.8: all but the side file's switch and the n-gram table
     // on the SSD.

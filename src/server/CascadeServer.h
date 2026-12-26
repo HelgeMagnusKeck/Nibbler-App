@@ -45,8 +45,9 @@ inline constexpr int kHostCacheGibMax = 64;
 inline constexpr int kPromptChunkMin = 64;
 inline constexpr int kPromptChunkMax = 16384;
 inline constexpr int kWarmHoldMax = 3600;
-// The rows a wide copy round checks at the most.
-inline constexpr int kCopyWideRows = 64;
+// The rows a wide copy round checks at the most: what each machine's server
+// takes. An older one for the N1X takes 64 and says so in its log.
+inline constexpr int kCopyWideRows = Machine::kX64 ? 256 : 128;
 // Its vocabulary, which a draft model must share.
 inline constexpr int kVocabulary = 131072;
 // A start takes seconds from a fast disk, minutes from a slow one.

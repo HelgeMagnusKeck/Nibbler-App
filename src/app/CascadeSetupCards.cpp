@@ -654,8 +654,8 @@ void CascadeSetupCards::runQueued()
 
 bool CascadeSetupCards::draftShown() const
 {
-    // Not on x64, where it writes no faster and takes the GPU's memory from
-    // the model. Until the server is known, it is taken for one that has it.
+    // Not on x64, where it helps thinking alone and slows rewrites and edits:
+    // the settings page has it. Until the server is known, it is taken for one that has it.
     return !Machine::kX64
         && (!serverOk() || !m_probe.options.known || m_probe.options.supports(CascadeFlags::kDrafterDir));
 }

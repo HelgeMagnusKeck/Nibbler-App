@@ -79,6 +79,7 @@ std::string MistralSettings::toJson() const
     put(out, "listen", listen, d.listen);
     put(out, "apiKey", apiKey, d.apiKey);
     put(out, "trunk8", trunk8, d.trunk8);
+    put(out, "router8", router8, d.router8);
     put(out, "head8", head8, d.head8);
     put(out, "headScreen", headScreen, d.headScreen);
     put(out, "trunk4", trunk4, d.trunk4);
@@ -87,11 +88,14 @@ std::string MistralSettings::toJson() const
     put(out, "promptT4x2", promptT4x2, d.promptT4x2);
     put(out, "promptA8", promptA8, d.promptA8);
     put(out, "promptMoe4", promptMoe4, d.promptMoe4);
+    put(out, "promptGdpc", promptGdpc, d.promptGdpc);
     put(out, "kv8", kv8, d.kv8);
+    put(out, "promptDsa8", promptDsa8, d.promptDsa8);
     put(out, "moeSparse", moeSparse, d.moeSparse);
     put(out, "mtp", mtp, d.mtp);
     put(out, "mtpHot", mtpHot, d.mtpHot);
     put(out, "mtpAuto", mtpAuto, d.mtpAuto);
+    put(out, "mtpSample", mtpSample, d.mtpSample);
     put(out, "copy", copy, d.copy);
     put(out, "copyWide", copyWide, d.copyWide);
     put(out, "copyCorpusMib", copyCorpusMib, d.copyCorpusMib);
@@ -144,6 +148,7 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("listen", s.listen);
     r.read("apiKey", s.apiKey);
     r.read("trunk8", s.trunk8);
+    r.read("router8", s.router8);
     r.read("head8", s.head8);
     r.read("headScreen", s.headScreen);
     r.read("trunk4", s.trunk4);
@@ -152,11 +157,14 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("promptT4x2", s.promptT4x2);
     r.read("promptA8", s.promptA8);
     r.read("promptMoe4", s.promptMoe4);
+    r.read("promptGdpc", s.promptGdpc);
     r.read("kv8", s.kv8);
+    r.read("promptDsa8", s.promptDsa8);
     r.read("moeSparse", s.moeSparse);
     r.read("mtp", s.mtp);
     r.read("mtpHot", s.mtpHot);
     r.read("mtpAuto", s.mtpAuto);
+    r.read("mtpSample", s.mtpSample);
     r.read("copy", s.copy);
     r.read("copyWide", s.copyWide);
     r.read("copyCorpusMib", s.copyCorpusMib);
@@ -336,6 +344,8 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--api-key", { forLog ? std::string("(hidden)") : s.apiKey });
     if (s.trunk8)
         add("--trunk8");
+    if (s.trunk8 && s.router8)
+        add("--router8");
     if (s.head8)
         add("--head8");
     if (s.head8 && s.headScreen)
@@ -357,6 +367,8 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--mtp-hot", { std::to_string(s.mtpHot) });
     if (s.mtp > 0 && s.mtpAuto)
         add("--mtp-auto");
+    if (s.mtp > 0 && s.mtpSample)
+        add("--mtp-sample");
     if (s.copy > 0)
         add("--copy", { std::to_string(s.copy) });
     if (s.copyWide && s.copy >= MistralLimits::kCopyWideMinCopy)
@@ -384,8 +396,12 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--prompt-moe4");
     if (s.trunk4 && s.promptT4x2)
         add("--prompt-t4x2");
+    if (s.promptGdpc)
+        add("--prompt-gdpc");
     if (s.kv8)
         add("--kv8");
+    if (s.kv8 && s.promptDsa8)
+        add("--prompt-dsa8");
     if (s.kvPool)
         add("--kv-pool");
     if (s.moeSparse)

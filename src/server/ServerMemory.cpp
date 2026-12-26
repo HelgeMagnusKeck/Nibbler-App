@@ -34,8 +34,10 @@ constexpr double kMiB = 1024.0 * 1024.0;
 
 // The server 0.4.2's needs (ServerMemory::need()).
 constexpr double kTablesBytes = 20.26 * kGiB;
-// Of them the n-gram table, which --ngram-ssd leaves on the SSD.
+// Of them the n-gram table, which --ngram-ssd leaves on the SSD, and the
+// bytes of one of its rows as in the files and with --ngram-bits 5 and 4.
 constexpr double kNgramTableBytes = 19.07 * kGiB;
+constexpr double kNgramRowBytes = 128, kNgramRowBytes5 = 88, kNgramRowBytes4 = 72;
 constexpr double kSnapshotBytes = 74.4 * kMiB;
 constexpr double kBuffersBytes = 160 * kMiB;
 constexpr double kWeightsBytes = 21.69 * kGiB;
@@ -144,6 +146,17 @@ const Json& member(const Json& object, const char* key)
     return it != object.end() ? *it : none;
 }
 
+// What the settings leave in memory of the n-gram table.
+double ngramTableBytes(const ServerSettings& settings)
+{
+    if (settings.ngramSsd)
+        return 0.0;
+    const double row = settings.ngramBits == 5 ? kNgramRowBytes5
+                     : settings.ngramBits == 4 ? kNgramRowBytes4
+                                               : kNgramRowBytes;
+    return kNgramTableBytes * row / kNgramRowBytes;
+}
+
 } // namespace
 
 ServerNeed need(const ServerSettings& settings, int snapshots)
@@ -152,7 +165,7 @@ ServerNeed need(const ServerSettings& settings, int snapshots)
     const double history = 4.0 * std::max(1, settings.slots) * static_cast<double>(std::max(0, settings.ctx));
     // Resume points set in the settings are what the server takes.
     const int resumePoints = std::max(0, settings.snapshots.value_or(snapshots));
-    const double tables = kTablesBytes - (settings.ngramSsd ? kNgramTableBytes : 0.0);
+    const double tables = kTablesBytes - kNgramTableBytes + ngramTableBytes(settings);
     const double pinnedTables = settings.tablesGpu ? 0.0 : tables;
     out.pinnedBytes = pinnedTables + resumePoints * kSnapshotBytes + kBuffersBytes + history;
     const double cache = settings.kvGib > 0 ? settings.kvGib * kGiB : kLeastCacheBytes;

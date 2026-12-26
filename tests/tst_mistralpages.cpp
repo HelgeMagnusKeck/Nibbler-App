@@ -2402,6 +2402,76 @@ NIBBLER_TEST_CASE(theKeptConversationsFollowTheServerAndTheCache)
     }
 }
 
+// The switches of 2026-12-26: off where the server does not take them (the
+// kvdisk stand-in, 0.4.16's options); with one that does, the routers
+// follow the 8-bit trunk, the 8-bit prompt attention the FP8 caches and the
+// sampled drafts the MTP drafts, and the prompt in blocks nothing. Saved,
+// shown again as kept, off with a reset.
+NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsFollowTheirSwitches)
+{
+    NIBBLER_NEEDS_ALL_SERVERS();
+    const std::vector<std::pair<std::string, std::string>> rows = { { "router8", "--router8" },
+                                                                    { "promptGdpc", "--prompt-gdpc" },
+                                                                    { "promptDsa8", "--prompt-dsa8" },
+                                                                    { "mtpSample", "--mtp-sample" } };
+    for (const char* kind : { "kvdisk", "router8" }) {
+        NIBBLER_DATA_ROW(kind);
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        two.setUpMistral();
+        writeText(two.nanoFolder + "/bin/fake-nano", kind);
+        two.settings.server()->setServerKind("mistral");
+        ServerController controller(two.settings.server());
+        MistralSettingsPage page(&controller);
+        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+        const bool newer = std::string(kind) == "router8";
+        for (const auto& [field, flag] : rows) {
+            NIBBLER_VERIFY(page.hasRow(field));
+            NIBBLER_COMPARE(page.rowEnabled(field), newer);
+            if (newer)
+                NIBBLER_VERIFY(page.rowLine(field).ends_with(" Default: off."));
+            else
+                NIBBLER_COMPARE(page.rowLine(field), "This server does not take " + flag + ".");
+        }
+        if (!newer)
+            continue;
+        NIBBLER_VERIFY(!page.form().router8 && !page.form().promptGdpc && !page.form().promptDsa8
+                       && !page.form().mtpSample);
+
+        // Each with its own switch alone.
+        const auto enabled = [&] {
+            std::string out;
+            for (const auto& row : rows)
+                if (page.rowEnabled(row.first))
+                    out += (out.empty() ? "" : " ") + row.first;
+            return out;
+        };
+        page.switchTo("trunk8", false);
+        NIBBLER_COMPARE(enabled(), std::string("promptGdpc promptDsa8 mtpSample"));
+        page.switchTo("trunk8", true);
+        page.switchTo("kv8", false);
+        NIBBLER_COMPARE(enabled(), std::string("router8 promptGdpc mtpSample"));
+        page.switchTo("kv8", true);
+        page.typeInto("mtp", "0");
+        NIBBLER_COMPARE(enabled(), std::string("router8 promptGdpc promptDsa8"));
+        page.typeInto("mtp", "1");
+        NIBBLER_COMPARE(enabled(), std::string("router8 promptGdpc promptDsa8 mtpSample"));
+        NIBBLER_VERIFY(!page.canSave());
+
+        for (const auto& row : rows)
+            page.switchTo(row.first, true);
+        NIBBLER_VERIFY(page.canSave());
+        NIBBLER_VERIFY(page.save());
+        const MistralSettings kept = controller.mistralSettings();
+        NIBBLER_VERIFY(kept.router8 && kept.promptGdpc && kept.promptDsa8 && kept.mtpSample);
+        page.reload();
+        NIBBLER_VERIFY(page.form() == kept);
+        page.resetToDefaults();
+        NIBBLER_VERIFY(!page.form().router8 && !page.form().promptGdpc && !page.form().promptDsa8
+                       && !page.form().mtpSample);
+    }
+}
+
 // The info bar at the top of the Mistral server's page: nothing while
 // there is nothing to say -- no server and nothing saved, or the server
 // running on what is saved -- "Saved" after a save with no server
@@ -2786,14 +2856,12 @@ NIBBLER_TEST_CASE(theCascadePageSaysWhereTheSettingsDoNotFit)
 static bool notHere(const std::string& field)
 {
     return Machine::kX64
-        && (field == "slots" || field == "copyWide" || field == "drafter" || field == "drafterDir"
-            || field == "prompt4bit");
+        && (field == "slots" || field == "prompt4bit");
 }
 
 // The settings that do something on this machine alone: on x64, where one
-// request runs at a time, no requests at once, no draft model, no wide
-// rounds, no 4-bit prompt path, though the server lists them all; and what
-// is kept of them stays through a save.
+// request runs at a time, no requests at once and no 4-bit prompt path,
+// though the server lists them; and what is kept stays through a save.
 NIBBLER_TEST_CASE(theCascadePageHasThisMachinesSettings)
 {
     TwoServers two;
@@ -2977,7 +3045,6 @@ NIBBLER_TEST_CASE(theCascadePageOffersRequestsAtOnceWhereTheServerDoes)
 // vouched for.
 NIBBLER_TEST_CASE(theDraftModelsButtonDownloadsItAndTurnsItOn)
 {
-    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.setUpCascade("draft"));
@@ -3054,7 +3121,6 @@ NIBBLER_TEST_CASE(theDraftModelsButtonDownloadsItAndTurnsItOn)
 // where it is, nothing downloaded or copied.
 NIBBLER_TEST_CASE(aDraftModelBesideTheCheckpointIsUsedWhereItIs)
 {
-    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.setUpCascade("draft"));
@@ -3082,7 +3148,6 @@ NIBBLER_TEST_CASE(aDraftModelBesideTheCheckpointIsUsedWhereItIs)
 // was, why under the row, and the button again.
 NIBBLER_TEST_CASE(aDraftModelWithTheWrongHashIsNotKept)
 {
-    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.setUpCascade("draft"));
@@ -3107,7 +3172,6 @@ NIBBLER_TEST_CASE(aDraftModelWithTheWrongHashIsNotKept)
 // defaults; and a setting of a newer application stays as well.
 NIBBLER_TEST_CASE(theCascadePagesSpeedOptions)
 {
-    NIBBLER_NEEDS_N1X_OPTIONS();
     TwoServers two;
     NIBBLER_VERIFY(two.ready);
     NIBBLER_VERIFY(two.setUpCascade("draft"));
@@ -3119,6 +3183,8 @@ NIBBLER_TEST_CASE(theCascadePagesSpeedOptions)
     CascadeSettingsPage page(&controller, nullptr, &window);
     NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
     NIBBLER_VERIFY(page.rowEnabled("copyWide"));
+    NIBBLER_VERIFY(contains(page.rowLine("copyWide"), Machine::kX64 ? "up to 256 tokens" : "up to 128 tokens"));
+    NIBBLER_VERIFY(contains(page.rowLine("drafter"), Machine::kX64 ? "rewrites and edits 6-7 % slower" : "RTX Spark"));
     page.switchTo("copyDrafts", false);
     NIBBLER_VERIFY(!page.rowEnabled("copyWide"));
     page.switchTo("copyDrafts", true);

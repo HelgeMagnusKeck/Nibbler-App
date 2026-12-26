@@ -629,6 +629,33 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsAPlanOfItsOwn)
     }
 }
 
+// The bits the n-gram table is kept in are part of what a plan is had for.
+NIBBLER_TEST_CASE(theNgramTablesBitsAreAPlanOfTheirOwn)
+{
+    FakeRunner fake;
+    fake.answer = [](const ServerSettings& settings) {
+        MemoryPlan plan = parsed(kPlanOk);
+        plan.pinnedTablesBytes = settings.ngramBits;
+        return plan;
+    };
+    for (const int bits : { 5, 4 }) {
+        NIBBLER_DATA_ROW(std::to_string(bits));
+        fake.calls->store(0);
+        MemoryPreview preview;
+        preview.setDelayMs(10);
+        MemoryPreview::Request request;
+        request.options = ServerOptions::parseHelp("  --plan\n  --ngram-ssd\n  --ngram-bits N\n");
+        request.form.ngramBits = bits;
+        request.run = fake.runner();
+        preview.request(request);
+        NIBBLER_VERIFY(waitFor([&] { return !preview.busy(); }));
+        NIBBLER_COMPARE(fake.calls->load(), 2);
+        NIBBLER_VERIFY(preview.formPlan() && preview.savedPlan());
+        NIBBLER_COMPARE(preview.formPlan()->pinnedTablesBytes, static_cast<double>(bits));
+        NIBBLER_COMPARE(preview.savedPlan()->pinnedTablesBytes, 8.0);
+    }
+}
+
 // The kept conversations' folder (read back through a host tier), its
 // size and the cache on demand are part of what a plan is had for: a form
 // that differs from the saved settings in one of them alone is a plan of

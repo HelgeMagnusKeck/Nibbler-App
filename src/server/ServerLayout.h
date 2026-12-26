@@ -284,6 +284,14 @@ struct ServerSettings {
     // only with ngramSsd); empty for the server's own
     // (ServerLimits::kNgramCacheMibDefault).
     std::optional<int> ngramCacheMib;
+    // The bits the n-gram table is kept in (ngramBits, --ngram-bits;
+    // servers from 2026-12-26), one of ServerLimits::kNgramBits: 8, the
+    // table as it is in the checkpoint's files, passed as no option; 5 or 4
+    // take 13.1 or 10.7 GiB instead of 19.1, pinned or with tablesGpu in
+    // the GPU's share, at the same speed, and change the text slightly.
+    // The server refuses 5 and 4 together with ngramSsd: with it they are
+    // neither passed nor written.
+    int ngramBits = 8;
     // Ultra mode (ultra, --ultra; the server's master of 2026-12-22, after
     // 0.4.11): speed levers that change the written text a little -- a
     // drafted token among the model's most likely ones is kept where the
@@ -425,6 +433,10 @@ inline constexpr int kPromptSliceMsMax = 60000;
 inline constexpr int kNgramCacheMibMin = 64;
 inline constexpr int kNgramCacheMibMax = 65536;
 inline constexpr int kNgramCacheMibDefault = 1024;
+// The bits the server keeps the n-gram table in (--ngram-bits): as it is
+// in the files, its default, first.
+inline constexpr std::array<int, 3> kNgramBits { 8, 5, 4 };
+inline constexpr int kNgramBitsDefault = kNgramBits[0];
 // The copy corpus in MiB: the server takes 0 (off) to 4096.
 inline constexpr int kCopyCorpusMibMax = 4096;
 // The folder of conversations kept across a restart, in GiB: the server's

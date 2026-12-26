@@ -17,8 +17,8 @@
             NIBBLER_SKIP("this build has one server");                                                               \
     } while (false)
 
-// About a setting the Cascade server's page leaves out on x64: the draft
-// model, requests at once, the 4-bit prompt path, the wide rounds.
+// About what the Cascade server's page and setup leave out on x64: requests
+// at once, the 4-bit prompt path, the setup's tick for the draft model.
 #define NIBBLER_NEEDS_N1X_OPTIONS()                                                                                  \
     do {                                                                                                             \
         if constexpr (nibbler::Machine::kX64)                                                                        \

@@ -186,6 +186,10 @@ std::vector<Argument> build(const ServerLayout& layout, const ServerSettings& s,
         flag("--ngram-ssd");
         if (s.ngramCacheMib && *s.ngramCacheMib != ServerLimits::kNgramCacheMibDefault)
             add("--ngram-cache-mib", std::to_string(*s.ngramCacheMib));
+    } else if (s.ngramBits != ServerLimits::kNgramBitsDefault) {
+        // The server refuses the two together: the table on the SSD stays
+        // as it is in the files.
+        add("--ngram-bits", std::to_string(s.ngramBits));
     }
     // Ultra mode where the server takes it (its master of 2026-12-22,
     // after 0.4.11), and after it each of its parts turned off; the parts
@@ -366,7 +370,8 @@ std::vector<std::string> leftOut(const ServerSettings& settings, const ServerOpt
     for (const char* flag :
          { "--alias", "--allowed-host", "--answer-room", "--api-key", "--copy-wide", "--ctx", "--host",
            "--host-cache-gib", "--image-cache-mib", "--image-max-pixels", "--kv-gib", "--kv8", "--model-dir",
-           "--models", "--ngram-cache-mib", "--ngram-ssd", "--no-image-fetch", "--no-vision", "--no-w4", "--port",
+           "--models", "--ngram-bits", "--ngram-cache-mib", "--ngram-ssd", "--no-image-fetch", "--no-vision",
+           "--no-w4", "--port",
            "--prompt-chunk", "--prompt-k8-min", "--prompt-slice-ms", "--qsa-key16", "--slots", "--snap-stride",
            "--snapshots", "--tables-gpu", "--thinking-loop", "--trusted-origin", "--w4-file", "--ultra",
            "--copy-corpus", "--image-fetch-private", "--unknown-calls-as-text", "--agent-slice-ms",

@@ -9,16 +9,16 @@ two versions: one for RTX Spark PCs (Windows on Arm) and one for x64 laptops wit
 Cascade-3 only. It sets up the Nibbler servers and the models you choose for you: **[Nibbler](https://github.com/HelgeMagnusKeck/Nibbler)** for
 Qwen4-35B-A3B, **[Nibbler for Mistral 5 Nano](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano)** for
 Mistral 5 Nano, **[Nibbler-Cascade](https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B)** for
-Nemotron Cascade-3 (a preview, Windows only so far), or several of them. It loads and unloads a model with one click,
+Nemotron Cascade-3 (a preview), or several of them. It loads and unloads a model with one click,
 switches between them, shows how fast each runs, and lets you change every setting without ever opening a config file.
 The app runs no AI itself. The servers do the work, entirely on your own computer: an RTX Spark laptop or an RTX 4070
 laptop under Windows, or a DGX Spark under Linux.
 
 Nibbler is made for coding agents. On the Surface Laptop Ultra, Qwen4-35B-A3B writes new code at up to about 270
 tokens a second (a token is a piece of a word) and rewrites a file at up to 1,382; Mistral 5 Nano, a larger model
-(95B weights, 7B active per token), writes new code at up to about 135 and rewrites a file at up to 452; Nemotron
+(95B weights, 7B active per token), writes new code at up to about 135 and rewrites a file at up to 479; Nemotron
 Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewrites a file at about 870
-([Speed](#speed)). The app itself is light: the Windows installer is under 5 MB, the Linux archive about 3 MB, and there is no browser inside.
+([Speed](#speed)). The app itself is light: the Windows installer is about 5 MB, the Linux archive about 3 MB, and there is no browser inside.
 
 **To start,** check [What you need](#what-you-need), then follow [Getting started](#getting-started).
 
@@ -31,7 +31,7 @@ Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewr
 
 <p align="center"><b>Mistral 5 Nano</b> · <a href="https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano">Nibbler for Mistral 5 Nano</a></p>
 <p align="center">
-  <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, the best of server 0.4.8 with its fastest options, server 0.4.11, server 0.4.13 with the Nibbler App's options and its fastest options, and 0.4.14 with the App's fastest options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 452 tok/s, editing a file 245, new code with one request 134, 32 requests at once 531 in total (332 with 8), prefill 6,281 tok/s at 8K tokens (5,102 at 128K), mean of 15 writing tests 186 (prose 145). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 221,184 tokens for each of 8 slots." width="100%">
+  <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, the best of servers 0.4.14 and 0.4.17 with the Nibbler App's fastest options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 479 tok/s, editing a file 245, new code with one request 134, 32 requests at once 615 in total (361 with 8), prefill 6,966 tok/s at 8K tokens (5,640 at 128K), mean of 15 writing tests 186 (prose 145). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 221,184 tokens for each of 8 slots." width="100%">
   <br><sub>All figures with Ultra mode off (quality gate on).</sub>
 </p>
 
@@ -149,7 +149,7 @@ Linux on the DGX Spark. Nemotron Cascade-3 also runs on an x64 laptop with an **
 it needs a **64 GB GPU share** on a 128 GB RTX Spark PC; a 64 GB PC is too small for it. There is no
 memory check in its setup yet.
 
-**For Nemotron Cascade-3** (a preview; Windows only so far, there is no Linux package of its server): on an RTX Spark PC about
+**For Nemotron Cascade-3** (a preview; its Linux package has not run on a real DGX Spark yet): on an RTX Spark PC about
 20 GB of the GPU's share with the default 256K context, more with several requests at once; on x64 the laptop above. It reads
 text only, no pictures.
 
@@ -263,20 +263,21 @@ are on the server's [Benchmarks](https://github.com/HelgeMagnusKeck/Nibbler/blob
 ### Mistral 5 Nano
 
 The same tests on the same laptop with a 64 GB GPU share, in tokens per second: server 0.4.13 with the options the app
-sets by default, and with its fastest options (the 4-bit trunk, a little less exact, whose calibrated side file the app
-downloads where the 4-bit trunk is chosen, in the setup or on the Model page; 3 MTP drafts as they pay; wide copy
-rounds); and 0.4.14 with the fastest options and the shared KV pool, 7 requests at once. No
-other engine has been measured with this model yet.
+sets by default; 0.4.14 with its fastest options (the 4-bit trunk, a little less exact, whose calibrated side file the
+app downloads where the 4-bit trunk is chosen, in the setup or on the Model page; 3 MTP drafts as they pay; wide copy
+rounds) and the shared attention cache; and 0.4.17 with these and its four new switches on, one run each. No other
+engine has been measured with this model yet.
 
-| Test (C++ / C# / JS) | The app's default options | Its fastest options | Development build |
+| Test (C++ / C# / JS) | The app's default options (0.4.13) | Its fastest options (0.4.14) | With the new switches (0.4.17) |
 | --- | ---: | ---: | ---: |
-| Write new code | 87-90 | 117-122 | 129-134 |
-| Rewrite a whole file | 212-391 | 233-407 | 282-452 |
-| Edit a file as an agent does | 116-208 | 149-224 | 172-245 |
-| Mean of the 15 writing tests | 143 | 167 | 186 |
-| Write prose, mean of 6 | 107 | 145 | 145 |
-| Prefill: read a 4K to 128K-token prompt | 4,992-5,832 | 5,038-6,281 | 5,005-6,168 |
-| 1 / 2 / 4 / 8 requests at once, all together | 90 / 146 / 228 / 327 | 118 / 139 / 251 / 330 | 117 / 149 / 261 / 250 (7 slots) |
+| Write new code | 87-90 | 129-134 | 123-132 |
+| Rewrite a whole file | 212-391 | 282-452 | 269-479 |
+| Edit a file as an agent does | 116-208 | 172-245 | 160-219 |
+| Mean of the 15 writing tests | 143 | 186 | 184 |
+| Write prose, mean of 6 | 107 | 145 | 138 |
+| Prefill: read a 4K to 128K-token prompt | 4,992-5,832 | 5,005-6,168 | 5,640-6,966 |
+| 1 / 2 / 4 / 8 requests at once, all together | 90 / 146 / 228 / 327 | 117 / 149 / 261 / 250 (7 slots) | 142 / 206 / 294 / 361 |
+| 16 / 32 requests at once, all together | 426 / 531 | not measured | 472 / 615 |
 
 The server fits the context to its GPU memory: in a 64 GB share about 200K tokens per request with 8 requests at once
 (221K with the 4-bit trunk), the whole 256K with 6 and the fastest options. Longer prompts are refused. The details are
@@ -298,7 +299,7 @@ runs): with its default options, and with the optional draft model, which the ap
 
 The tests differ from the ones above, so the tables do not compare the models with each other. The details, and the speeds
 on an RTX 4070 laptop, are in
-[the server's benchmarks](https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B/blob/HEAD/BENCHMARKS.md).
+[the server's README](https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B#speed).
 
 ## Fast without shrinking the model
 

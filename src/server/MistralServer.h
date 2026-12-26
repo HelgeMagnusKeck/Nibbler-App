@@ -142,6 +142,10 @@ struct MistralSettings {
     // (--head8), and the 8-bit head screened by a 4-bit copy
     // (--head-screen, only with head8).
     bool trunk8 = true;
+    // The expert routers as 8-bit rows too (--router8, only with trunk8):
+    // a little faster, which experts are chosen changes slightly. Off by
+    // default.
+    bool router8 = false;
     bool head8 = true;
     bool headScreen = true;
     // The block linears as NVFP4 (--trunk4 GROUPS), their calibrated values
@@ -157,8 +161,16 @@ struct MistralSettings {
     int promptA8 = 2;
     // The prompt's routed experts on two-term FP4 rows (--prompt-moe4).
     bool promptMoe4 = true;
+    // The recurrence of the prompt's linear-attention layers in blocks of
+    // 16 tokens on the tensor cores (--prompt-gdpc), prompts over 512
+    // tokens: faster reading, the numbers change slightly. Off by default.
+    bool promptGdpc = false;
     // The attention caches in FP8 (--kv8).
     bool kv8 = true;
+    // The prompt's attention on 8-bit tensor cores (--prompt-dsa8, only
+    // with kv8): faster reading, the numbers change slightly. Off by
+    // default.
+    bool promptDsa8 = false;
     // The experts' w2 over the hidden units in use (--moe-sparse).
     bool moeSparse = true;
     // MTP drafts per round (--mtp, 0 off) over that many frequent ids
@@ -168,6 +180,11 @@ struct MistralSettings {
     // MTP drafts by their own probability, 0 to mtp a round (--mtp-auto,
     // only with mtp; meant for mtp 3). Off by default.
     bool mtpAuto = false;
+    // The drafts of requests with a temperature above 0 drawn from the
+    // draft head's own distribution (--mtp-sample, only with mtp): more of
+    // them are kept; the text is distributed as without, but a seed gives
+    // another one. Off by default.
+    bool mtpSample = false;
     // Copy drafts per round at most (--copy, 0 off).
     int copy = 32;
     // A copy that kept a whole window may verify kCopyWideRows rows
@@ -273,9 +290,10 @@ namespace MistralCommand {
 // The arguments after the program: --port, --slots, --host and --models
 // always, then each option set; with `options` known (its --help), only
 // those it lists -- an option it does not know would end it. Its start
-// script's rules: --head-screen only with head8, --prompt-a8 only with
-// trunk8, --trunk4-file, --trunk4-skip and --prompt-t4x2 only with
-// trunk4, --mtp-hot and --mtp-auto only with mtp, --copy-wide only with
+// script's rules: --head-screen only with head8, --router8 and --prompt-a8
+// only with trunk8, --trunk4-file, --trunk4-skip and --prompt-t4x2 only with
+// trunk4, --prompt-dsa8 only with kv8, --mtp-hot, --mtp-auto and
+// --mtp-sample only with mtp, --copy-wide only with
 // --copy 16 or more, --copy-corpus only with copy,
 // --no-expert-s2 and --experts-host-gib only with moe-sparse, --kv-disk-dir
 // only with the cache and --kv-disk-gib only with it, the picture options only with

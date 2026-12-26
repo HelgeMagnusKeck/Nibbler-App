@@ -68,7 +68,8 @@ void checkCases(const std::vector<Case>& cases)
     }
 }
 
-// Every setting away from its default.
+// Every setting away from its default, but the n-gram table's bits, which
+// do not go with that table on the SSD.
 ServerSettings everythingSet()
 {
     ServerSettings s;
@@ -162,8 +163,10 @@ NIBBLER_TEST_CASE(theDefaultsAreTheServers)
     // Picture links to public addresses only, unknown tool calls as calls.
     NIBBLER_VERIFY(!form.imageFetchPrivate);
     NIBBLER_VERIFY(!form.unknownCallsAsText);
-    // The n-gram table in memory, its page cache the server's own.
+    // The n-gram table in memory, its page cache the server's own, its bits
+    // the files'.
     NIBBLER_VERIFY(!form.ngramSsd);
+    NIBBLER_COMPARE(form.ngramBits, 8);
     // Ultra mode off, each of its parts on (the server's own under it):
     // their keys left out.
     NIBBLER_VERIFY(!form.ultra);
@@ -825,7 +828,7 @@ NIBBLER_TEST_CASE(everySettingRoundTrips)
     NIBBLER_VERIFY(form.valid());
     for (const SettingsField field : SettingsForm::allFields()) {
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
-        NIBBLER_VERIFY(!form.isDefault(field));
+        NIBBLER_COMPARE(form.isDefault(field), field == SettingsField::NgramBits);
     }
     // Made into settings again, from nothing: all of it.
     NIBBLER_VERIFY(form.toSettings(ServerSettings()) == s);
@@ -1242,6 +1245,44 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdHasAPageCacheInMib)
     NIBBLER_VERIFY(form.toSettings(sized) == ServerSettings());
 }
 
+// The bits the n-gram table is kept in: 8 by default, 5 and 4 the others.
+// With the table on the SSD the settings are given 8, whatever was picked,
+// which is there again once that is off.
+NIBBLER_TEST_CASE(theNgramTablesBitsGoOnlyWithTheTableInMemory)
+{
+    SettingsForm form = SettingsForm::defaults();
+    NIBBLER_VERIFY(form.isDefault(SettingsField::NgramBits));
+    NIBBLER_COMPARE(form.toSettings().ngramBits, 8);
+    for (const int bits : { 5, 4 }) {
+        NIBBLER_DATA_ROW(std::to_string(bits));
+        form.ngramBits = bits;
+        NIBBLER_VERIFY(!form.isDefault(SettingsField::NgramBits));
+        NIBBLER_VERIFY(form.valid());
+        ServerSettings s = form.toSettings();
+        NIBBLER_COMPARE(s.ngramBits, bits);
+        NIBBLER_VERIFY(SettingsForm::fromSettings(s) == form);
+        s.ngramBits = 8;
+        NIBBLER_VERIFY(s == ServerSettings());
+
+        form.ngramSsd = true;
+        NIBBLER_COMPARE(form.toSettings().ngramBits, 8);
+        NIBBLER_VERIFY(form.toSettings().ngramSsd);
+        form.ngramSsd = false;
+        NIBBLER_COMPARE(form.toSettings().ngramBits, bits);
+    }
+    // No preset and not the settings for 64 GB machines have it.
+    for (const PerformancePreset preset : SettingsForm::performancePresets()) {
+        form.applyPerformancePreset(preset);
+        NIBBLER_COMPARE(form.ngramBits, 4);
+    }
+    form.apply64GbSettings();
+    NIBBLER_COMPARE(form.ngramBits, 4);
+    NIBBLER_VERIFY(form.has64GbSettings());
+
+    form.resetField(SettingsField::NgramBits);
+    NIBBLER_COMPARE(form.ngramBits, 8);
+}
+
 // The side file: on by default, a switch, off away from it; the W4 file's
 // path is a field of its own, kept as it is either way.
 NIBBLER_TEST_CASE(theSideFileIsASwitchThatIsOnByDefault)
@@ -1594,6 +1635,7 @@ NIBBLER_TEST_CASE(eachFieldNamesTheOptionItIsPassedAs)
         { SettingsField::TablesGpu, "--tables-gpu" },
         { SettingsField::NgramSsd, "--ngram-ssd" },
         { SettingsField::NgramCacheMib, "--ngram-cache-mib" },
+        { SettingsField::NgramBits, "--ngram-bits" },
         // Off is what a server has to be told, and what an older one
         // cannot be.
         { SettingsField::W4, "--no-w4" },

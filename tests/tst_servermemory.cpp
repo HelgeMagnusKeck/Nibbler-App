@@ -183,6 +183,22 @@ NIBBLER_TEST_CASE(theServersNeeds)
                              - 19.07 * kGiB)
                    < 0.01 * kGiB);
     NIBBLER_COMPARE(ServerMemory::need(tablesSsd).pinnedBytes, ServerMemory::need(tables).pinnedBytes);
+    // The table in 5 or 4 bits: 5.96 or 8.34 GiB less, pinned or in the
+    // share; on the SSD the bits change nothing.
+    for (const auto& [bits, less] : { std::pair { 5, 5.96 }, std::pair { 4, 8.34 } }) {
+        NIBBLER_DATA_ROW(std::to_string(bits));
+        ServerSettings fewer;
+        fewer.ngramBits = bits;
+        const ServerNeed inFewer = ServerMemory::need(fewer);
+        NIBBLER_VERIFY(std::fabs(defaults.pinnedBytes - inFewer.pinnedBytes - less * kGiB) < 0.01 * kGiB);
+        NIBBLER_COMPARE(inFewer.deviceBytes, defaults.deviceBytes);
+        fewer.tablesGpu = true;
+        NIBBLER_VERIFY(std::fabs(ServerMemory::need(tables).deviceBytes - ServerMemory::need(fewer).deviceBytes
+                                 - less * kGiB)
+                       < 0.01 * kGiB);
+        fewer.ngramSsd = true;
+        NIBBLER_COMPARE(ServerMemory::need(fewer).deviceBytes, ServerMemory::need(tablesSsd).deviceBytes);
+    }
 }
 
 // The share range: 32 GB the least; the most where Windows keeps what its
@@ -856,6 +872,31 @@ NIBBLER_TEST_CASE(thePlanIsAskedOfTheServer)
     NIBBLER_VERIFY(plan.has_value() && plan->ok);
     NIBBLER_COMPARE(plan->hostNgramCacheBytes, 0.0);
     NIBBLER_COMPARE(plan->pinnedTablesBytes, inMemory.pinnedTablesBytes);
+
+    // The table in fewer bits: passed to a server that takes it, its tables
+    // smaller, pinned or on the GPU; an older one's stay as they are.
+    ServerSettings fewer = settings;
+    fewer.ngramBits = 5;
+    plan = ServerMemory::runPlan(layout, fewer, options, &error);
+    NIBBLER_VERIFY(!options.supports("--ngram-bits"));
+    NIBBLER_VERIFY(plan.has_value() && plan->ok);
+    NIBBLER_COMPARE(plan->pinnedTablesBytes, inMemory.pinnedTablesBytes);
+    setVariable("FAKE_NIBBLER_HELP", "ngrambits");
+    const ServerOptions withBits = ServerOptions::probe(layout.exe(), &why);
+    const std::optional<MemoryPlan> five = ServerMemory::runPlan(layout, fewer, withBits, &error);
+    fewer.ngramBits = 4;
+    const std::optional<MemoryPlan> four = ServerMemory::runPlan(layout, fewer, withBits, &error);
+    fewer.tablesGpu = true;
+    const std::optional<MemoryPlan> onGpu = ServerMemory::runPlan(layout, fewer, withBits, &error);
+    fewer.ngramSsd = true;
+    const std::optional<MemoryPlan> onSsd = ServerMemory::runPlan(layout, fewer, withBits, &error);
+    setVariable("FAKE_NIBBLER_HELP", nullptr);
+    NIBBLER_VERIFY(five && five->ok && four && four->ok && onGpu && onGpu->ok && onSsd && onSsd->ok);
+    NIBBLER_VERIFY(std::fabs(inMemory.pinnedTablesBytes - five->pinnedTablesBytes - 5.96 * kGiB) < 0.01 * kGiB);
+    NIBBLER_VERIFY(std::fabs(inMemory.pinnedTablesBytes - four->pinnedTablesBytes - 8.34 * kGiB) < 0.01 * kGiB);
+    NIBBLER_COMPARE(onGpu->pinnedTablesBytes, 0.0);
+    NIBBLER_VERIFY(std::fabs(onGpu->deviceTablesBytes - 11.66 * kGiB) < 0.01 * kGiB);
+    NIBBLER_VERIFY(std::fabs(onSsd->deviceTablesBytes - 0.93 * kGiB) < 0.01 * kGiB);
 
     // 0.4.2 has no dry run: not asked.
     setVariable("FAKE_NIBBLER_HELP", "0.4.2");

@@ -644,6 +644,86 @@ NIBBLER_TEST_CASE(theNgramTableOnTheSsdIsASwitchAndAPageCache)
     NIBBLER_VERIFY(ServerInstallation::readSettings(layout) == settings);
 }
 
+// ngramBits: 5 or 4, 8 or 0 or left out or null the table as it is in the
+// files, and anything else as that, said. With the table on the SSD, which
+// the server refuses beside 5 and 4, it is read as 8, said, and not
+// written: the start scripts pass whatever the file holds.
+NIBBLER_TEST_CASE(theNgramTablesBitsAreEightFiveOrFour)
+{
+    TempDir dir("nibbler-installation");
+    NIBBLER_VERIFY(dir.isValid());
+    const ServerLayout layout(rootIn(dir));
+
+    struct Case {
+        const char* json;
+        int bits;
+        bool ngramSsd;
+        const char* warned;
+    };
+    const char* const notBits = "ngramBits is not 8, 5 or 4";
+    const char* const notBoth = "ngramBits does not go with ngramSsd";
+    const Case cases[] = {
+        { "{}", 8, false, "" },
+        { R"({"ngramBits": null})", 8, false, "" },
+        { R"({"ngramBits": ""})", 8, false, "" },
+        { R"({"ngramBits": 0})", 8, false, "" },
+        { R"({"ngramBits": 8})", 8, false, "" },
+        { R"({"ngramBits": 5})", 5, false, "" },
+        { R"({"ngramBits": 4})", 4, false, "" },
+        { R"({"ngramBits": "5"})", 5, false, "" },
+        { R"({"ngramBits": 6})", 8, false, notBits },
+        { R"({"ngramBits": 4.5})", 8, false, notBits },
+        { R"({"ngramBits": -4})", 8, false, notBits },
+        { R"({"ngramBits": "few"})", 8, false, notBits },
+        { R"({"ngramBits": true})", 8, false, notBits },
+        { R"({"ngramBits": 5, "ngramSsd": false})", 5, false, "" },
+        { R"({"ngramBits": 8, "ngramSsd": true})", 8, true, "" },
+        { R"({"ngramBits": 5, "ngramSsd": true})", 8, true, notBoth },
+        { R"({"ngramSsd": true, "ngramBits": 4})", 8, true, notBoth },
+    };
+    for (const Case& c : cases) {
+        NIBBLER_DATA_ROW(c.json);
+        NIBBLER_VERIFY(writeText(layout.settingsFile(), c.json));
+        std::string warning;
+        const ServerSettings settings = ServerInstallation::readSettings(layout, &warning);
+        NIBBLER_COMPARE(settings.ngramBits, c.bits);
+        NIBBLER_COMPARE(settings.ngramSsd, c.ngramSsd);
+        NIBBLER_COMPARE(warning.empty(), std::string(c.warned).empty());
+        if (*c.warned)
+            NIBBLER_VERIFY(warning.find(c.warned) != std::string::npos);
+        // Nothing else read from it.
+        ServerSettings others = settings;
+        others.ngramBits = ServerLimits::kNgramBitsDefault;
+        others.ngramSsd = false;
+        NIBBLER_VERIFY(others == ServerSettings());
+    }
+
+    // Written as a number, as the start scripts take it; at 8 its key goes.
+    NIBBLER_VERIFY(writeText(layout.settingsFile(), "{}"));
+    for (const int bits : { 5, 4 }) {
+        NIBBLER_DATA_ROW(std::to_string(bits));
+        ServerSettings settings;
+        settings.ngramBits = bits;
+        NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
+        const nlohmann::json json = nlohmann::json::parse(fileText(layout.settingsFile()));
+        NIBBLER_VERIFY(json["ngramBits"].is_number_integer());
+        NIBBLER_COMPARE(json["ngramBits"].get<int>(), bits);
+        std::string warning;
+        NIBBLER_VERIFY(ServerInstallation::readSettings(layout, &warning) == settings);
+        NIBBLER_COMPARE(warning, std::string());
+
+        // The table moved to the SSD: the switch's key only.
+        settings.ngramSsd = true;
+        NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, settings));
+        NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                        (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey", "ngramSsd" }));
+
+        NIBBLER_VERIFY(ServerInstallation::writeSettings(layout, ServerSettings()));
+        NIBBLER_COMPARE(keysOf(fileText(layout.settingsFile())),
+                        (std::vector<std::string>{ "port", "ctx", "slots", "listen", "apiKey" }));
+    }
+}
+
 // The ways back to the kernels before those of 2026-12-21 and to the
 // experts' scales as loaded (k8Tma, qfuse, pickParts, sc5), which an older
 // App wrote: not read, whatever they say -- the new kernels stay on -- and

@@ -122,6 +122,8 @@ public:
 
     // ---- for the tests ----
     TextField* textField(SettingsField field) const;
+    // The row's drop-down: the n-gram table's bits.
+    ComboBox* comboBox(SettingsField field) const;
     // The row's switch: the on/off rows', and the 8-bit prompt path's.
     ToggleSwitch* toggleSwitch(SettingsField field) const;
     // The context length's slider, and what its readout says.
@@ -203,6 +205,7 @@ private:
         Label* message = nullptr;
         TextField* text = nullptr;
         ToggleSwitch* toggle = nullptr;
+        ComboBox* choice = nullptr;
         Slider* slider = nullptr;
         Label* readout = nullptr;
         // What its part of the plan takes, under its note (refreshMemory()).
@@ -232,6 +235,9 @@ private:
     // The requests at once: a slider of 1 to 32, the number beside it.
     void addSlotsRow(Widget* group);
     void showSlots();
+    // The bits the n-gram table is kept in: a drop-down of the server's.
+    void addNgramBitsRow(Widget* group);
+    void showNgramBits();
     // The row's text box, its edits going into the form.
     void connectText(Row& row, TextField* text, SettingsField field);
 

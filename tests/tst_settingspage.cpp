@@ -175,11 +175,17 @@ bool isKvDiskOption(SettingsField field)
     return field == SettingsField::KvOnDemand || field == SettingsField::KvDisk || field == SettingsField::KvDiskGib;
 }
 
+// The n-gram table in fewer bits (FAKE_NIBBLER_HELP=ngrambits).
+bool isNgramBits(SettingsField field)
+{
+    return field == SettingsField::NgramBits;
+}
+
 // Whether the newest released server's options (the fake unset, 0.4.8's)
 // leave the row's setting out.
 bool takenOnlyByNewer(SettingsField field)
 {
-    return isUltraOption(field) || isCorpusOrLater(field) || isKvDiskOption(field);
+    return isUltraOption(field) || isCorpusOrLater(field) || isKvDiskOption(field) || isNgramBits(field);
 }
 
 // The fields this page has a row for, in its order.
@@ -445,7 +451,8 @@ NIBBLER_TEST_CASE(anOldServersMissingSettingsAreOff)
                                        SettingsField::HostCacheGib, SettingsField::QsaKey16,
                                        SettingsField::PromptSliceMs,
                                        SettingsField::Snapshots, SettingsField::TablesGpu,
-                                       SettingsField::NgramSsd, SettingsField::Ultra, SettingsField::UltraAccept,
+                                       SettingsField::NgramSsd, SettingsField::NgramBits,
+                                       SettingsField::Ultra, SettingsField::UltraAccept,
                                        SettingsField::UltraAcceptSampled, SettingsField::Gdn16,
                                        SettingsField::CopyCorpusMib, SettingsField::AgentSliceMs,
                                        SettingsField::ImageFetchPrivate, SettingsField::UnknownCallsAsText,
@@ -593,7 +600,7 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
                                                     SettingsField::KvGib,         SettingsField::KvOnDemand,
                                                     SettingsField::Snapshots,
                                                     SettingsField::TablesGpu,     SettingsField::NgramSsd,
-                                                    SettingsField::NgramCacheMib };
+                                                    SettingsField::NgramCacheMib, SettingsField::NgramBits };
         if (column) {
             const std::vector<Widget*>& parts = column->children();
             // The header, the rows, the 64 GB part, the W4 header and its
@@ -1332,6 +1339,97 @@ NIBBLER_TEST_CASE(anOlderServersNgramTableStaysInMemory)
                     (std::vector<std::string> { "--ngram-ssd", "--ngram-cache-mib" }));
 }
 
+// The n-gram table's bits: a drop-down of 8, 5 and 4, 8 by default, saved
+// as a number and taken out of the file at 8. Greyed while the table is on
+// the SSD, showing 8 and saying why, the bits picked there again once it
+// is not -- and never both in the file. Ultra mode has no part in it.
+NIBBLER_TEST_CASE(theNgramTablesBitsArePickedAndSaved_notWithTheSsd)
+{
+    const std::string onSsd = "Not with the n-gram table on the SSD, which stays as it is in the model's files.";
+    {
+        Fixture f({}, "ngrambits");
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        MainThread::drain();
+        ComboBox* box = page.comboBox(SettingsField::NgramBits);
+        NIBBLER_VERIFY(box != nullptr);
+        if (!box)
+            return;
+        NIBBLER_COMPARE(box->items(), (std::vector<std::string> { "8 bits", "5 bits", "4 bits" }));
+        NIBBLER_COMPARE(box->currentText(), std::string("8 bits"));
+        NIBBLER_VERIFY(page.row(SettingsField::NgramBits)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::NgramBits), std::string());
+        NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Ultra)->isOn());
+
+        box->activated.emit(1);
+        NIBBLER_COMPARE(box->currentText(), std::string("5 bits"));
+        NIBBLER_VERIFY(page.saveButton()->isEnabled());
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(f.saved().ngramBits, 5);
+        NIBBLER_VERIFY(readFile(f.settingsFile()).find("\"ngramBits\": 5") != std::string::npos);
+        NIBBLER_VERIFY(!page.saveButton()->isEnabled());
+        std::vector<std::string> args =
+            ServerCommand::arguments(f.controller->layout(), f.saved(), f.controller->serverOptions());
+        const auto at = std::find(args.begin(), args.end(), "--ngram-bits");
+        NIBBLER_VERIFY(at != args.end() && at + 1 != args.end() && *(at + 1) == "5");
+
+        // The table to the SSD, and back before Save.
+        ToggleSwitch* ssd = page.toggleSwitch(SettingsField::NgramSsd);
+        ssd->setOn(true);
+        NIBBLER_VERIFY(!page.row(SettingsField::NgramBits)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::NgramBits), onSsd);
+        NIBBLER_COMPARE(box->currentText(), std::string("8 bits"));
+        ssd->setOn(false);
+        NIBBLER_VERIFY(page.row(SettingsField::NgramBits)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::NgramBits), std::string());
+        NIBBLER_COMPARE(box->currentText(), std::string("5 bits"));
+        NIBBLER_VERIFY(!page.saveButton()->isEnabled());
+
+        // Saved there: the switch alone.
+        ssd->setOn(true);
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(f.saved().ngramSsd);
+        NIBBLER_COMPARE(f.saved().ngramBits, 8);
+        NIBBLER_VERIFY(readFile(f.settingsFile()).find("ngramBits") == std::string::npos);
+        args = ServerCommand::arguments(f.controller->layout(), f.saved(), f.controller->serverOptions());
+        NIBBLER_VERIFY(std::find(args.begin(), args.end(), "--ngram-ssd") != args.end());
+        NIBBLER_VERIFY(std::find(args.begin(), args.end(), "--ngram-bits") == args.end());
+
+        // 4 bits, and the defaults again.
+        ssd->setOn(false);
+        box->activated.emit(2);
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_COMPARE(f.saved().ngramBits, 4);
+        page.resetToDefaults();
+        NIBBLER_COMPARE(box->currentText(), std::string("8 bits"));
+        NIBBLER_VERIFY(page.save());
+        NIBBLER_VERIFY(readFile(f.settingsFile()).find("ngramBits") == std::string::npos);
+    }
+    {
+        // A file's value is shown, and nothing is to be saved.
+        Fixture f(R"({"ngramBits": 4})", "ngrambits");
+        NIBBLER_VERIFY(f.optionsKnown());
+        MainThread::drain();
+        NIBBLER_COMPARE(f.page->comboBox(SettingsField::NgramBits)->currentText(), std::string("4 bits"));
+        NIBBLER_VERIFY(!f.page->saveButton()->isEnabled());
+    }
+    {
+        // A server before it: the row off, the file's value kept and shown,
+        // nothing passed.
+        Fixture f(R"({"ngramBits": 4})", "kvdisk");
+        SettingsPage& page = *f.page;
+        NIBBLER_VERIFY(f.optionsKnown());
+        MainThread::drain();
+        NIBBLER_VERIFY(!page.row(SettingsField::NgramBits)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(SettingsField::NgramBits),
+                        std::string("The server installed does not take this setting; a newer one does."));
+        NIBBLER_COMPARE(page.comboBox(SettingsField::NgramBits)->currentText(), std::string("4 bits"));
+        const std::vector<std::string> args =
+            ServerCommand::arguments(f.controller->layout(), f.saved(), f.controller->serverOptions());
+        NIBBLER_VERIFY(std::find(args.begin(), args.end(), "--ngram-bits") == args.end());
+    }
+}
+
 // The settings for 64 GB machines: Apply fills in the server's recipe,
 // shown on every row it touches, and Save keeps it; the button is done
 // once the form has it.
@@ -1931,6 +2029,41 @@ NIBBLER_TEST_CASE(theMemoryCardFollowsTheNgramTableOnTheSsd)
     typeInto(page, SettingsField::NgramCacheMib, "4096");
     NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: \xe2\x88\x92" "15.1 GB RAM"; }));
     NIBBLER_VERIFY(has(page.memoryDetail(), "page cache takes 4.0 GB of "));
+}
+
+// The n-gram table's bits reach the dry run: the tables shrink in the
+// pinned bar, or in the GPU's with the tables there.
+NIBBLER_TEST_CASE(theMemoryCardFollowsTheNgramTablesBits)
+{
+    Fixture f({}, "ngrambits");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    showModelSection(page);
+    planFromTheFake(f);
+    // The dry runs too are the server's that takes it.
+    setVariable("FAKE_NIBBLER_HELP", "ngrambits");
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "Fits"; }));
+
+    ComboBox* box = page.comboBox(SettingsField::NgramBits);
+    NIBBLER_VERIFY(box != nullptr);
+    if (!box)
+        return;
+    box->activated.emit(1);
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: \xe2\x88\x92" "6.0 GB RAM"; }));
+    NIBBLER_COMPARE(page.memoryCost(SettingsField::TablesGpu), std::string("Takes 14.0 GB of RAM"));
+    box->activated.emit(2);
+    NIBBLER_VERIFY(waitWithTimers([&] { return page.memoryStatus() == "After Save: \xe2\x88\x92" "8.3 GB RAM"; }));
+    MemoryBar* ram = page.memoryBar(1);
+    NIBBLER_VERIFY(ram != nullptr);
+    if (ram) {
+        const std::vector<std::string> legend = ram->legend();
+        NIBBLER_VERIFY(std::find(legend.begin(), legend.end(), "Model tables 11.7 GB") != legend.end());
+    }
+
+    page.toggleSwitch(SettingsField::TablesGpu)->setOn(true);
+    NIBBLER_VERIFY(waitWithTimers([&] {
+        return page.memoryCost(SettingsField::TablesGpu) == "Takes 11.7 GB of GPU memory";
+    }));
 }
 
 // The resume points and the tables in the GPU share reach the dry run: a

@@ -336,8 +336,10 @@ void CascadeSettingsPage::buildRows(Widget* cards)
                 Kind::Text };
     alias.text = &S::alias;
     Row drafter = toggle("drafter", "Draft model",
-                         "On an RTX Spark new code comes about 14 % faster, thinking and then code 20 %. Prompts are "
-                         "read 1-7 % slower.",
+                         Machine::kX64
+                             ? "Thinking and then code comes about 14 % faster, rewrites and edits 6-7 % slower."
+                             : "On an RTX Spark new code comes about 14 % faster, thinking and then code 20 %. "
+                               "Prompts are read 1-7 % slower.",
                          CascadeFlags::kDrafterDir, &S::drafter);
     drafter.costPart = Cost::Drafter;
     Row drafterDir { "drafterDir", kPerformance, "Draft model folder", "", CascadeFlags::kDrafterDir, Kind::Folder };
@@ -367,7 +369,10 @@ void CascadeSettingsPage::buildRows(Widget* cards)
                "Words copied from the conversation are checked several at a time: faster rewrites and edits, the same "
                "answers.",
                CascadeFlags::kNoCopy, &S::copyDrafts),
-        toggle("copyWide", "Wide copy rounds", "A long copy checks up to 64 tokens at a time.",
+        toggle("copyWide", "Wide copy rounds",
+               Machine::kX64 ? "A long copy checks up to 256 tokens at a time: rewrites and edits come more than twice "
+                               "as fast."
+                             : "A long copy checks up to 128 tokens at a time.",
                CascadeFlags::kCopyWide, &S::copyWide, withCopy),
         drafter,
         drafterDir,
@@ -382,14 +387,12 @@ void CascadeSettingsPage::buildRows(Widget* cards)
                  "server's own.",
                  CascadeFlags::kWarmHold, &S::warmHold, "Auto"),
     };
-    // On x64 the server works on one request at a time, reads prompts one
-    // way and checks up to 8 tokens a step whatever these say, and a draft
-    // model slows it: nothing to set.
+    // On x64 the server works on one request at a time and reads prompts one
+    // way whatever these say: nothing to set.
     if constexpr (Machine::kX64)
         std::erase_if(m_rows, [](const Row& r) {
             const std::string_view field = r.field;
-            return field == "slots" || field == "copyWide" || field == "drafter" || field == "drafterDir"
-                || field == "prompt4bit";
+            return field == "slots" || field == "prompt4bit";
         });
 
     const int boxWidth = settingsCardStyle().textBoxWidth;

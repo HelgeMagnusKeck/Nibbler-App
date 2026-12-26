@@ -209,6 +209,10 @@ NIBBLER_TEST_CASE(theSettingsGoThereAndBack)
     s.trustedOrigins = { "*" };
     s.buildInfo = "mine";
     s.mtpAuto = true;
+    s.router8 = true;
+    s.promptGdpc = true;
+    s.promptDsa8 = true;
+    s.mtpSample = true;
     s.copyWide = false;
     s.expertS2 = false;
     s.ctxStrict = true;
@@ -390,6 +394,37 @@ NIBBLER_TEST_CASE(theKeptConversationsAreKeptAndChecked)
     NIBBLER_VERIFY(contains(warning, "kvDiskDir") && contains(warning, "kvDiskGib"));
     // Each server's folder is its own.
     NIBBLER_VERIFY(ServerLayout::defaultMistralKvDiskDir() != ServerLayout::defaultKvDiskDir());
+}
+
+// The switches of 2026-12-26: off by default and then not kept; on, kept
+// by their keys; of the wrong kind, the default, said.
+NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsAreKept)
+{
+    const MistralSettings d;
+    NIBBLER_VERIFY(!d.router8 && !d.promptGdpc && !d.promptDsa8 && !d.mtpSample);
+    MistralSettings s;
+    s.router8 = true;
+    s.promptGdpc = true;
+    s.promptDsa8 = true;
+    s.mtpSample = true;
+    NIBBLER_COMPARE(s.toJson(),
+                    std::string(R"({"router8":true,"promptGdpc":true,"promptDsa8":true,"mtpSample":true})"));
+    NIBBLER_COMPARE(MistralSettings::fromJson(s.toJson()), s);
+    NIBBLER_VERIFY(mistralProblems(s, 8085).empty());
+    // Kept too while what they act with is off: on again, they are back.
+    s.trunk8 = false;
+    s.kv8 = false;
+    s.mtp = 0;
+    NIBBLER_COMPARE(MistralSettings::fromJson(s.toJson()), s);
+    NIBBLER_VERIFY(mistralProblems(s, 8085).empty());
+    std::string warning;
+    const MistralSettings wrong = MistralSettings::fromJson(
+        R"({"router8": 1, "promptGdpc": "on", "promptDsa8": 8, "mtpSample": []})", &warning);
+    NIBBLER_COMPARE(wrong, d);
+    for (const char* key : { "router8", "promptGdpc", "promptDsa8", "mtpSample" }) {
+        NIBBLER_DATA_ROW(key);
+        NIBBLER_VERIFY(contains(warning, key));
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -577,6 +612,72 @@ NIBBLER_TEST_CASE(theKeptConversationsGoOnlyWhereTheyAct)
     NIBBLER_VERIFY(!contains(line(s, older), "--kv-disk"));
     const std::vector<std::string> left = MistralCommand::leftOut(s, older);
     NIBBLER_VERIFY(std::find(left.begin(), left.end(), "--kv-disk-dir") != left.end());
+}
+
+// The switches of 2026-12-26, each only where it acts: the routers with the
+// 8-bit trunk, the 8-bit prompt attention with the FP8 caches, the sampled
+// drafts with MTP drafts, the prompt in blocks on its own; and only to a
+// server that lists them.
+NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsGoOnlyWhereTheyAct)
+{
+    const auto line = [](const MistralSettings& s, const ServerOptions& options = ServerOptions()) {
+        return joined(MistralCommand::arguments(s, kModels, options)) + " ";
+    };
+    const char* const kFlags[] = { "--router8", "--prompt-gdpc", "--prompt-dsa8", "--mtp-sample" };
+    MistralSettings s;
+    for (const char* never : kFlags)
+        NIBBLER_VERIFY(!contains(line(s), never));
+
+    s.router8 = true;
+    s.promptGdpc = true;
+    s.promptDsa8 = true;
+    s.mtpSample = true;
+    NIBBLER_VERIFY(contains(line(s), "--trunk8 --router8 --head8 "));
+    NIBBLER_VERIFY(contains(line(s), "--mtp 1 --mtp-hot 32768 --mtp-sample "));
+    NIBBLER_VERIFY(contains(line(s), "--prompt-moe4 --prompt-gdpc --kv8 --prompt-dsa8 "));
+    s.mtp = 3;
+    s.mtpAuto = true;
+    NIBBLER_VERIFY(contains(line(s), "--mtp 3 --mtp-hot 32768 --mtp-auto --mtp-sample "));
+    // Each without what it acts with, the others as they are.
+    s.trunk8 = false;
+    NIBBLER_VERIFY(!contains(line(s), "--router8"));
+    NIBBLER_VERIFY(contains(line(s), "--prompt-dsa8 ") && contains(line(s), "--mtp-sample "));
+    s.kv8 = false;
+    NIBBLER_VERIFY(!contains(line(s), "--prompt-dsa8"));
+    NIBBLER_VERIFY(contains(line(s), "--mtp-sample "));
+    s.mtp = 0;
+    NIBBLER_VERIFY(!contains(line(s), "--mtp-sample"));
+    NIBBLER_VERIFY(contains(line(s), "--prompt-gdpc "));
+
+    // 0.4.16's options: it is given none of them, and the start says so;
+    // a server with them, all.
+    const std::string base = "nibbler 0.4.16 - the Nibbler server for Mistral 5 Nano\n"
+                             "  --host ADDR   x\n  --port N   x\n  --models DIR  x\n  --slots N  x\n"
+                             "  --ctx N  x\n  --trunk8  x\n  --kv8  x\n  --mtp N  x\n";
+    const ServerOptions older = ServerOptions::parseHelp(base);
+    const ServerOptions newer = ServerOptions::parseHelp(
+        base
+        + "  --router8              with --trunk8: the expert routers as 8-bit rows too (44 MB less read per\n"
+          "                         step); with --prompt-a8 2 prompt chunks run the router on 8-bit rows\n"
+          "  --prompt-gdpc          prompt chunks in chunks of 16 tokens\n"
+          "  --prompt-dsa8          with --kv8 (nothing without it): the attention on 8-bit tensor cores\n"
+          "  --mtp-sample           with --mtp N: drafts of sampled requests\n");
+    s = MistralSettings();
+    s.router8 = true;
+    s.promptGdpc = true;
+    s.promptDsa8 = true;
+    s.mtpSample = true;
+    const std::vector<std::string> left = MistralCommand::leftOut(s, older);
+    const std::vector<std::string> taken = MistralCommand::leftOut(s, newer);
+    for (const char* flag : kFlags) {
+        NIBBLER_DATA_ROW(flag);
+        NIBBLER_VERIFY(!contains(line(s, older), flag));
+        NIBBLER_VERIFY(contains(line(s, newer), flag));
+        NIBBLER_VERIFY(std::find(left.begin(), left.end(), flag) != left.end());
+        NIBBLER_VERIFY(std::find(taken.begin(), taken.end(), flag) == taken.end());
+    }
+    // Named inside another's text is not listed.
+    NIBBLER_VERIFY(!newer.supports("--prompt-a8"));
 }
 
 // The prompt budget is off by default (a whole chunk per round); one the
@@ -971,6 +1072,40 @@ NIBBLER_TEST_CASE(theNewerOptionsGoOnlyToAServerThatTakesThem)
                                     "--image-fetch-private", "--image-size [1024]", "--image-cache-mib [64]" })
             NIBBLER_COMPARE(contains(log, option), newer);
         NIBBLER_COMPARE(contains(log, "--copy-wide [128]"), newer);
+        controller.stop();
+        NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    }
+}
+
+// The switches of 2026-12-26 go to a server that lists them (fake-nano says
+// router8) and not to the one before it (kvdisk), which would end at them.
+NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsGoOnlyToAServerThatTakesThem)
+{
+    NIBBLER_NEEDS_ALL_SERVERS();
+    for (const bool newer : { false, true }) {
+        NIBBLER_DATA_ROW(newer ? "router8" : "kvdisk");
+        TwoServers two;
+        NIBBLER_VERIFY(two.ready);
+        two.setUpMistral();
+        writeText(two.nanoFolder + "/bin/fake-nano", newer ? "router8" : "kvdisk");
+        two.settings.server()->setServerKind("mistral");
+        ServerController controller(two.settings.server());
+        MistralSettings s = controller.mistralSettings();
+        s.router8 = true;
+        s.promptGdpc = true;
+        s.promptDsa8 = true;
+        s.mtpSample = true;
+        NIBBLER_VERIFY(s.trunk8 && s.kv8 && s.mtp > 0);
+        NIBBLER_VERIFY(controller.saveMistralSettings(s));
+        NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
+        controller.start();
+        NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
+        two.track(controller);
+        const std::string log = two.logOfMistral();
+        for (const char* option : { "--router8", "--prompt-gdpc", "--prompt-dsa8", "--mtp-sample" }) {
+            NIBBLER_COMPARE(controller.serverOptions().supports(option), newer);
+            NIBBLER_COMPARE(contains(log, option), newer);
+        }
         controller.stop();
         NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
     }
