@@ -32,7 +32,7 @@ Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewr
 <p align="center"><b>Mistral 5 Nano</b> · <a href="https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Nano">Nibbler for Mistral 5 Nano</a></p>
 <p align="center">
   <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, the best of servers 0.4.14 and 0.4.17 with the Nibbler App's fastest options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 479 tok/s, editing a file 245, new code with one request 134, 32 requests at once 615 in total (361 with 8), prefill 6,966 tok/s at 8K tokens (5,640 at 128K), mean of 15 writing tests 186 (prose 145). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 221,184 tokens for each of 8 slots." width="100%">
-  <br><sub>All figures with Ultra mode off (quality gate on).</sub>
+  <br><sub>Qwen4-35B-A3B's figures with Ultra mode off (quality gate on), Mistral 5 Nano's with the app's fastest options.</sub>
 </p>
 
 ## Contents
@@ -97,11 +97,11 @@ Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewr
   Qwen4-35B-A3B's *Performance* card also has *Ultra mode*, off by default and in no preset: it
   writes new code about 6 % faster alone and 11-13 % faster with four or eight requests at once,
   but does not pass Nibbler's own quality gate, so answers can differ a little from the model's
-  own. While it is on, a switch for each of its parts (lossy acceptance for greedy requests, for
-  sampled requests, and the 16-bit linear-attention state) turns that part off again. It needs a
-  server that has it. Mistral 5 Nano's has *Nano mode* in the same place, also off by default: six more
-  speed options in one switch, with no measurable loss of quality, each of which can be turned off
-  again while it is on.
+  own. Its row opens to a switch for each of its parts (lossy acceptance for greedy requests, for
+  sampled requests, and the 16-bit linear-attention state), which turns that part off again. It needs a
+  server that has it. Mistral 5 Nano has an *Ultra mode* in the same place, also off by default: six more
+  speed options in one switch, and its row opens to a switch for each. Unlike
+  Qwen4-35B-A3B's, it has no measurable loss of quality.
 - **Has a built-in benchmark.** Run real coding tasks (new code, rewriting and editing files,
   writing tests, in C++, C# and JavaScript), prose (a story, an essay, a letter, a rewrite, a
   translation), files with line numbers as agents' read tools show them, long prompts of up to
@@ -267,7 +267,7 @@ are on the server's [Benchmarks](https://github.com/HelgeMagnusKeck/Nibbler/blob
 The same tests on the same laptop with a 64 GB GPU share, in tokens per second: server 0.4.13 with the options the app
 sets by default; 0.4.14 with its fastest options (the 4-bit trunk, a little less exact, whose calibrated side file the
 app downloads where the 4-bit trunk is chosen, in the setup or on the Model page; 3 MTP drafts as they pay; wide copy
-rounds) and the shared attention cache; and 0.4.17 with these and its four new switches on, one run each (*Nano mode*
+rounds) and the shared attention cache; and 0.4.17 with these and its four new switches on, one run each (*Ultra mode*
 turns on these four, the MTP drafts as they pay and the shared attention cache). No other engine has been measured with
 this model yet.
 
@@ -341,7 +341,8 @@ that costs in answer quality.
   [Accuracy against the original BF16 model](https://github.com/HelgeMagnusKeck/Nibbler#accuracy-against-the-original-bf16-model).
 - **Drafting does not change the answer.** The full model checks every drafted token: greedy answers are the same
   tokens as without drafts, sampled answers follow the same distribution (speculative sampling). The one exception
-  is *Ultra mode*, off unless you turn it on, which trades this for speed and says so next to its switch.
+  is Qwen4-35B-A3B's *Ultra mode*, off unless you turn it on, which trades this for speed and says so next to its
+  switch.
 - **Speed-ups that should change nothing are tested to change nothing.** Kernel rewrites, wide copy rounds, the
   16-bit index copy and the conversation cache are checked bit for bit against the plain path.
 - **What does cost precision stays inside the quality budget and can be switched off.** A few options for faster prompt reading trade a little

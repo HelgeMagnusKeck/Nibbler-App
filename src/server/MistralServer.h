@@ -186,11 +186,12 @@ struct MistralSettings {
     // the context (--experts-host-gib; 0 off, the default). Writing a
     // little slower; the start refuses where the RAM cannot spare it.
     int expertsHostGib = 0;
-    // Nano mode: the application's own switch over the parts under it
-    // (kNanoParts), as the Qwen server's Ultra mode has its parts; the
+    // Ultra mode (Nano mode in 0.3.16, whose key is still read): the
+    // application's own switch over the parts under it
+    // (kMistralUltraParts), as the Qwen server's Ultra mode has its parts; the
     // server knows the parts alone. Off by default. Each part is on by
-    // default and acts only with it (nanoPart()); kept while it is off.
-    bool nano = false;
+    // default and acts only with it (ultraPart()); kept while it is off.
+    bool ultra = false;
     // The expert routers as 8-bit rows too (--router8, only with trunk8):
     // a little faster, which experts are chosen changes slightly.
     bool router8 = true;
@@ -269,27 +270,27 @@ struct MistralSettings {
     // not the defaults (an empty object for none), and back. A key missing,
     // null or of the wrong kind takes the default, and `warning` names it;
     // text that is not a JSON object gives the defaults. Up to 0.3.15 the
-    // parts of Nano mode were switches of their own, off by default: kept
-    // by such an application with one of them on, Nano mode is on, with
+    // parts of Ultra mode were switches of their own, off by default: kept
+    // by such an application with one of them on, Ultra mode is on, with
     // those parts alone.
     std::string toJson() const;
     static MistralSettings fromJson(std::string_view text, std::string* warning = nullptr);
 
-    // Whether a part of Nano mode is on: its switch and Nano mode's.
-    bool nanoPart(bool MistralSettings::*part) const { return nano && this->*part; }
+    // Whether a part of Ultra mode is on: its switch and Ultra mode's.
+    bool ultraPart(bool MistralSettings::*part) const { return ultra && this->*part; }
 
     bool operator==(const MistralSettings&) const = default;
 };
 
-// Nano mode's parts, in the page's order: the key each is kept by, the
+// Ultra mode's parts, in the page's order: the key each is kept by, the
 // server's option, its switch. A later part is one more line here and a row
 // on the settings page.
-struct NanoPart {
+struct MistralUltraPart {
     const char* key;
     const char* option;
     bool MistralSettings::*on;
 };
-inline constexpr NanoPart kNanoParts[] = {
+inline constexpr MistralUltraPart kMistralUltraParts[] = {
     { "router8", "--router8", &MistralSettings::router8 },
     { "mtpAuto", "--mtp-auto", &MistralSettings::mtpAuto },
     { "mtpSample", "--mtp-sample", &MistralSettings::mtpSample },
@@ -323,8 +324,8 @@ namespace MistralCommand {
 // --copy 16 or more, --copy-corpus only with copy,
 // --no-expert-s2 and --experts-host-gib only with moe-sparse, --kv-disk-dir
 // only with the cache and --kv-disk-gib only with it, the picture options only with
-// pictures on (--image-fetch-private only with fetching on); Nano mode's
-// parts (kNanoParts) only with it. `forLog`
+// pictures on (--image-fetch-private only with fetching on); Ultra mode's
+// parts (kMistralUltraParts) only with it. `forLog`
 // puts "(hidden)" in the key's place.
 std::vector<std::string> arguments(const MistralSettings& settings, const std::string& modelFolder,
                                    const ServerOptions& options, bool forLog = false);

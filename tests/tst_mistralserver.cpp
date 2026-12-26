@@ -208,7 +208,7 @@ NIBBLER_TEST_CASE(theSettingsGoThereAndBack)
     s.allowedHosts = { "box.local" };
     s.trustedOrigins = { "*" };
     s.buildInfo = "mine";
-    s.nano = true;
+    s.ultra = true;
     s.mtpAuto = false;
     s.router8 = false;
     s.promptGdpc = false;
@@ -394,34 +394,34 @@ NIBBLER_TEST_CASE(theKeptConversationsAreKeptAndChecked)
     NIBBLER_VERIFY(ServerLayout::defaultMistralKvDiskDir() != ServerLayout::defaultKvDiskDir());
 }
 
-// Nano mode: off by default, its parts on under it, and then not kept; on,
-// and a part off, kept by their keys, a part also while Nano mode is off;
+// Ultra mode: off by default, its parts on under it, and then not kept; on,
+// and a part off, kept by their keys, a part also while Ultra mode is off;
 // of the wrong kind, the default, said.
-NIBBLER_TEST_CASE(nanoModeAndItsPartsAreKept)
+NIBBLER_TEST_CASE(ultraModeAndItsPartsAreKept)
 {
     const MistralSettings d;
-    NIBBLER_VERIFY(!d.nano);
-    for (const NanoPart& part : kNanoParts) {
+    NIBBLER_VERIFY(!d.ultra);
+    for (const MistralUltraPart& part : kMistralUltraParts) {
         NIBBLER_DATA_ROW(part.key);
         NIBBLER_VERIFY(d.*part.on);
-        NIBBLER_VERIFY(!d.nanoPart(part.on));
+        NIBBLER_VERIFY(!d.ultraPart(part.on));
     }
     NIBBLER_COMPARE(d.toJson(), std::string("{}"));
     MistralSettings s;
-    s.nano = true;
-    NIBBLER_COMPARE(s.toJson(), std::string(R"({"nano":true})"));
+    s.ultra = true;
+    NIBBLER_COMPARE(s.toJson(), std::string(R"({"ultra":true})"));
     NIBBLER_COMPARE(MistralSettings::fromJson(s.toJson()), s);
     NIBBLER_VERIFY(mistralProblems(s, 8085).empty());
-    for (const NanoPart& part : kNanoParts) {
+    for (const MistralUltraPart& part : kMistralUltraParts) {
         NIBBLER_DATA_ROW(part.key);
-        NIBBLER_VERIFY(s.nanoPart(part.on));
-        for (const bool nano : { true, false }) {
+        NIBBLER_VERIFY(s.ultraPart(part.on));
+        for (const bool ultra : { true, false }) {
             MistralSettings one;
-            one.nano = nano;
+            one.ultra = ultra;
             one.*part.on = false;
-            NIBBLER_COMPARE(one.toJson(), std::string(nano ? R"({"nano":true,")" : R"({")") + part.key + "\":false}");
+            NIBBLER_COMPARE(one.toJson(), std::string(ultra ? R"({"ultra":true,")" : R"({")") + part.key + "\":false}");
             NIBBLER_COMPARE(MistralSettings::fromJson(one.toJson()), one);
-            NIBBLER_VERIFY(!one.nanoPart(part.on));
+            NIBBLER_VERIFY(!one.ultraPart(part.on));
         }
     }
     // Kept too while what they act with is off: on again, they are back.
@@ -432,25 +432,25 @@ NIBBLER_TEST_CASE(nanoModeAndItsPartsAreKept)
     NIBBLER_VERIFY(mistralProblems(s, 8085).empty());
     std::string warning;
     const MistralSettings wrong = MistralSettings::fromJson(
-        R"({"nano": "on", "router8": 1, "promptGdpc": "on", "promptDsa8": 8, "mtpSample": [], "mtpAuto": 0, "kvPool": 1})",
+        R"({"ultra": "on", "router8": 1, "promptGdpc": "on", "promptDsa8": 8, "mtpSample": [], "mtpAuto": 0, "kvPool": 1})",
         &warning);
     NIBBLER_COMPARE(wrong, d);
-    for (const char* key : { "nano", "router8", "promptGdpc", "promptDsa8", "mtpSample", "mtpAuto", "kvPool" }) {
+    for (const char* key : { "ultra", "router8", "promptGdpc", "promptDsa8", "mtpSample", "mtpAuto", "kvPool" }) {
         NIBBLER_DATA_ROW(std::string("said ") + key);
         NIBBLER_VERIFY(contains(warning, key));
     }
 }
 
-// Settings kept by an application before Nano mode, where each part was a
+// Settings kept by an application before Ultra mode, where each part was a
 // switch of its own, off by default and kept only as true: with one on,
-// Nano mode is on with those parts alone, so the server gets the options it
+// Ultra mode is on with those parts alone, so the server gets the options it
 // got; with none, all is as by default. Kept again, they read the same.
-NIBBLER_TEST_CASE(thePartsAnOlderApplicationKeptTurnNanoModeOn)
+NIBBLER_TEST_CASE(thePartsAnOlderApplicationKeptTurnUltraModeOn)
 {
     const auto options = [](const MistralSettings& s) {
         std::string out;
         const std::string line = joined(MistralCommand::arguments(s, kModels, ServerOptions())) + " ";
-        for (const NanoPart& part : kNanoParts)
+        for (const MistralUltraPart& part : kMistralUltraParts)
             if (contains(line, std::string(part.option) + " "))
                 out += (out.empty() ? "" : " ") + std::string(part.option);
         return out;
@@ -464,10 +464,16 @@ NIBBLER_TEST_CASE(thePartsAnOlderApplicationKeptTurnNanoModeOn)
           "--router8 --mtp-auto --mtp-sample --prompt-gdpc --prompt-dsa8 --kv-pool" },
         // Written by hand: off as before.
         { R"({"router8": false})", "" },
-        // This application's own: a part's word is not Nano mode's.
-        { R"({"nano": false, "router8": true})", "" },
-        { R"({"nano": true, "router8": false, "kvPool": false})",
+        // This application's own: a part's word is not Ultra mode's.
+        { R"({"ultra": false, "router8": true})", "" },
+        { R"({"ultra": true, "router8": false, "kvPool": false})",
           "--mtp-auto --mtp-sample --prompt-gdpc --prompt-dsa8" },
+        // 0.3.16's name for it; where both are there, this one's.
+        { R"({"nano": true})", "--router8 --mtp-auto --mtp-sample --prompt-gdpc --prompt-dsa8 --kv-pool" },
+        { R"({"nano": true, "router8": false})",
+          "--mtp-auto --mtp-sample --prompt-gdpc --prompt-dsa8 --kv-pool" },
+        { R"({"nano": false, "router8": true})", "" },
+        { R"({"ultra": false, "nano": true})", "" },
     };
     for (const auto& [text, expected] : cases) {
         NIBBLER_DATA_ROW(text);
@@ -475,9 +481,10 @@ NIBBLER_TEST_CASE(thePartsAnOlderApplicationKeptTurnNanoModeOn)
         const MistralSettings s = MistralSettings::fromJson(text, &warning);
         NIBBLER_COMPARE(warning, std::string());
         NIBBLER_COMPARE(options(s), expected);
-        NIBBLER_COMPARE(s.nano, !expected.empty());
+        NIBBLER_COMPARE(s.ultra, !expected.empty());
         const MistralSettings again = MistralSettings::fromJson(s.toJson());
         NIBBLER_COMPARE(again, s);
+        NIBBLER_VERIFY(!contains(s.toJson(), "nano"));
     }
 }
 
@@ -552,7 +559,7 @@ NIBBLER_TEST_CASE(theNewerOptionsGoOnlyWhereTheyAct)
     // MTP drafts as they pay, with MTP; the 2-bit scales off, with the
     // sparse experts.
     s = MistralSettings();
-    s.nano = true;
+    s.ultra = true;
     s.expertS2 = false;
     NIBBLER_VERIFY(contains(line(s), "--mtp 1 --mtp-hot 32768 --mtp-auto "));
     NIBBLER_VERIFY(contains(line(s), "--moe-sparse --no-expert-s2 "));
@@ -605,7 +612,7 @@ NIBBLER_TEST_CASE(theCorpusThePoolAndTheExpertsInRamGoOnlyWhereTheyAct)
 
     s.copyCorpusMib = 64;
     s.expertsHostGib = 8;
-    s.nano = true;
+    s.ultra = true;
     NIBBLER_VERIFY(contains(line(s), "--copy 32 --copy-wide 128 --copy-corpus 64 "));
     NIBBLER_VERIFY(contains(line(s), "--kv8 --prompt-dsa8 --kv-pool --moe-sparse --experts-host-gib 8 "));
     // Copy drafts off: no corpus; the sparse experts off: none in RAM.
@@ -628,7 +635,7 @@ NIBBLER_TEST_CASE(theCorpusThePoolAndTheExpertsInRamGoOnlyWhereTheyAct)
     s = MistralSettings();
     s.copyCorpusMib = 64;
     s.expertsHostGib = 8;
-    s.nano = true;
+    s.ultra = true;
     const std::vector<std::string> left = MistralCommand::leftOut(s, older);
     const std::vector<std::string> taken = MistralCommand::leftOut(s, newer);
     for (const char* flag : { "--copy-corpus", "--experts-host-gib", "--kv-pool" }) {
@@ -682,7 +689,7 @@ NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsGoOnlyWhereTheyAct)
     for (const char* never : kFlags)
         NIBBLER_VERIFY(!contains(line(s), never));
 
-    s.nano = true;
+    s.ultra = true;
     s.mtpAuto = false;
     NIBBLER_VERIFY(contains(line(s), "--trunk8 --router8 --head8 "));
     NIBBLER_VERIFY(contains(line(s), "--mtp 1 --mtp-hot 32768 --mtp-sample "));
@@ -715,7 +722,7 @@ NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsGoOnlyWhereTheyAct)
           "  --prompt-dsa8          with --kv8 (nothing without it): the attention on 8-bit tensor cores\n"
           "  --mtp-sample           with --mtp N: drafts of sampled requests\n");
     s = MistralSettings();
-    s.nano = true;
+    s.ultra = true;
     const std::vector<std::string> left = MistralCommand::leftOut(s, older);
     const std::vector<std::string> taken = MistralCommand::leftOut(s, newer);
     for (const char* flag : kFlags) {
@@ -1102,7 +1109,7 @@ NIBBLER_TEST_CASE(theNewerOptionsGoOnlyToAServerThatTakesThem)
         two.settings.server()->setServerKind("mistral");
         ServerController controller(two.settings.server());
         MistralSettings s = controller.mistralSettings();
-        s.nano = true;
+        s.ultra = true;
         s.expertS2 = false;
         s.ctxStrict = true;
         s.unknownCallsAsText = true;
@@ -1140,7 +1147,7 @@ NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsGoOnlyToAServerThat
         two.settings.server()->setServerKind("mistral");
         ServerController controller(two.settings.server());
         MistralSettings s = controller.mistralSettings();
-        s.nano = true;
+        s.ultra = true;
         NIBBLER_VERIFY(s.trunk8 && s.kv8 && s.mtp > 0);
         NIBBLER_VERIFY(controller.saveMistralSettings(s));
         NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));

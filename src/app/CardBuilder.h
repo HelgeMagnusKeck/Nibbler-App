@@ -126,10 +126,10 @@ public:
     // A part laid out as a row or a column, with its margins and its least
     // height.
     CardPart* add(bool row, const Margins& margins, int minHeight);
-    // The header that opens and closes the card, laid out as a row: the
-    // first part. Its margins are the content's; the chevron's room is
-    // added at the right. The parts added after it are its body.
-    ExpanderHeader* expander(const Margins& margins);
+    // The header that opens and closes the card, laid out as a row (or a
+    // column): the first part. Its margins are the content's; the chevron's
+    // room is added at the right. The parts added after it are its body.
+    ExpanderHeader* expander(const Margins& margins, bool row = true);
     // Headers made from here on open and close the card (ExpanderHeader),
     // their trailing widgets taking their own clicks; the parts after one
     // are its body.
@@ -157,10 +157,15 @@ public:
     // A row: the name with a line under it -- returned, for the caller to
     // fill -- and a control at the right.
     Label* detailRow(const char* name, Widget* control, bool wrap = false);
+    // The same row, its line wrapped, as a header that opens and closes the
+    // rows added after it, closed at first. The control works either way.
+    ExpanderHeader* detailExpander(const char* name, Widget* control, Label** line);
     Widget* finish();
 
 private:
     CardPart* place(CardPart* part, bool row, const Margins& margins, int minHeight);
+    // A detail row's name, line (returned) and control, into its part.
+    static Label* fillDetail(CardPart* part, const char* name, Widget* control, bool wrap);
 
     Widget* m_card;
     std::vector<CardPart*> m_parts;

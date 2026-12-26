@@ -139,8 +139,8 @@ bool isNetworkField(SettingsField field)
         || field == SettingsField::AllowedHosts || field == SettingsField::TrustedOrigins;
 }
 
-// Ultra mode's parts' switches, in their order: their rows only while it
-// is on.
+// Ultra mode's parts' switches, in their order: in the rows that Ultra
+// mode's own opens and closes.
 const std::vector<SettingsField>& ultraParts()
 {
     static const std::vector<SettingsField> fields = { SettingsField::UltraAccept, SettingsField::UltraAcceptSampled,
@@ -668,10 +668,10 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
     // file; left out while neither is so -- then the rows.
     speedHead->setOpen(true);
     {
-        // Ultra mode's parts last, after it, hidden while it is off: Ultra
-        // mode's row the last one shown, rounded at the bottom; the kept
-        // conversations' disk space hidden while they are off. No other
-        // header in the card.
+        // Ultra mode's parts last, after it, hidden while its row is
+        // closed: that row the last one shown, rounded at the bottom; the
+        // kept conversations' disk space hidden while they are off. No
+        // other header in the card.
         const std::vector<Widget*>& parts = page.card("Performance")->children();
         NIBBLER_COMPARE(parts.size(), performance.size() + 3);
         for (size_t i = 0; i < performance.size() && i + 3 < parts.size(); ++i) {
@@ -681,7 +681,8 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
                             isUltraPart(performance[i]) || performance[i] == SettingsField::KvDiskGib);
         }
         for (size_t i = 1; i < parts.size(); ++i)
-            NIBBLER_VERIFY(dynamic_cast<const ExpanderHeader*>(parts[i]) == nullptr);
+            NIBBLER_COMPARE(dynamic_cast<const ExpanderHeader*>(parts[i]) != nullptr,
+                            parts[i] == page.row(SettingsField::Ultra));
         NIBBLER_COMPARE(page.row(SettingsField::Ultra)->corners(), static_cast<int>(RoundBottom));
         NIBBLER_VERIFY(!page.sideFileOffShown());
         NIBBLER_VERIFY(!page.w4FileWrongShown());
@@ -693,7 +694,8 @@ NIBBLER_TEST_CASE(theSectionAndItsCards)
         NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
         // Ultra mode's rows and the later ones are off, as this server
         // (0.4.8's options) does not take them; Ultra mode's parts are
-        // hidden while it is off, the kept conversations' size as well.
+        // hidden while its row is closed, the kept conversations' size
+        // while they are off.
         if (takenOnlyByNewer(field)) {
             NIBBLER_COMPARE(shown(page.row(field)), !isUltraPart(field) && field != SettingsField::KvDiskGib);
             NIBBLER_VERIFY(!page.row(field)->isEnabled());
@@ -2934,6 +2936,25 @@ void openPerformance(SettingsPage& page)
         head->setOpen(true);
 }
 
+// Ultra mode's row, which opens and closes its parts'.
+ExpanderHeader* ultraHeader(SettingsPage& page)
+{
+    return dynamic_cast<ExpanderHeader*>(page.row(SettingsField::Ultra));
+}
+
+// A click with the left button on `widget`, at `pos` in it.
+void clickAt(Widget* widget, const Point& pos)
+{
+    MouseEvent click;
+    click.pos = pos;
+    click.button = MouseButton::Left;
+    click.buttons = static_cast<int>(MouseButton::Left);
+    widget->dispatchMousePress(click);
+    click.pos = pos;
+    click.buttons = 0;
+    widget->dispatchMouseRelease(click);
+}
+
 // What the server would be started with now.
 std::vector<std::string> startArguments(const Fixture& f)
 {
@@ -3021,8 +3042,9 @@ bool passed(const std::vector<std::string>& args, const char* flag, const char* 
 
 } // namespace
 
-// Ultra mode is a switch in the Performance card, off by default; its
-// parts' switches show only under it, each on there. A part off is saved
+// Ultra mode is a switch in the Performance card, off by default; its row
+// opens and closes its parts' (ultraModesRowOpensAndClosesItsParts), each
+// on there and greyed while it is off. A part off is saved
 // as the start scripts read it and passed as its way off after --ultra; on
 // takes its key out again. Ultra off passes none of them. Reset to
 // defaults turns Ultra off and its parts on and takes the keys out. No
@@ -3052,7 +3074,9 @@ NIBBLER_TEST_CASE(ultraModeIsASwitchOffByDefault)
     NIBBLER_COMPARE(page.presetBox()->currentText(), std::string("Default"));
     NIBBLER_VERIFY(!page.resetAllButton()->isEnabled());
 
-    // Ultra on: its parts show, each on, at its default; only --ultra passed.
+    // Ultra on: its parts act, each on, at its default; only --ultra passed.
+    NIBBLER_VERIFY(ultraHeader(page) != nullptr);
+    ultraHeader(page)->setOpen(true);
     page.toggleSwitch(SettingsField::Ultra)->setOn(true);
     NIBBLER_VERIFY(page.form().ultra);
     NIBBLER_VERIFY(!page.form().isDefault(SettingsField::Ultra));
@@ -3135,12 +3159,14 @@ NIBBLER_TEST_CASE(ultraModeIsASwitchOffByDefault)
     }
     page.discardChanges();
 
-    // Ultra off: its parts' rows go with it, their keys stay in the file,
-    // and nothing of Ultra mode's is passed.
+    // Ultra off: its parts are greyed, their keys stay in the file, and
+    // nothing of Ultra mode's is passed.
     page.toggleSwitch(SettingsField::Ultra)->setOn(false);
     for (const UltraPartRow& part : kUltraPartRows) {
         NIBBLER_DATA_ROW(std::string("ultra off ") + part.key);
-        NIBBLER_VERIFY(!shown(page.row(part.field)));
+        NIBBLER_VERIFY(shown(page.row(part.field)));
+        NIBBLER_VERIFY(!page.row(part.field)->isEnabled());
+        NIBBLER_COMPARE(page.rowMessage(part.field), std::string());
     }
     NIBBLER_VERIFY(page.save());
     {
@@ -3154,11 +3180,11 @@ NIBBLER_TEST_CASE(ultraModeIsASwitchOffByDefault)
             NIBBLER_COMPARE(countOf(args, part.flag), std::ptrdiff_t(0));
         }
     }
-    // On again: the rows back, as they were.
+    // On again: the parts as they were.
     page.toggleSwitch(SettingsField::Ultra)->setOn(true);
     for (const UltraPartRow& part : kUltraPartRows) {
         NIBBLER_DATA_ROW(std::string("back ") + part.key);
-        NIBBLER_VERIFY(shown(page.row(part.field)));
+        NIBBLER_VERIFY(page.row(part.field)->isEnabled());
         NIBBLER_VERIFY(!page.toggleSwitch(part.field)->isOn());
     }
 
@@ -3168,7 +3194,7 @@ NIBBLER_TEST_CASE(ultraModeIsASwitchOffByDefault)
     NIBBLER_VERIFY(page.form().isDefault(SettingsField::Ultra));
     for (const UltraPartRow& part : kUltraPartRows) {
         NIBBLER_DATA_ROW(std::string("reset ") + part.key);
-        NIBBLER_VERIFY(!shown(page.row(part.field)));
+        NIBBLER_VERIFY(!page.row(part.field)->isEnabled());
         NIBBLER_VERIFY(page.toggleSwitch(part.field)->isOn());
         NIBBLER_VERIFY(page.form().isDefault(part.field));
     }
@@ -3187,6 +3213,53 @@ NIBBLER_TEST_CASE(ultraModeIsASwitchOffByDefault)
             NIBBLER_COMPARE(countOf(args, part.flag), std::ptrdiff_t(0));
         }
     }
+}
+
+// A click on Ultra mode's row opens and closes its parts', closed at
+// first; a click on its switch turns it on and off either way and leaves
+// them open or closed.
+NIBBLER_TEST_CASE(ultraModesRowOpensAndClosesItsParts)
+{
+    Fixture f({}, "ultra");
+    SettingsPage& page = *f.page;
+    NIBBLER_VERIFY(f.optionsKnown());
+    MainThread::drain();
+    showModelSection(page);
+    openPerformance(page);
+    page.activateLayout();
+    ExpanderHeader* head = ultraHeader(page);
+    ToggleSwitch* toggle = page.toggleSwitch(SettingsField::Ultra);
+    NIBBLER_VERIFY(head && !head->isOpen() && head->width() > 400);
+    // The switch ends where the chevron's room begins.
+    const Point corner = toggle->mapTo(head, Point(toggle->width(), 0));
+    NIBBLER_VERIFY(corner.x <= head->width() - ExpanderHeader::kChevronRoom && corner.x > head->width() / 2);
+    const auto partsShown = [&] {
+        size_t count = 0;
+        for (const SettingsField field : ultraParts())
+            count += shown(page.row(field)) ? 1 : 0;
+        return count;
+    };
+    const auto clickRow = [&] { clickAt(head, Point(24, head->height() / 2)); };
+    const auto clickSwitch = [&] { clickAt(toggle, Point(toggle->width() / 2, toggle->height() / 2)); };
+    for (const bool open : { false, true }) {
+        NIBBLER_DATA_ROW(open ? "open" : "closed");
+        for (const bool on : { true, false }) {
+            clickSwitch();
+            NIBBLER_COMPARE(toggle->isOn(), on);
+            NIBBLER_COMPARE(page.form().ultra, on);
+            NIBBLER_COMPARE(head->isOpen(), open);
+            NIBBLER_COMPARE(partsShown(), open ? ultraParts().size() : size_t(0));
+            for (const SettingsField field : ultraParts())
+                NIBBLER_COMPARE(page.row(field)->isEnabled(), on);
+        }
+        NIBBLER_COMPARE(head->corners(), open ? 0 : static_cast<int>(RoundBottom));
+        clickRow();
+        NIBBLER_COMPARE(head->isOpen(), !open);
+        NIBBLER_VERIFY(!page.form().ultra);
+    }
+    NIBBLER_COMPARE(partsShown(), size_t(0));
+    // On and off again leaves nothing to save.
+    NIBBLER_VERIFY(!page.saveButton()->isEnabled());
 }
 
 // A settings.json written by hand with the keys shows them on the
@@ -3212,8 +3285,8 @@ NIBBLER_TEST_CASE(aSaveKeepsUltraModeAndTheServerGetsIt)
     }
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::Ultra)->isOn());
     for (const UltraPartRow& part : kUltraPartRows) {
-        NIBBLER_DATA_ROW(std::string("shown ") + part.key);
-        NIBBLER_VERIFY(shown(page.row(part.field)));
+        NIBBLER_DATA_ROW(std::string("acts ") + part.key);
+        NIBBLER_VERIFY(page.row(part.field)->isEnabled());
     }
     NIBBLER_VERIFY(page.toggleSwitch(SettingsField::UltraAccept)->isOn());
     NIBBLER_VERIFY(page.form().isDefault(SettingsField::UltraAccept));
@@ -3247,13 +3320,13 @@ NIBBLER_TEST_CASE(aSaveKeepsUltraModeAndTheServerGetsIt)
     // The server takes it, but the App no longer passes it.
     NIBBLER_VERIFY(f.controller->serverOptions().supports("--block-verify"));
     NIBBLER_COMPARE(countOf(args, "--block-verify"), std::ptrdiff_t(0));
-    // A part off written by hand without Ultra mode: shown off once Ultra is
-    // on, kept, and not passed while Ultra is off.
+    // A part off written by hand without Ultra mode: shown off, kept, and
+    // not passed while Ultra is off.
     writeFile(f.settingsFile(), R"({"gdn16": false, "mine": "kept"})");
     f.controller->reinspect();
     MainThread::drain();
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Ultra)->isOn());
-    NIBBLER_VERIFY(!shown(page.row(SettingsField::Gdn16)));
+    NIBBLER_VERIFY(!page.row(SettingsField::Gdn16)->isEnabled());
     NIBBLER_VERIFY(!page.form().isDefault(SettingsField::Gdn16));
     NIBBLER_VERIFY(!page.toggleSwitch(SettingsField::Gdn16)->isOn());
     page.toggleSwitch(SettingsField::Kv8)->setOn(false);
@@ -3266,8 +3339,8 @@ NIBBLER_TEST_CASE(aSaveKeepsUltraModeAndTheServerGetsIt)
 }
 
 // A server without Ultra mode (the kernel forms' of 2026-12-21): the rows
-// are off with the note every such row has, the parts' hidden even with
-// Ultra on in the file, the keys kept on a save but not passed.
+// are off with the note every such row has, Ultra mode's closed, the keys
+// kept on a save but not passed.
 NIBBLER_TEST_CASE(aServerWithoutUltraModeTurnsItsRowsOff)
 {
     Fixture f(R"({"ultra": true, "gdn16": false, "ultraAccept": "0"})", "kernelforms");
@@ -3780,7 +3853,6 @@ NIBBLER_TEST_CASE(anOlderAppsTypedAcceptancesBecomeSwitches)
         openPerformance(page);
         for (const SettingsField field : { greedy, sampled }) {
             NIBBLER_DATA_ROW(std::to_string(static_cast<int>(field)));
-            NIBBLER_VERIFY(shown(page.row(field)));
             NIBBLER_VERIFY(page.row(field)->isEnabled());
             NIBBLER_COMPARE(page.rowMessage(field), std::string());
         }

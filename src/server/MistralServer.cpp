@@ -96,8 +96,8 @@ std::string MistralSettings::toJson() const
     put(out, "copyCorpusMib", copyCorpusMib, d.copyCorpusMib);
     put(out, "expertS2", expertS2, d.expertS2);
     put(out, "expertsHostGib", expertsHostGib, d.expertsHostGib);
-    put(out, "nano", nano, d.nano);
-    for (const NanoPart& part : kNanoParts)
+    put(out, "ultra", ultra, d.ultra);
+    for (const MistralUltraPart& part : kMistralUltraParts)
         put(out, part.key, this->*part.on, d.*part.on);
     put(out, "ctxStrict", ctxStrict, d.ctxStrict);
     put(out, "trunk4Skip", trunk4Skip, d.trunk4Skip);
@@ -162,21 +162,24 @@ MistralSettings MistralSettings::fromJson(std::string_view text, std::string* wa
     r.read("copyCorpusMib", s.copyCorpusMib);
     r.read("expertS2", s.expertS2);
     r.read("expertsHostGib", s.expertsHostGib);
-    r.read("nano", s.nano);
-    for (const NanoPart& part : kNanoParts)
+    // 0.3.16 called it Nano mode.
+    const char* const ultraName = object.contains("ultra") ? "ultra" : "nano";
+    r.read(ultraName, s.ultra);
+    r.retire("nano");
+    for (const MistralUltraPart& part : kMistralUltraParts)
         r.read(part.key, s.*part.on);
-    // An application before Nano mode kept a part only where it was on, and
-    // this one only where it is off: a part on and no word of Nano mode is
+    // An application before Ultra mode kept a part only where it was on, and
+    // this one only where it is off: a part on and no word of Ultra mode is
     // its file, which starts the server as it did.
-    const auto keptOn = [&object](const NanoPart& part) {
+    const auto keptOn = [&object](const MistralUltraPart& part) {
         const auto it = object.find(part.key);
         return it != object.end() && it->is_boolean() && it->get<bool>();
     };
-    const auto nanoKey = object.find("nano");
-    if ((nanoKey == object.end() || nanoKey->is_null())
-        && std::any_of(std::begin(kNanoParts), std::end(kNanoParts), keptOn)) {
-        s.nano = true;
-        for (const NanoPart& part : kNanoParts)
+    const auto ultraKey = object.find(ultraName);
+    if ((ultraKey == object.end() || ultraKey->is_null())
+        && std::any_of(std::begin(kMistralUltraParts), std::end(kMistralUltraParts), keptOn)) {
+        s.ultra = true;
+        for (const MistralUltraPart& part : kMistralUltraParts)
             s.*part.on = keptOn(part);
     }
     r.read("ctxStrict", s.ctxStrict);
@@ -352,7 +355,7 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--api-key", { forLog ? std::string("(hidden)") : s.apiKey });
     if (s.trunk8)
         add("--trunk8");
-    if (s.trunk8 && s.nanoPart(&MistralSettings::router8))
+    if (s.trunk8 && s.ultraPart(&MistralSettings::router8))
         add("--router8");
     if (s.head8)
         add("--head8");
@@ -373,9 +376,9 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--mtp", { std::to_string(s.mtp) });
     if (s.mtp > 0 && s.mtpHot > 0)
         add("--mtp-hot", { std::to_string(s.mtpHot) });
-    if (s.mtp > 0 && s.nanoPart(&MistralSettings::mtpAuto))
+    if (s.mtp > 0 && s.ultraPart(&MistralSettings::mtpAuto))
         add("--mtp-auto");
-    if (s.mtp > 0 && s.nanoPart(&MistralSettings::mtpSample))
+    if (s.mtp > 0 && s.ultraPart(&MistralSettings::mtpSample))
         add("--mtp-sample");
     if (s.copy > 0)
         add("--copy", { std::to_string(s.copy) });
@@ -404,13 +407,13 @@ std::vector<std::pair<std::string, std::vector<std::string>>> optionsOf(const Mi
         add("--prompt-moe4");
     if (s.trunk4 && s.promptT4x2)
         add("--prompt-t4x2");
-    if (s.nanoPart(&MistralSettings::promptGdpc))
+    if (s.ultraPart(&MistralSettings::promptGdpc))
         add("--prompt-gdpc");
     if (s.kv8)
         add("--kv8");
-    if (s.kv8 && s.nanoPart(&MistralSettings::promptDsa8))
+    if (s.kv8 && s.ultraPart(&MistralSettings::promptDsa8))
         add("--prompt-dsa8");
-    if (s.nanoPart(&MistralSettings::kvPool))
+    if (s.ultraPart(&MistralSettings::kvPool))
         add("--kv-pool");
     if (s.moeSparse)
         add("--moe-sparse");

@@ -46,15 +46,15 @@ constexpr int kTextMaxLength = 1024;
 // FolderSwitch: a switch whose setting is a folder, empty for off.
 enum class Kind { Toggle, FolderSwitch, Number, OptionalNumber, Text, Context, Slots };
 
-// Nano mode's row, over its parts' (kNanoParts).
-constexpr const char* kNano = "nano";
+// Ultra mode's row, over its parts' (kMistralUltraParts).
+constexpr const char* kUltra = "ultra";
 
-// Whether the server takes any of Nano mode's parts.
-bool takesNano(const ServerOptions& options)
+// Whether the server takes any of Ultra mode's parts.
+bool takesUltra(const ServerOptions& options)
 {
     return !options.known
-        || std::any_of(std::begin(kNanoParts), std::end(kNanoParts),
-                       [&options](const NanoPart& part) { return options.supports(part.option); });
+        || std::any_of(std::begin(kMistralUltraParts), std::end(kMistralUltraParts),
+                       [&options](const MistralUltraPart& part) { return options.supports(part.option); });
 }
 
 // Whether a row acts, as far as the other settings go.
@@ -101,8 +101,8 @@ struct MistralSettingsPage::Row {
     std::string MistralSettings::*text = nullptr;
     // An empty box's grey text: the server's own value.
     const char* placeholder = nullptr;
-    // A part of Nano mode: shown only while that is on.
-    bool nanoPart = false;
+    // A part of Ultra mode: under its row, off while that is off.
+    bool ultraPart = false;
 
     TextField* box = nullptr;
     ToggleSwitch* toggle = nullptr;
@@ -337,13 +337,14 @@ void MistralSettingsPage::buildRows(Widget* page)
                "--prompt-chunk", &S::promptChunk),
         number("promptBudget", "Performance", "Prompt rows per round",
                "While others write; 0 a whole chunk.", "--prompt-budget", &S::promptBudget),
-        // Nano mode last, its parts under it, as the Qwen page has Ultra
-        // mode: a switch each, shown only while it is on (refresh()). No
-        // option of its own: the parts are the server's.
-        toggle(kNano, "Performance", "Nano mode",
+        // Ultra mode last, its parts under it, as the Qwen page has Ultra
+        // mode: a switch each, in the rows its own opens and closes, off
+        // while it is off (refresh()). No option of its own: the parts are
+        // the server's.
+        toggle(kUltra, "Performance", "Ultra mode",
                "Reads and writes a little faster and shares the memory between requests. The text can differ "
                "slightly, with no measurable loss. Default: off.",
-               "", &S::nano),
+               "", &S::ultra),
         toggle("router8", "Performance", "8-bit expert routers",
                "The expert routers in 8 bits too: a little faster. Only with the 8-bit trunk.", "--router8",
                &S::router8, withTrunk8),
@@ -365,8 +366,8 @@ void MistralSettingsPage::buildRows(Widget* page)
                "newer servers keep more conversations than requests at once. Same answers.",
                "--kv-pool", &S::kvPool),
     };
-    for (const NanoPart& part : kNanoParts)
-        row(part.key)->nanoPart = true;
+    for (const MistralUltraPart& part : kMistralUltraParts)
+        row(part.key)->ultraPart = true;
     row("snapshots")->optionalNumber = &S::snapshots;
     // The rows whose part the memory plan names; the vision weights are
     // the pinned buffers.
@@ -461,8 +462,13 @@ void MistralSettingsPage::buildRows(Widget* page)
             cell->layout()->addWidget(r.box, 0, AlignVCenter);
             m_trunk4->buildButton(cell);
         }
-        r.line = card->detailRow(r.name, cell, true);
-        r.cardPart = static_cast<CardPart*>(r.line->parentWidget()->parentWidget());
+        if (std::string(r.field) == kUltra) {
+            // The rows after it, its parts, are its body.
+            r.cardPart = card->detailExpander(r.name, cell, &r.line);
+        } else {
+            r.line = card->detailRow(r.name, cell, true);
+            r.cardPart = static_cast<CardPart*>(r.line->parentWidget()->parentWidget());
+        }
         if (sideFile)
             m_trunk4->buildTexts(r.line->parentWidget());
         if (r.costPart) {
@@ -932,6 +938,12 @@ bool MistralSettingsPage::rowShown(const std::string& field) const
     return r && !r->cardPart->isHidden();
 }
 
+ExpanderHeader* MistralSettingsPage::rowHeader(const std::string& field) const
+{
+    const Row* r = row(field);
+    return r ? dynamic_cast<ExpanderHeader*>(r->cardPart) : nullptr;
+}
+
 int MistralSettingsPage::rowCorners(const std::string& field) const
 {
     const Row* r = row(field);
@@ -999,9 +1011,9 @@ void MistralSettingsPage::refresh()
         for (const MistralProblem& p : problems)
             if (problem.empty() && p.field == r.field)
                 problem = p.message;
-        const bool isNano = r.flagMember == &MistralSettings::nano;
-        const bool listed = isNano ? takesNano(options) : !options.known || !*r.flag || options.supports(r.flag);
-        const bool active = r.active(m_form);
+        const bool isUltra = r.flagMember == &MistralSettings::ultra;
+        const bool listed = isUltra ? takesUltra(options) : !options.known || !*r.flag || options.supports(r.flag);
+        const bool active = r.active(m_form) && (!r.ultraPart || m_form.ultra);
         r.control->setEnabled(listed && active);
         if (r.box)
             r.box->setInvalid(!problem.empty());
@@ -1010,16 +1022,13 @@ void MistralSettingsPage::refresh()
             r.line->setText(problem);
         } else if (!listed) {
             r.line->setTextRole(TextRole::Caution);
-            r.line->setText(isNano ? std::string("This server has none of its options.")
-                                   : std::string("This server does not take ") + r.flag + ".");
+            r.line->setText(isUltra ? std::string("This server has none of its options.")
+                                    : std::string("This server does not take ") + r.flag + ".");
         } else {
             r.line->setTextRole(TextRole::Secondary);
             r.line->setText(r.kind == Kind::FolderSwitch ? DisplayText::keptConversations(kvDiskFolder())
                                                          : std::string(r.note));
         }
-        if (r.nanoPart)
-            if (ExpanderHeader* head = r.cardPart->owner())
-                head->setPartShown(r.cardPart, m_form.nano && takesNano(options));
     }
 
     const bool changed = !(m_form == m_saved) || !m_typed.empty();

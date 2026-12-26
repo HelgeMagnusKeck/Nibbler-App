@@ -214,15 +214,16 @@ files hold what users wrote; the folder, named under the switch, is
 `%LOCALAPPDATA%\Nibbler\kv-disk`, on Linux
 `~/.local/share/nibbler/kv-disk`) with the disk space they may take,
 a row shown only while that is on, and Ultra mode (off; it changes the written text a little, so no
-preset turns it on) with a switch for each of its parts under it, shown
-only while Ultra mode is on and on there: lossy acceptance for greedy
+preset turns it on), whose row opens and closes the rows of its parts
+(closed at first; its switch works either way), a switch for each, on, and
+greyed while Ultra mode is off: lossy acceptance for greedy
 requests, for sampled requests, and the 16-bit linear-attention state (a
 part off writes `"ultraAccept": "0"`, `"ultraAcceptSampled": "0"` or
 `"gdn16": false`; the parts are `kUltraParts` in `ServerLayout.h`, so a
 new one is an entry there and a switch on the page); all are switched off
 for a server whose `--help` does not name their option (`--ultra`,
-`--ultra-accept`, `--ultra-accept-sampled`, `--no-gdn16`), and the parts'
-rows are hidden for one without `--ultra`),
+`--ultra-accept`, `--ultra-accept-sampled`, `--no-gdn16`), and Ultra
+mode's row stays closed for one without `--ultra`),
 *Pictures* (on or off,
 pictures from web links, the largest picture, the picture cache), *Thinking* (the thinking loop,
 the answer room) and *Compatibility* (the model's name in the API). Each field is
@@ -622,7 +623,7 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   default root (`ServerLayout::defaultMistralKvDiskDir()`), or the folder
   the settings already name; and `kvDiskGib` (`--kv-disk-gib`, 1 to 1024,
   empty the server's 8), the most it holds. And of 2026-12-26, four
-  switches, parts of Nano mode: `router8` (`--router8`, the expert
+  switches, parts of Ultra mode: `router8` (`--router8`, the expert
   routers in 8 bits too, only with the 8-bit trunk), `promptGdpc`
   (`--prompt-gdpc`, prompts over 512 tokens read in blocks of 16),
   `promptDsa8` (`--prompt-dsa8`, 8-bit attention while reading, only with
@@ -631,17 +632,20 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   with MTP drafts). The first three change the text slightly, with no
   measurable loss; with the last a seed gives another text, distributed as
   without it.
-- *Nano mode* (`nano`, off by default) is the last row of the page's
+- *Ultra mode* (`ultra`, off by default) is the last row of the page's
   Performance card, as Ultra mode is of the Qwen server's: a switch of the
-  application's own, with no option of the server's behind it. While it is
-  on, a switch for each of its parts shows under it, each on by default:
+  application's own, with no option of the server's behind it. Its row
+  opens and closes the rows of its parts (closed at first; its switch works
+  either way), a switch for each, on by default and greyed while it is off:
   those four, `mtpAuto` (`--mtp-auto`) and `kvPool` (`--kv-pool`), the
-  parts listed in `kNanoParts` (`MistralServer.h`). A part's option is
-  passed only with Nano mode on. Kept are `"nano":true` and a part that is
-  off (`"router8":false`), also while Nano mode is off. Up to 0.3.15 each
+  parts listed in `kMistralUltraParts` (`MistralServer.h`). A part's option is
+  passed only with Ultra mode on. Kept are `"ultra":true` and a part that is
+  off (`"router8":false`), also while Ultra mode is off. Up to 0.3.15 each
   part was a switch of its own, off by default and kept as `true`: such
-  settings, a part on and no `nano`, are read as Nano mode on with those
-  parts alone, so the server's command line stays as it was.
+  settings, a part on and no `ultra`, are read as Ultra mode on with those
+  parts alone, so the server's command line stays as it was. 0.3.16 called
+  it Nano mode and kept it as `nano`, which is still read. Unlike the Qwen
+  server's Ultra mode, its parts have no measurable loss of quality.
 - *Switch.* `ServerController::switchTo()` stops the server that runs and
   starts the other, and makes it the active model from then on (the next
   start goes by it). The tray flyout shows a line with the model that runs
@@ -682,7 +686,7 @@ server", "Mistral 5 Nano server" and "package and model" parts.
   last case of `tst_flyoutview` runs the real Mistral server and is skipped
   unless `NIBBLER_E2E_MISTRAL_SERVER` (its folder) and
   `NIBBLER_E2E_MISTRAL_MODEL` (its checkpoint) are set
-  (`NIBBLER_E2E_MISTRAL_NANO=1` turns Nano mode on,
+  (`NIBBLER_E2E_MISTRAL_ULTRA=1` turns Ultra mode on,
   `NIBBLER_E2E_MISTRAL_TRUNK4`: the calibrated side file, which turns the
   4-bit trunk on). It loads the model: run that program alone, through the
   GPU lock.

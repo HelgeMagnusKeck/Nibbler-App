@@ -1794,7 +1794,8 @@ NIBBLER_TEST_CASE(everyCardOpensAndClosesOnItsHeader)
     };
     collect(collect, &page);
     // Memory, then Configuration, Thinking, Pictures, Compatibility and
-    // Performance, the Qwen server's page's order: one header each.
+    // Performance, the Qwen server's page's order: one header each, and in
+    // the last Ultra mode's, over its parts.
     std::vector<std::string> titles;
     for (ExpanderHeader* head : headers) {
         std::string title;
@@ -1810,8 +1811,12 @@ NIBBLER_TEST_CASE(everyCardOpensAndClosesOnItsHeader)
     if (!titles.empty() && titles.front() == "Memory")
         titles.erase(titles.begin());
     NIBBLER_COMPARE(titles, (std::vector<std::string> { "Configuration", "Thinking", "Pictures", "Compatibility",
-                                                        "Performance" }));
+                                                        "Performance", "Ultra mode" }));
     for (ExpanderHeader* head : headers) {
+        if (head->owner()) {
+            NIBBLER_VERIFY(head == page.rowHeader("ultra") && !head->isOpen());
+            continue;
+        }
         NIBBLER_VERIFY(head->isOpen());
         const std::vector<Widget*>& parts = head->parentWidget()->children();
         NIBBLER_VERIFY(parts.size() >= 2);
@@ -1821,7 +1826,7 @@ NIBBLER_TEST_CASE(everyCardOpensAndClosesOnItsHeader)
         head->setOpen(true);
         NIBBLER_VERIFY(!parts[1]->isHidden());
     }
-    NIBBLER_VERIFY(page.rowShown("promptBudget") && page.rowShown("nano"));
+    NIBBLER_VERIFY(page.rowShown("promptBudget") && page.rowShown("ultra"));
 }
 
 // The rows of 2026-12-23's options: each greyed where it does not act
@@ -1849,12 +1854,12 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
             NIBBLER_VERIFY(!page.rowEnabled("ctxStrict"));
             continue;
         }
+        page.switchTo("ultra", true);
         for (const char* field : { "copyWide", "mtpAuto", "expertS2", "ctxStrict", "unknownCallsAsText", "vision",
                                    "imageFetch", "imageFetchPrivate", "imageSize", "imageCacheMib", "thinkingLoop",
                                    "answerRoom", "alias", "buildInfo", "promptChunk" })
             NIBBLER_VERIFY(page.rowEnabled(field));
         NIBBLER_VERIFY(contains(page.rowLine("copyWide"), "128 tokens"));
-        page.switchTo("nano", true);
 
         page.typeInto("copy", "15");
         NIBBLER_VERIFY(!page.rowEnabled("copyWide"));
@@ -1898,7 +1903,7 @@ NIBBLER_TEST_CASE(theNewerOptionsRowsFollowTheirSwitchesAndTheServer)
         NIBBLER_VERIFY(page.canSave());
         NIBBLER_VERIFY(page.save());
         const MistralSettings kept = controller.mistralSettings();
-        NIBBLER_VERIFY(!kept.copyWide && kept.nano && kept.mtpAuto && !kept.expertS2 && kept.ctxStrict);
+        NIBBLER_VERIFY(!kept.copyWide && kept.ultra && kept.mtpAuto && !kept.expertS2 && kept.ctxStrict);
         NIBBLER_VERIFY(kept.unknownCallsAsText && kept.imageFetchPrivate);
         NIBBLER_COMPARE(kept.copy, 16);
         NIBBLER_COMPARE(kept.mtp, 3);
@@ -2288,7 +2293,7 @@ NIBBLER_TEST_CASE(theSharedCacheTheExpertsInRamAndTheEarlierDraftsFollowTheServe
             NIBBLER_COMPARE(page.rowLine("copyCorpusMib"), std::string("This server does not take --copy-corpus."));
             continue;
         }
-        for (const char* field : { "kvPool", "expertsHostGib", "copyCorpusMib" })
+        for (const char* field : { "expertsHostGib", "copyCorpusMib" })
             NIBBLER_VERIFY(page.rowEnabled(field));
         NIBBLER_COMPARE(page.memoryCost("expertsHostGib"), std::string());
         NIBBLER_COMPARE(page.contextFit(), std::string());
@@ -2308,8 +2313,9 @@ NIBBLER_TEST_CASE(theSharedCacheTheExpertsInRamAndTheEarlierDraftsFollowTheServe
         NIBBLER_VERIFY(!page.rowInvalid("copyCorpusMib"));
 
         // As kept: 16K, 2 at once, a pool a quarter more than both.
-        NIBBLER_VERIFY(page.form().kvPool);
-        page.switchTo("nano", true);
+        NIBBLER_VERIFY(page.form().kvPool && !page.rowEnabled("kvPool"));
+        page.switchTo("ultra", true);
+        NIBBLER_VERIFY(page.rowEnabled("kvPool"));
         NIBBLER_VERIFY(runUntil([&] {
             return page.contextFit()
                    == "With these settings: 40,960 tokens shared by the requests, up to 16,384 for one.";
@@ -2325,12 +2331,12 @@ NIBBLER_TEST_CASE(theSharedCacheTheExpertsInRamAndTheEarlierDraftsFollowTheServe
         NIBBLER_VERIFY(page.canSave());
         NIBBLER_VERIFY(page.save());
         const MistralSettings kept = controller.mistralSettings();
-        NIBBLER_VERIFY(kept.nano && kept.kvPool);
+        NIBBLER_VERIFY(kept.ultra && kept.kvPool);
         NIBBLER_COMPARE(kept.expertsHostGib, 4);
         NIBBLER_COMPARE(kept.copyCorpusMib, 256);
         NIBBLER_COMPARE(kept.slots, 2);
         page.resetToDefaults();
-        NIBBLER_VERIFY(!page.form().nano);
+        NIBBLER_VERIFY(!page.form().ultra);
         NIBBLER_COMPARE(page.form().expertsHostGib, 0);
         NIBBLER_COMPARE(page.form().copyCorpusMib, 0);
     }
@@ -2404,13 +2410,27 @@ NIBBLER_TEST_CASE(theKeptConversationsFollowTheServerAndTheCache)
     }
 }
 
-// Nano mode, the last row of the Performance card, as Ultra mode is on the
-// Qwen server's page: off, its parts are out of sight and it rounds the
-// card's bottom; on, they are under it, all on, the last one at the bottom.
-// Off again they are gone, each switch as it was. Not for a server with
-// none of its options (0.4.8's). Settings with parts an older application
-// kept open with it on and those parts.
-NIBBLER_TEST_CASE(nanoModeShowsItsPartsUnderIt)
+// A click with the left button on `widget`, at `pos` in it.
+static void clickAt(Widget* widget, const Point& pos)
+{
+    MouseEvent click;
+    click.pos = pos;
+    click.button = MouseButton::Left;
+    click.buttons = static_cast<int>(MouseButton::Left);
+    widget->dispatchMousePress(click);
+    click.pos = pos;
+    click.buttons = 0;
+    widget->dispatchMouseRelease(click);
+}
+
+// Ultra mode, the last row of the Performance card, as Ultra mode is on the
+// Qwen server's page. A click on the row opens and closes its parts, closed
+// at first, and then the row rounds the card's bottom; a click on its
+// switch turns it on and off either way and leaves them open or closed. The
+// parts are all on, and act only while it is on, each switch kept. A server
+// with none of its options (0.4.8's) turns the switch off. Settings with
+// parts an older application kept open with it on and those parts.
+NIBBLER_TEST_CASE(ultraModeOpensAndClosesItsParts)
 {
     NIBBLER_NEEDS_ALL_SERVERS();
     for (const char* kind : { "", "router8" }) {
@@ -2426,43 +2446,92 @@ NIBBLER_TEST_CASE(nanoModeShowsItsPartsUnderIt)
         NIBBLER_VERIFY(runUntil([&] { return controller.serverOptions().known; }));
         const auto shown = [&] {
             size_t count = 0;
-            for (const NanoPart& part : kNanoParts)
+            for (const MistralUltraPart& part : kMistralUltraParts)
                 count += page.rowShown(part.key) ? 1 : 0;
             return count;
         };
-        const std::string last = std::end(kNanoParts)[-1].key;
-        NIBBLER_VERIFY(!page.form().nano);
-        NIBBLER_VERIFY(page.rowShown("nano"));
+        const std::string last = std::end(kMistralUltraParts)[-1].key;
+        NIBBLER_VERIFY(!page.form().ultra);
+        NIBBLER_VERIFY(page.rowShown("ultra"));
         NIBBLER_COMPARE(shown(), size_t(0));
-        NIBBLER_COMPARE(page.rowCorners("nano"), static_cast<int>(RoundBottom));
+        NIBBLER_COMPARE(page.rowCorners("ultra"), static_cast<int>(RoundBottom));
+
+        // The row laid out as in a window, its switch in it.
+        page.setGeometry(Rect(0, 0, 900, 700));
+        page.activateLayout();
+        ExpanderHeader* head = page.rowHeader("ultra");
+        NIBBLER_VERIFY(head && !head->isOpen() && head->width() > 400);
+        ToggleSwitch* toggle = nullptr;
+        for (Widget* child : head->children())
+            if (auto* found = dynamic_cast<ToggleSwitch*>(child))
+                toggle = found;
+        NIBBLER_VERIFY(toggle != nullptr);
+        if (!head || !toggle)
+            continue;
+        NIBBLER_VERIFY(toggle->mapTo(head, Point(toggle->width(), 0)).x
+                       <= head->width() - ExpanderHeader::kChevronRoom);
+        const auto clickRow = [&] { clickAt(head, Point(24, head->height() / 2)); };
+        const auto clickSwitch = [&] { clickAt(toggle, Point(toggle->width() / 2, toggle->height() / 2)); };
+
         if (!*kind) {
-            NIBBLER_VERIFY(!page.rowEnabled("nano"));
-            NIBBLER_COMPARE(page.rowLine("nano"), std::string("This server has none of its options."));
+            NIBBLER_VERIFY(!page.rowEnabled("ultra"));
+            NIBBLER_COMPARE(page.rowLine("ultra"), std::string("This server has none of its options."));
+            // The switch, off, neither turns nor opens; the row opens.
+            clickSwitch();
+            NIBBLER_VERIFY(!page.form().ultra && !head->isOpen());
+            clickRow();
+            NIBBLER_COMPARE(shown(), std::size(kMistralUltraParts));
+            for (const MistralUltraPart& part : kMistralUltraParts) {
+                NIBBLER_DATA_ROW(part.key);
+                NIBBLER_VERIFY(!page.rowEnabled(part.key));
+            }
             continue;
         }
-        NIBBLER_VERIFY(page.rowEnabled("nano"));
-        NIBBLER_VERIFY(page.rowLine("nano").ends_with(" Default: off."));
+        NIBBLER_VERIFY(page.rowEnabled("ultra"));
+        NIBBLER_VERIFY(page.rowLine("ultra").ends_with(" Default: off."));
 
-        page.switchTo("nano", true);
-        NIBBLER_COMPARE(shown(), std::size(kNanoParts));
-        NIBBLER_COMPARE(page.rowCorners("nano"), 0);
+        // Closed: on and off.
+        clickSwitch();
+        NIBBLER_VERIFY(page.form().ultra && !head->isOpen());
+        NIBBLER_COMPARE(shown(), size_t(0));
+        clickSwitch();
+        NIBBLER_VERIFY(!page.form().ultra && !head->isOpen());
+        // Opened while it is off: its parts, on and greyed.
+        clickRow();
+        NIBBLER_VERIFY(head->isOpen() && !page.form().ultra);
+        NIBBLER_COMPARE(shown(), std::size(kMistralUltraParts));
+        NIBBLER_COMPARE(page.rowCorners("ultra"), 0);
         NIBBLER_COMPARE(page.rowCorners(last), static_cast<int>(RoundBottom));
-        for (const NanoPart& part : kNanoParts) {
+        for (const MistralUltraPart& part : kMistralUltraParts) {
             NIBBLER_DATA_ROW(part.key);
             NIBBLER_VERIFY(page.form().*part.on);
+            NIBBLER_VERIFY(!page.rowEnabled(part.key));
+        }
+        // Open: on, and off again, the parts as they were.
+        clickSwitch();
+        NIBBLER_VERIFY(page.form().ultra && head->isOpen());
+        NIBBLER_COMPARE(shown(), std::size(kMistralUltraParts));
+        for (const MistralUltraPart& part : kMistralUltraParts) {
+            NIBBLER_DATA_ROW(part.key);
             NIBBLER_VERIFY(page.rowEnabled(part.key));
         }
         page.switchTo("promptGdpc", false);
-        page.switchTo("nano", false);
-        NIBBLER_COMPARE(shown(), size_t(0));
-        NIBBLER_COMPARE(page.rowCorners("nano"), static_cast<int>(RoundBottom));
+        clickSwitch();
+        NIBBLER_VERIFY(!page.form().ultra && head->isOpen());
+        NIBBLER_COMPARE(shown(), std::size(kMistralUltraParts));
         NIBBLER_VERIFY(!page.form().promptGdpc && page.form().router8);
-        page.switchTo("nano", true);
+        NIBBLER_VERIFY(!page.rowEnabled("router8"));
+        clickSwitch();
+        // Closed while it is on.
+        clickRow();
+        NIBBLER_VERIFY(page.form().ultra && !head->isOpen());
+        NIBBLER_COMPARE(shown(), size_t(0));
+        NIBBLER_COMPARE(page.rowCorners("ultra"), static_cast<int>(RoundBottom));
         NIBBLER_VERIFY(page.save());
-        NIBBLER_COMPARE(two.settings.server()->mistralOptions().find("\"nano\":true") != std::string::npos, true);
+        NIBBLER_COMPARE(two.settings.server()->mistralOptions().find("\"ultra\":true") != std::string::npos, true);
         NIBBLER_VERIFY(controller.mistralSettings() == page.form());
         page.resetToDefaults();
-        NIBBLER_VERIFY(!page.form().nano && page.form().promptGdpc);
+        NIBBLER_VERIFY(!page.form().ultra && page.form().promptGdpc);
         NIBBLER_COMPARE(shown(), size_t(0));
 
         // As 0.3.15 kept them, read as the application starts.
@@ -2470,14 +2539,14 @@ NIBBLER_TEST_CASE(nanoModeShowsItsPartsUnderIt)
         ServerController updated(two.settings.server());
         MistralSettingsPage after(&updated);
         NIBBLER_VERIFY(runUntil([&] { return updated.serverOptions().known; }));
-        NIBBLER_VERIFY(after.form().nano && after.form().mtpAuto && after.form().kvPool);
+        NIBBLER_VERIFY(after.form().ultra && after.form().mtpAuto && after.form().kvPool);
         NIBBLER_VERIFY(!after.form().router8 && !after.form().mtpSample);
-        NIBBLER_VERIFY(after.rowShown("mtpAuto") && after.rowShown("router8"));
+        NIBBLER_VERIFY(!after.rowShown("mtpAuto") && after.rowEnabled("mtpAuto") && after.rowEnabled("router8"));
         NIBBLER_VERIFY(!after.canSave());
     }
 }
 
-// The switches of 2026-12-26, parts of Nano mode: off where the server does
+// The switches of 2026-12-26, parts of Ultra mode: off where the server does
 // not take them (the kvdisk stand-in, 0.4.16's options); with one that
 // does, the routers follow the 8-bit trunk, the 8-bit prompt attention the
 // FP8 caches and the sampled drafts the MTP drafts, and the prompt in
@@ -2502,7 +2571,7 @@ NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsFollowTheirSwitches
         const bool newer = std::string(kind) == "router8";
         for (const auto& [field, flag] : rows) {
             NIBBLER_VERIFY(page.hasRow(field));
-            NIBBLER_COMPARE(page.rowEnabled(field), newer);
+            NIBBLER_VERIFY(!page.rowEnabled(field));
             if (!newer)
                 NIBBLER_COMPARE(page.rowLine(field), "This server does not take " + flag + ".");
         }
@@ -2517,6 +2586,8 @@ NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsFollowTheirSwitches
                     out += (out.empty() ? "" : " ") + row.first;
             return out;
         };
+        page.switchTo("ultra", true);
+        NIBBLER_COMPARE(enabled(), std::string("router8 promptGdpc promptDsa8 mtpSample"));
         page.switchTo("trunk8", false);
         NIBBLER_COMPARE(enabled(), std::string("promptGdpc promptDsa8 mtpSample"));
         page.switchTo("trunk8", true);
@@ -2527,19 +2598,21 @@ NIBBLER_TEST_CASE(theRoutersThePromptFormsAndTheSampledDraftsFollowTheirSwitches
         NIBBLER_COMPARE(enabled(), std::string("router8 promptGdpc promptDsa8"));
         page.typeInto("mtp", "1");
         NIBBLER_COMPARE(enabled(), std::string("router8 promptGdpc promptDsa8 mtpSample"));
+        page.switchTo("ultra", false);
+        NIBBLER_COMPARE(enabled(), std::string());
         NIBBLER_VERIFY(!page.canSave());
 
-        page.switchTo("nano", true);
+        page.switchTo("ultra", true);
         for (const auto& row : rows)
             page.switchTo(row.first, false);
         NIBBLER_VERIFY(page.canSave());
         NIBBLER_VERIFY(page.save());
         const MistralSettings kept = controller.mistralSettings();
-        NIBBLER_VERIFY(kept.nano && !kept.router8 && !kept.promptGdpc && !kept.promptDsa8 && !kept.mtpSample);
+        NIBBLER_VERIFY(kept.ultra && !kept.router8 && !kept.promptGdpc && !kept.promptDsa8 && !kept.mtpSample);
         page.reload();
         NIBBLER_VERIFY(page.form() == kept);
         page.resetToDefaults();
-        NIBBLER_VERIFY(!page.form().nano && page.form().router8 && page.form().promptGdpc && page.form().promptDsa8
+        NIBBLER_VERIFY(!page.form().ultra && page.form().router8 && page.form().promptGdpc && page.form().promptDsa8
                        && page.form().mtpSample);
     }
 }
@@ -4307,6 +4380,64 @@ NIBBLER_TEST_CASE(cascadeScreenshots)
     NIBBLER_VERIFY(runUntil([&] { return planned() && contains(page->memoryStatus(), "After Save: +"); }));
     parts("page-4-after-save");
     page->discard();
+#endif
+}
+
+// Ultra mode's row on both pages as drawn: closed and open, off and on.
+NIBBLER_TEST_CASE(ultraModeScreenshots)
+{
+#ifndef _WIN32
+    NIBBLER_SKIP("Windows only");
+#else
+    NIBBLER_NEEDS_ALL_SERVERS();
+    const char* folder = std::getenv("NIBBLER_WIZARD_SHOTS");
+    if (!folder || !*folder)
+        NIBBLER_SKIP("NIBBLER_WIZARD_SHOTS not set");
+    Paths::makePath(folder);
+    TwoServers two;
+    NIBBLER_VERIFY(two.ready);
+    two.setUpMistral();
+    writeText(two.nanoFolder + "/bin/fake-nano", "router8");
+    two.settings.server()->setSetupDone(true);
+    two.settings.server()->setStartOnLaunch(false);
+    App fixture(two);
+    ServerController* controller = fixture.app->controller();
+    NIBBLER_VERIFY(two.installQwenModel(*controller));
+    fixture.app->start();
+    fixture.window.present();
+    // The Qwen server's page with FAKE_NIBBLER_HELP=ultra, then Mistral's.
+    for (const bool mistral : { false, true }) {
+        NIBBLER_VERIFY(controller->setKind(mistral ? ServerKind::Mistral : ServerKind::Qwen));
+        NIBBLER_VERIFY(runUntil([&] { return controller->serverOptions().known; }));
+        fixture.app->navigation()->setSelectedIndex(1);
+        settle();
+        MistralSettingsPage* page = fixture.app->mistralSettings();
+        SettingsPage* qwen = fixture.app->settingsPage();
+        Widget* shownPage = mistral ? static_cast<Widget*>(page) : qwen;
+        std::vector<ExpanderHeader*> heads;
+        collect(shownPage, heads);
+        for (ExpanderHeader* head : heads)
+            head->setOpen(true);
+        auto* head = mistral ? page->rowHeader("ultra")
+                             : dynamic_cast<ExpanderHeader*>(qwen->row(SettingsField::Ultra));
+        std::vector<ScrollArea*> areas;
+        collect(shownPage, areas);
+        NIBBLER_VERIFY(head && !areas.empty());
+        for (const bool open : { false, true })
+            for (const bool on : { false, true }) {
+                head->setOpen(open);
+                if (mistral)
+                    page->switchTo("ultra", on);
+                else
+                    qwen->toggleSwitch(SettingsField::Ultra)->setOn(on);
+                settle(300);
+                areas.front()->setScrollPosition(areas.front()->maximumScroll());
+                settle(300);
+                NIBBLER_VERIFY(captureWindow(fixture.window, std::string(folder) + (mistral ? "/mistral" : "/qwen")
+                                                                 + "-ultra-" + (open ? "open" : "closed")
+                                                                 + (on ? "-on.bmp" : "-off.bmp")));
+            }
+    }
 #endif
 }
 

@@ -218,16 +218,18 @@ private:
     // `open`: whether a titled card starts open.
     Widget* card(Widget* section, const char* title, const std::vector<Widget*>& trailing = {},
                  bool open = true);
+    // `opens`: the row opens and closes those added after it, closed at
+    // first; its control works either way.
     Row& addRow(Widget* group, SettingsField field, const char* name, const char* note,
-                Widget* control);
+                Widget* control, bool opens = false);
     // A row's part of its card, the control at its right edge; its note
     // and its message line (hidden) handed back where asked for.
     CardPart* addPart(Widget* group, const char* name, const char* note, Widget* control,
-                      Label** noteOut, Label** messageOut, Label** costOut = nullptr);
+                      Label** noteOut, Label** messageOut, Label** costOut = nullptr, bool opens = false);
     TextField* addTextRow(Widget* group, SettingsField field, const char* name, const char* note,
                           int width, const std::string& placeholder = {});
     ToggleSwitch* addSwitchRow(Widget* group, SettingsField field, const char* name,
-                               const char* note);
+                               const char* note, bool opens = false);
     // The context length: a slider of fixed steps, the value beside it.
     void addContextRow(Widget* group);
     // The context length in the form onto its slider and readout.

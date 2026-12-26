@@ -16,6 +16,7 @@
 
 namespace nibbler {
 
+class ExpanderHeader;
 class InfoBar;
 class Label;
 class MemoryBar;
@@ -46,9 +47,9 @@ class ToggleSwitch;
 //                   wide copy rounds, drafts from earlier requests,
 //                   snapshot stride, prompt rows per pass and per round
 //                   (as the Qwen page has its follow-up and prompt-chunk
-//                   switches there); last Nano mode, with a switch for
-//                   each of its parts (kNanoParts) under it while it is
-//                   on, as the Qwen page has Ultra mode
+//                   switches there); last Ultra mode, with a switch for
+//                   each of its parts (kMistralUltraParts) under it, which its
+//                   row opens and closes, as the Qwen page has Ultra mode
 //
 // Every option of the server's --help but its tests' (--fake..., --plan),
 // those the setup's folders give (--models) and the network's (the port,
@@ -107,9 +108,11 @@ public:
     int sliderValue(const std::string& field) const;
     std::string sliderReadout(const std::string& field) const;
     bool hasRow(const std::string& field) const;
-    // Shown in its card where that is open: Nano mode's parts only while
-    // it is on. And the card's corners it rounds (RoundCorners).
+    // Shown in its card where that is open: Ultra mode's parts only while
+    // its row is. The row as the header that opens and closes others, where
+    // it is one ("ultra"). And the card's corners it rounds (RoundCorners).
     bool rowShown(const std::string& field) const;
+    ExpanderHeader* rowHeader(const std::string& field) const;
     int rowCorners(const std::string& field) const;
     bool rowEnabled(const std::string& field) const;
     std::string rowLine(const std::string& field) const;

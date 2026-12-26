@@ -154,8 +154,9 @@ void ExpanderHeader::addControl(Widget* control)
 
 bool ExpanderHeader::overControl(const Point& pos) const
 {
+    // A control may lie in a line of its own in the header.
     for (const Widget* control : m_controls)
-        if (!control->isHidden() && control->geometry().contains(pos))
+        if (!control->isHidden() && control->rect().contains(pos - control->mapTo(this, Point(0, 0))))
             return true;
     return false;
 }
@@ -252,11 +253,11 @@ CardPart* CardBuilder::add(bool row, const Margins& margins, int minHeight)
     return place(new CardPart(m_card), row, margins, minHeight);
 }
 
-ExpanderHeader* CardBuilder::expander(const Margins& margins)
+ExpanderHeader* CardBuilder::expander(const Margins& margins, bool row)
 {
     auto* header = new ExpanderHeader(margins.right, m_card);
     // In the header before it, where there is one: closed with it.
-    place(header, true,
+    place(header, row,
           Margins { margins.left, margins.top, margins.right + ExpanderHeader::kChevronRoom, margins.bottom }, 0);
     header->setCardParts(m_shared);
     m_expander = header;
@@ -337,7 +338,21 @@ Label* CardBuilder::detailRow(const char* name, Widget* control, bool wrap)
     // The control as far in from the right edge as it stands from the top
     // and the bottom in a row of the least height.
     const int edge = control ? (kTallRowHeight - controlStyle().controlHeight) / 2 : kSide;
-    CardPart* part = add(true, Margins { kSide, 10, edge, 10 }, kTallRowHeight);
+    return fillDetail(add(true, Margins { kSide, 10, edge, 10 }, kTallRowHeight), name, control, wrap);
+}
+
+ExpanderHeader* CardBuilder::detailExpander(const char* name, Widget* control, Label** line)
+{
+    ExpanderHeader* head = expander(Margins { kSide, 10, kSide - 8, 10 });
+    head->setMinimumSize(0, kTallRowHeight);
+    *line = fillDetail(head, name, control, true);
+    head->addControl(control);
+    head->setOpen(false);
+    return head;
+}
+
+Label* CardBuilder::fillDetail(CardPart* part, const char* name, Widget* control, bool wrap)
+{
     Widget* texts = PageKit::column(part, 2);
     texts->layout()->addWidget(PageKit::label(texts, name, TextStyle::Body));
     Label* line = PageKit::label(texts, "", TextStyle::Caption, TextRole::Secondary, wrap);

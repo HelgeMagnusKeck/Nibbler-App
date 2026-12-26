@@ -144,8 +144,8 @@ bool* flagOf(SettingsForm& form, SettingsField field)
 }
 
 // Ultra mode's parts' switches, in kUltraParts' order: each on by default,
-// shown only while Ultra mode is on (refreshRows()). A later part is one
-// more line here.
+// in the rows Ultra mode's own opens and closes, off while it is off
+// (refreshRows()). A later part is one more line here.
 struct UltraToggle {
     UltraPart part;
     const char* name;
@@ -521,11 +521,13 @@ SettingsPage::SettingsPage(ServerController* controller, Window* owner, Widget* 
                  "whole, so a chat's answer never pauses. Recommended for PCs that serve coding agents. "
                  "Default: off.");
     // Ultra mode: no preset turns it on, since it changes the written text;
-    // the user's own choice. Its parts follow it, a switch each.
+    // the user's own choice. Its row opens and closes its parts', a switch
+    // each.
     addSwitchRow(speed, SettingsField::Ultra, "Ultra mode",
                  "Writes new code about 6-13 % faster, but does not pass Nibbler's own quality gate. Answers can "
                  "differ a little from the model's own, and rare slips, such as a word in the wrong language, are "
-                 "possible.");
+                 "possible.",
+                 true);
     for (const UltraToggle& toggle : kUltraToggles)
         addSwitchRow(speed, SettingsForm::fieldOf(toggle.part), toggle.name, toggle.note);
 
@@ -645,12 +647,12 @@ void SettingsPage::showW4File()
 }
 
 SettingsPage::Row& SettingsPage::addRow(Widget* group, SettingsField field, const char* name,
-                                        const char* note, Widget* control)
+                                        const char* note, Widget* control, bool opens)
 {
     Label* noteLabel = nullptr;
     Label* message = nullptr;
     Label* cost = nullptr;
-    CardPart* card = addPart(group, name, note, control, &noteLabel, &message, &cost);
+    CardPart* card = addPart(group, name, note, control, &noteLabel, &message, &cost, opens);
     Row& row = m_rows[field];
     row.card = card;
     row.message = message;
@@ -663,16 +665,27 @@ SettingsPage::Row& SettingsPage::addRow(Widget* group, SettingsField field, cons
 }
 
 CardPart* SettingsPage::addPart(Widget* group, const char* name, const char* note, Widget* control,
-                                Label** noteOut, Label** messageOut, Label** costOut)
+                                Label** noteOut, Label** messageOut, Label** costOut, bool opens)
 {
     const SettingsCardStyle cards = settingsCardStyle();
     // A part of the card: the control as far in from its right edge as it
     // stands from the top and the bottom in a row of the least height, the
     // controls of every row on one edge.
     const int edge = (cards.minHeight - controlStyle().controlHeight) / 2;
-    CardPart* card = m_builderOf.at(group)->add(
-        false, Margins { cards.padding.left, cards.padding.left, edge, cards.padding.left },
-        cards.minHeight);
+    CardBuilder* builder = m_builderOf.at(group);
+    CardPart* card = nullptr;
+    if (opens) {
+        // Closed until asked for, its chevron on the card header's line.
+        ExpanderHeader* head = builder->expander(
+            Margins { cards.padding.left, cards.padding.left, CardBuilder::kSide - 8, cards.padding.left }, false);
+        head->setMinimumSize(0, cards.minHeight);
+        head->addControl(control);
+        head->setOpen(false);
+        card = head;
+    } else {
+        card = builder->add(false, Margins { cards.padding.left, cards.padding.left, edge, cards.padding.left },
+                            cards.minHeight);
+    }
     card->layout()->setSpacing(controlStyle().spacingSmall);
 
     Widget* line = PageKit::row(card, cards.contentGap);
@@ -741,10 +754,10 @@ void SettingsPage::connectText(Row& row, TextField* text, SettingsField field)
 }
 
 ToggleSwitch* SettingsPage::addSwitchRow(Widget* group, SettingsField field, const char* name,
-                                         const char* note)
+                                         const char* note, bool opens)
 {
     auto* toggle = new ToggleSwitch;
-    Row& row = addRow(group, field, name, note, toggle);
+    Row& row = addRow(group, field, name, note, toggle, opens);
     row.toggle = toggle;
     toggle->toggled.connect(this, [this, field](bool on) {
         if (m_loading)
@@ -1047,7 +1060,10 @@ void SettingsPage::refreshRows()
         const bool noEffect = promptOption && !block.empty();
         // The table on the SSD is read as it is in the files.
         const bool onSsd = field == SettingsField::NgramBits && m_form.ngramSsd;
-        row.card->setEnabled(supported && !picturesOff && !fetchOff && !noEffect && !onSsd);
+        // Ultra mode's parts act only with it: off, their values kept,
+        // while it is off.
+        const bool ultraOff = SettingsForm::ultraPartOf(field) && !m_form.ultra;
+        row.card->setEnabled(supported && !picturesOff && !fetchOff && !noEffect && !onSsd && !ultraOff);
 
         std::string message;
         TextRole role = TextRole::Critical;
@@ -1093,17 +1109,11 @@ void SettingsPage::refreshRows()
         if (ExpanderHeader* head = part->owner())
             head->setPartShown(part, m_form.kvDisk && options.supports("--kv-disk-dir"));
     }
-    for (const UltraToggle& toggle : kUltraToggles) {
-        // Ultra mode's parts: their rows only with it on, and only for a
-        // server that has it (a file's word is kept either way, as the page
-        // cache's size is).
-        const auto it = m_rows.find(SettingsForm::fieldOf(toggle.part));
-        if (it == m_rows.end())
-            continue;
-        CardPart* part = it->second.card;
-        if (ExpanderHeader* head = part->owner())
-            head->setPartShown(part, m_form.ultra && options.supports("--ultra"));
-    }
+    // Ultra mode's row, off for a server without it, could not be closed.
+    if (const auto it = m_rows.find(SettingsField::Ultra);
+        it != m_rows.end() && options.known && !options.supports("--ultra"))
+        if (auto* head = dynamic_cast<ExpanderHeader*>(it->second.card))
+            head->setOpen(false);
     if (m_apply64Gb) {
         // Only for a server that takes both of its new options; done once
         // the form has them all.
