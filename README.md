@@ -17,13 +17,15 @@ laptop under Windows, or a DGX Spark under Linux.
 Nibbler is made for coding agents. On the Surface Laptop Ultra, Qwen4-35B-A3B writes new code at up to about 270
 tokens a second (a token is a piece of a word) and rewrites a file at up to 1,382; Mistral 5 Nano, a larger model
 (95B weights, 7B active per token), writes new code at up to about 135 and rewrites a file at up to 479; Nemotron
-Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewrites a file at about 870
-([Speed](#speed)). The app itself is light: the Windows installer is about 5 MB, the Linux archive about 3 MB, and there is no browser inside.
+Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewrites a file at about 850, and on an RTX
+4070 laptop with 8 GB of GPU memory at about 100 and 500 ([Speed](#speed)). The app itself is light: the Windows installer is about 5 MB, the Linux archive about 3 MB, and there is no browser inside.
 
 **To start,** check [What you need](#what-you-need), then follow [Getting started](#getting-started).
 
-<!-- The images come from the servers' repos: docs/readme/stats.svg of Nibbler (its stats.py) and, as
-     stats-mistral.svg, of Nibbler for Mistral 5 Nano (its stats.py). Copy them again when they change. -->
+<!-- The images come from the servers' repos: docs/readme/stats.svg of Nibbler (its stats.py), as stats-mistral.svg of
+     Nibbler for Mistral 5 Nano (its stats.py), and as stats-cascade-n1x.svg and stats-cascade-rtx4070.svg
+     Nibbler-Cascade's stats-n1x.svg and stats-rtx4070.svg (its stats.py; --alt prints the alt texts). Copy them again
+     when they change. -->
 <p align="center"><b>Qwen4-35B-A3B</b> · <a href="https://github.com/HelgeMagnusKeck/Nibbler">Nibbler</a></p>
 <p align="center">
   <img src="docs/readme/stats.svg" alt="Qwen4 NVFP4 on the RTX Spark (Windows) and DGX Spark (Linux), 64 or 128 GB; 1,382 tok/s rewriting a C++ file, 692 tok/s editing a file, 268 tok/s writing new code, 1,089 tok/s with 32 requests at once (620 with 8), 9,170 tok/s prefill at its peak, 446 tok/s mean speed of 15 writing tests; nvidia/Qwen4-35B-A3B-NVFP4, NVIDIA&#39;s NVFP4 checkpoint, the one Nibbler runs: GPQA Diamond 86.7 (BF16 86.5), KL divergence to BF16 on code 0.0275 (llama.cpp 0.0299)" width="100%">
@@ -33,6 +35,15 @@ Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewr
 <p align="center">
   <img src="docs/readme/stats-mistral.svg" alt="Nibbler for Mistral 5 Nano, the best of servers 0.4.14 and 0.4.17 with the Nibbler App's fastest options, on an RTX Spark laptop with a 64 GB GPU share: rewriting a C++ file 479 tok/s, editing a file 245, new code with one request 134, 32 requests at once 615 in total (361 with 8), prefill 6,966 tok/s at 8K tokens (5,640 at 128K), mean of 15 writing tests 186 (prose 145). KL against the BF16 reference 0.0098 nats, same top token 96.5 %. Context 221,184 tokens for each of 8 slots." width="100%">
   <br><sub>Qwen4-35B-A3B's figures with Ultra mode off (quality gate on), Mistral 5 Nano's with the app's fastest options.</sub>
+</p>
+
+<p align="center"><b>Nemotron Cascade-3 (preview)</b> · <a href="https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B">Nibbler-Cascade</a></p>
+<p align="center">
+  <img src="docs/readme/stats-cascade-n1x.svg" alt="Nibbler-Cascade on the RTX SPARK N1X, a laptop chip with unified memory: the whole model is on the GPU. N1X RTX Spark Blackwell GPU, 48 SMs (sm_121a); 128 GB LPDDR5X, shared with Windows; 2,944 experts all of them on the GPU; 256K context about 20 GB of GPU memory. Speeds: 848 tok/s rewriting a file (800 editing one, 819 in a 40K context); 143 tok/s writing new code (166 with the draft model); 301 tok/s eight requests at once (all together, new code; 256 with four); 19,799 tok/s reading an 8K prompt (app's test, --prompt-4bit; 15,981 in cbench, default); 0.19 s to an agent's next answer (app's test: 340 to 1,320 new tokens a step); 0.06 s to the first token (0.50 s after an 8K prompt)" width="100%">
+  <br><br>
+  <img src="docs/readme/stats-cascade-rtx4070.svg" alt="Nibbler-Cascade on the RTX 4070 LAPTOP, 8 GB of GPU memory for a 20.9 GB model: GPU, CPU cores and PCIe share the work. RTX 4070 8 GB laptop GPU (Ada, sm_89); i7-13800H 6 P-cores + 8 E-cores, AVX-VNNI; 64 GB DDR5-5200 system memory; 853 experts of 2,944 on the GPU, 64K context. Speeds: 506 tok/s rewriting a file (524 editing one, 563 in a 40K context); 98 tok/s writing new code (about 4x Magnitude, 2x llama.cpp; prose 101); 103 tok/s thinking, then code (119 with the draft model); 4,597 tok/s reading an 8K prompt (3,785 at 60K); 5.0 s for a whole rewrite (a header file read and written; 11.9 s with 0.4.13); 1.7 s to the first token after an 8K prompt (0.15 s with a short prompt, 0.4.12)" width="100%">
+  <br><sub>RTX Spark: server 0.4.12, the better of two runs. RTX 4070 laptop: server 0.4.14, means of two runs. Each with its
+  defaults, except where a tile says otherwise.</sub>
 </p>
 
 ## Contents
@@ -50,8 +61,8 @@ Cascade-3, a smaller one (30B, 3B active), writes new code at about 143 and rewr
 
 - **You choose the models.** The first page of the setup asks which to set up: Qwen4-35B-A3B
   (a 35B coding model, new code at about 250 tokens a second), Mistral 5 Nano (95B, 7B active,
-  new code at about 80, rewrites at 180-318), Nemotron Cascade-3 (30B, 3B active, a preview: new code at about 140), or
-  several. With more than one, you pick the *active model*, the one that starts; Home changes it later, and *Add* /
+  new code at about 80, rewrites at 180-318), Nemotron Cascade-3 (30B, 3B active, a preview: new code at about 140, on an RTX 4070 laptop at
+  about 100), or several. With more than one, you pick the *active model*, the one that starts; Home changes it later, and *Add* /
   *Remove* there sets up or forgets another one at any time. On an RTX 4070 laptop there is only Nemotron Cascade-3, so
   the setup starts with the check of your PC.
 - **Sets everything up for you.** For each model you chose, a short setup checks your PC, installs
@@ -288,20 +299,29 @@ in [the server's README](https://github.com/HelgeMagnusKeck/Nibbler-Mistral-5-Na
 
 ### Nemotron Cascade-3 (preview)
 
-On the same laptop, in tokens per second, with the server's own benchmark (`tools/cbench.py`, 2026-12-25, means of two
-runs): with its default options, and with the optional draft model, which the app downloads (0.8 GB).
+On the same laptop and on an RTX 4070 laptop with 8 GB of GPU memory (a Razer Blade 15, Core i7-13800H), in tokens per
+second, with the server's own benchmark (`tools/cbench.py`): with the default options, and with the optional draft model,
+which the app downloads (0.8 GB). RTX Spark: server 0.4.12, the better of two runs (2026-12-25). RTX 4070 laptop: server
+0.4.14, means of two runs (2026-12-26).
 
-| Test | Default options | With the draft model |
-| --- | ---: | ---: |
-| Write new code | 143 | 163 |
-| Rewrite a whole file | 875 | 890 |
-| Edit a file | 846 | 826 |
-| Think, then code | 150 | 181 |
-| Write prose | 135 | 133 |
-| Prefill: read an 8K / 60K-token prompt | 16,741 / 12,793 | 15,803 / 12,442 |
+| Test | RTX Spark | RTX Spark, draft model | RTX 4070 laptop | RTX 4070 laptop, draft model |
+| --- | ---: | ---: | ---: | ---: |
+| Write new code | 143 | 166 | 98 | 102 |
+| Rewrite a whole file | 848 | 880 | 506 | 448 |
+| Edit a file | 800 | 820 | 524 | 485 |
+| Think, then code | 152 | 188 | 103 | 119 |
+| Write prose | 132 | 133 | 101 | 99 |
+| Prefill: read an 8K-token prompt | 15,981 | 16,240 | 4,597 | 4,447 |
+| Prefill: read a 60K-token prompt | 12,208 | 12,606 | 3,785 | 3,731 |
 
-The tests differ from the ones above, so the tables do not compare the models with each other. The details, and the speeds
-on an RTX 4070 laptop, are in
+- **Several requests at once:** on the RTX Spark up to 8, which write 301 tokens a second together. The RTX 4070 laptop
+  answers one after another.
+- **Two ways to run it:** on the RTX Spark the whole model is on the GPU. On the RTX 4070 laptop the 20.9 GB model does not
+  fit into 8 GB, so the GPU holds the experts used most, and the processor computes the others from the PC's memory.
+- **Other engines:** on the RTX 4070 laptop Magnitude 0.3.48 writes new code at 25 tokens a second, llama.cpp at 38-52 (its own
+  benchmark). None has been measured with this model on the RTX Spark.
+
+The tests differ from the ones above, so the tables do not compare the models with each other. The details are in
 [the server's README](https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B#speed).
 
 ## Fast without shrinking the model
@@ -309,6 +329,10 @@ on an RTX 4070 laptop, are in
 This part is about the Qwen4-35B-A3B server, and it is more technical than the rest of this page. With the
 app's options, the Mistral 5 Nano server keeps its large layers in 8 bits, closer to the original model
 than with its fastest options (KL divergence 0.0098 against the BF16 reference with those, on its banner).
+The Nemotron Cascade-3 server does shrink the model: it also turns the dense layers, which its checkpoint has in BF16, into
+4 bits as it loads. That costs accuracy: a KL divergence of 0.182 against NVIDIA's BF16 original, and the same most likely
+token at 83.5 % of the positions (2,397 positions of text;
+[Accuracy](https://github.com/HelgeMagnusKeck/Nibbler-Nemotron-Labs-Cascade-3-30B-A3B#accuracy)).
 
 **How other engines often get their numbers.** Some other engines reach their speed records for this model by making
 it smaller than its makers shipped it: experts re-quantized to about 3 bits, whole layers in FP8, attention that reads
@@ -371,4 +395,5 @@ Pull requests are welcome, against the `development` branch: the rules, the chec
 Nibbler App is under the [MIT License](LICENSE), as the Nibbler server is. It is built with Dear ImGui, GLFW,
 FreeType, NanoSVG, JSON for Modern C++ and SQLite, each under its own permissive license: see
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The models the servers run are not part of either and keep their own
-licenses: Qwen's for Qwen4-35B-A3B, Mistral's open-weight license for Mistral 5 Nano.
+licenses: Qwen's for Qwen4-35B-A3B, Mistral's open-weight license for Mistral 5 Nano,
+[OpenMDW 1.1](https://openmdw.ai/license/1-1/) for Nemotron Cascade-3.
