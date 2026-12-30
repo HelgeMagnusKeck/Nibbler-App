@@ -1,40 +1,39 @@
 #include "ServerRelease.h"
 
-#include "core/Machine.h"
+#include "Kernels.h"
 #include "core/logging/LogCategories.h"
-#include "core/utils/StringUtils.h"
 #include "net/GitHubRelease.h"
 
 namespace nibbler::ServerRelease {
 
 namespace {
 
-// The server's package of a release GitHub described.
 std::optional<ServerReleaseInfo> fromRelease(const GitHubRelease::Release& release, std::string* error)
 {
-    ServerReleaseInfo info;
-    info.tag = release.tag;
-    info.version = release.version;
-    info.name = release.name.empty() ? "Nibbler " + info.version : release.name;
-    info.pageUrl = release.pageUrl;
-
-    // The package's name is fixed by the server's release script; a
-    // release with other files only, or none, has nothing to install.
-    const std::string wanted = "Nibbler-" + info.version + Machine::kPackageSuffix;
-    const GitHubRelease::Asset* zip = GitHubRelease::findAsset(release, wanted);
-    const auto fail = [error](std::string why) -> std::optional<ServerReleaseInfo> {
+#ifdef _WIN32
+    constexpr const char* kEnding = ".zip";
+#else
+    constexpr const char* kEnding = ".tar.gz";
+#endif
+    if (compareVersions(release.version, kFirstVersion) < 0) {
         if (error)
-            *error = std::move(why);
+            *error = "The server for this Nibbler has not been released yet; GitHub has the earlier version "
+                   + release.version + ".";
         return std::nullopt;
-    };
-    if (!zip)
-        return fail(format("Release %s has no %s.", info.tag.c_str(), wanted.c_str()));
-    if (zip->url.empty())
-        return fail(format("Release %s gives no address for %s.", info.tag.c_str(), wanted.c_str()));
-    info.zipName = zip->name;
-    info.zipUrl = zip->url;
-    info.zipSize = zip->size;
-    info.zipSha256 = zip->sha256;
+    }
+    ServerReleaseInfo info;
+    info.version = release.version;
+    info.pageUrl = release.pageUrl;
+    info.packageName = "Nibbler-" + info.version + "-" + Kernels::platform() + kEnding;
+    const GitHubRelease::Asset* asset = GitHubRelease::findAsset(release, info.packageName);
+    if (!asset || asset->url.empty()) {
+        if (error)
+            *error = "Release " + release.tag + " has no " + info.packageName + ".";
+        return std::nullopt;
+    }
+    info.packageUrl = asset->url;
+    info.packageSize = asset->size;
+    info.packageSha256 = asset->sha256;
     if (error)
         error->clear();
     return info;
@@ -42,25 +41,27 @@ std::optional<ServerReleaseInfo> fromRelease(const GitHubRelease::Release& relea
 
 } // namespace
 
+std::string latestUrl()
+{
+    return std::string("https://api.github.com/repos/") + kRepository + "/releases/latest";
+}
+
 std::optional<ServerReleaseInfo> parse(const std::string& json, std::string* error)
 {
     const std::optional<GitHubRelease::Release> release = GitHubRelease::parse(json, error);
-    if (!release)
-        return std::nullopt;
-    return fromRelease(*release, error);
+    return release ? fromRelease(*release, error) : std::nullopt;
 }
 
 std::optional<ServerReleaseInfo> fetchLatest(std::string* error, const std::string& url)
 {
     std::string why;
     std::optional<ServerReleaseInfo> info;
-    if (const std::optional<GitHubRelease::Release> release =
-            GitHubRelease::fetchLatest(url, "the Nibbler server", &why))
+    if (const auto release = GitHubRelease::fetchLatest(url, "the Nibbler server", &why))
         info = fromRelease(*release, &why);
     if (info)
-        logInfo(lcServer) << "the latest release is" << info->tag << "with" << info->zipName;
+        logInfo(lcServer) << "the latest release is" << info->version;
     else
-        logWarning(lcServer) << "the latest release could not be read:" << why;
+        logInfo(lcServer) << "the latest release could not be read:" << why;
     if (error)
         *error = why;
     return info;

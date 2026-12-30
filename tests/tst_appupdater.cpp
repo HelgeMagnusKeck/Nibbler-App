@@ -361,7 +361,7 @@ NIBBLER_TEST_CASE(aReleaseWithoutTheInstallerIsRefused)
     // The server's package, or an installer for another processor: no
     // installer for this one.
     for (const std::string& name :
-         { std::string("Nibbler-0.1.0") + Machine::kPackageSuffix, "Nibbler-0.1.0.0" + kOtherExe }) {
+         { std::string("Nibbler-0.1.0-win-arm64.zip"), "Nibbler-0.1.0.0" + kOtherExe }) {
         NIBBLER_DATA_ROW(name);
         const std::string json = releaseJson("v0.1.0", { { name, "https://example.invalid/a", 10, "" } });
         std::string error;

@@ -16,6 +16,9 @@ class Layout;
 // label in one call, and the application's mark.
 namespace PageKit {
 
+// Between a page's cards.
+inline constexpr int kCardGap = 12;
+
 // A widget that takes the room left over in its row or column.
 Widget* stretch(Widget* parent);
 // A widget that takes `width` x `height` and nothing more.

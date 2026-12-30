@@ -295,9 +295,12 @@ void ExpertGrid::refreshAnimation()
     m_ticker.refresh();
 }
 
+// The rows to ask room for before the model's own number is known.
+static constexpr int kRowsUnknown = 32;
+
 Size ExpertGrid::sizeHint() const
 {
-    const int layers = m_activity && m_activity->layers() > 0 ? m_activity->layers() : 40;
+    const int layers = m_activity && m_activity->layers() > 0 ? m_activity->layers() : kRowsUnknown;
     if (m_cellsOnly)
         return Size(320, layers * 3);
     const int lineH = FontMetrics(Typography::caption()).height();
@@ -306,7 +309,7 @@ Size ExpertGrid::sizeHint() const
 
 Size ExpertGrid::minimumSizeHint() const
 {
-    const int layers = m_activity && m_activity->layers() > 0 ? m_activity->layers() : 40;
+    const int layers = m_activity && m_activity->layers() > 0 ? m_activity->layers() : kRowsUnknown;
     if (m_cellsOnly)
         return Size(64, layers);
     const int lineH = FontMetrics(Typography::caption()).height();

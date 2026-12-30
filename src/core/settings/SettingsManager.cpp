@@ -93,44 +93,12 @@ void SettingsManager::loadAll(const std::string& databasePath)
           [&ui](const Variant& v) { ui.setCheckUpdatesOnStart(toInt(v, 1) != 0); } },
         { "Settings/UiInterface/flyoutGraph", "int", UI::FlyoutGraphSpeeds,
           [&ui](const Variant& v) { ui.setFlyoutGraph(toInt(v)); } },
-        { "Settings/Server/installFolder", "string", "",
-          [&server](const Variant& v) { server.setInstallFolder(toString(v)); } },
-        { "Settings/Server/setupDone", "bool", false,
+        { "Settings/Server/folder", "string", "",
+          [&server](const Variant& v) { server.setFolder(toString(v)); } },
+        { "Settings/Server/ready", "bool", false,
           [&server](const Variant& v) { server.setSetupDone(toInt(v) != 0); } },
-        { "Settings/Server/loadMilliseconds", "int", 0,
-          [&server](const Variant& v) { server.setLoadMilliseconds(toInt(v)); } },
-        { "Settings/Server/serverOptions", "string", "",
-          [&server](const Variant& v) { server.setServerOptions(toString(v)); } },
-        { "Settings/Server/serverOptionsOf", "string", "",
-          [&server](const Variant& v) { server.setServerOptionsOf(toString(v)); } },
         { "Settings/Server/startOnLaunch", "bool", true,
           [&server](const Variant& v) { server.setStartOnLaunch(toInt(v, 1) != 0); } },
-        { "Settings/Server/kind", "string", "qwen",
-          [&server](const Variant& v) { server.setServerKind(toString(v)); } },
-        { "Settings/Mistral/serverFolder", "string", "",
-          [&server](const Variant& v) { server.setMistralServerFolder(toString(v)); } },
-        { "Settings/Mistral/modelFolder", "string", "",
-          [&server](const Variant& v) { server.setMistralModelFolder(toString(v)); } },
-        { "Settings/Mistral/options", "string", "",
-          [&server](const Variant& v) { server.setMistralOptions(toString(v)); } },
-        { "Settings/Mistral/serverOptions", "string", "",
-          [&server](const Variant& v) { server.setMistralServerOptions(toString(v)); } },
-        { "Settings/Mistral/serverOptionsOf", "string", "",
-          [&server](const Variant& v) { server.setMistralServerOptionsOf(toString(v)); } },
-        { "Settings/Mistral/loadMilliseconds", "int", 0,
-          [&server](const Variant& v) { server.setMistralLoadMilliseconds(toInt(v)); } },
-        { "Settings/Cascade/serverFolder", "string", "",
-          [&server](const Variant& v) { server.setCascadeServerFolder(toString(v)); } },
-        { "Settings/Cascade/modelFolder", "string", "",
-          [&server](const Variant& v) { server.setCascadeModelFolder(toString(v)); } },
-        { "Settings/Cascade/options", "string", "",
-          [&server](const Variant& v) { server.setCascadeOptions(toString(v)); } },
-        { "Settings/Cascade/serverOptions", "string", "",
-          [&server](const Variant& v) { server.setCascadeServerOptions(toString(v)); } },
-        { "Settings/Cascade/serverOptionsOf", "string", "",
-          [&server](const Variant& v) { server.setCascadeServerOptionsOf(toString(v)); } },
-        { "Settings/Cascade/loadMilliseconds", "int", 0,
-          [&server](const Variant& v) { server.setCascadeLoadMilliseconds(toInt(v)); } },
     };
 
     m_loading = true;
@@ -143,6 +111,16 @@ void SettingsManager::loadAll(const std::string& databasePath)
     }
     m_db.commitTransaction();
     m_loading = false;
+
+    const auto text = [&stored](const char* key) {
+        return contains(stored, key) ? toString(valueOf(stored, key)) : std::string();
+    };
+    server.setEarlier({ text("Settings/Server/kind"),
+                        { text("Settings/Server/installFolder"), {}, {} },
+                        { text("Settings/Mistral/serverFolder"), text("Settings/Mistral/modelFolder"),
+                          text("Settings/Mistral/options") },
+                        { text("Settings/Cascade/serverFolder"), text("Settings/Cascade/modelFolder"),
+                          text("Settings/Cascade/options") } });
 }
 
 void SettingsManager::onSettingChanged(const std::string& key, const Variant& value)

@@ -24,7 +24,7 @@ class ServerController;
 class TokenLine;
 
 // The title and a line on what it shows, a notice where the server cannot
-// say (not running, or a version without the route), then a card with the
+// say (not running, or a model without routes), then a card with the
 // heat grid of the experts (ExpertGrid) with the tokens' paths over it, the
 // slots' selector, the paths' toggle and the speed above it, and the last
 // tokens as a running line under it, each one's path shown when pointed
@@ -50,8 +50,8 @@ class TokenLine;
 //
 // It asks the server only while it is on show in a window that is up --
 // not minimised, not put away in the tray -- about twenty times a second
-// (RoutesMonitor), and stops as soon as it is left. A server without the
-// route is asked every five seconds and the page says to update it.
+// (RoutesMonitor), and stops as soon as it is left. A model without
+// routes is asked every five seconds, and the page says so.
 //
 // The asking and the order are a RoutesFeed's, which the application
 // shares between this page and the tray flyout's grid: one poller where
@@ -67,12 +67,11 @@ public:
     ~ModelViewPage() override;
 
     static constexpr const char* kTitle = "Live view";
-    static constexpr const char* kUnsupportedText =
-        "This server version does not report expert routes yet \xE2\x80\x93 update the server";
+    static constexpr const char* kUnsupportedText = "The loaded model does not report its routes.";
 
     // Where the routes are asked for, in place of the controller's
     // server.
-    void setEndpoint(int port, const std::string& apiKey);
+    void setEndpoint(const ServerEndpoint& endpoint);
     // Whether the routes are being asked for now, for this page.
     bool isPolling() const { return m_wanted && m_feed->isPolling(); }
     // Takes an answer of the routes, `seconds` into a steady clock: the

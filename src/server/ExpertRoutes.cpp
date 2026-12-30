@@ -52,11 +52,18 @@ RoutesReply parseRoutes(int httpStatus, std::string_view body)
         reply.error = "the answer is not a JSON object";
         return reply;
     }
+    if (const auto model = json.find("model"); model != json.end() && model->is_string())
+        reply.model = model->get<std::string>();
     int64_t layers = 0;
     int64_t experts = 0;
     if (!readInt(json, "layers", layers) || !readInt(json, "experts", experts)
         || !readInt(json, "next", reply.next)) {
         reply.error = "the answer lacks layers, experts or next";
+        return reply;
+    }
+    // No model with routes is loaded.
+    if (layers == 0 || experts == 0) {
+        reply.status = RoutesReply::Status::Unsupported;
         return reply;
     }
     if (layers < 1 || layers > kMaxLayers || experts < 1 || experts > kMaxExperts || reply.next < 0) {
@@ -70,6 +77,8 @@ RoutesReply parseRoutes(int httpStatus, std::string_view body)
     }
     reply.layers = static_cast<int>(layers);
     reply.experts = static_cast<int>(experts);
+    if (int64_t topK = 0; readInt(json, "top_k", topK) && topK > 0 && topK <= kMaxTopK)
+        reply.topK = static_cast<int>(topK);
     if (const auto dropped = json.find("dropped"); dropped != json.end() && dropped->is_boolean())
         reply.dropped = dropped->get<bool>();
 

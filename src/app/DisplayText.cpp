@@ -1,10 +1,11 @@
 #include "DisplayText.h"
 
 #include "app/AppUpdater.h"
-#include "core/utils/Paths.h"
+#include "server/KernelInstaller.h"
 #include "server/ModelInstaller.h"
-#include "server/ServerPackageInstaller.h"
+#include "server/ServerApi.h"
 #include "server/ServerMonitor.h"
+#include "server/ServerPackageInstaller.h"
 #include "server/ServerProcess.h"
 
 #include <algorithm>
@@ -14,9 +15,6 @@
 namespace nibbler::DisplayText {
 
 namespace {
-
-// " · ", between the parts of a line.
-constexpr const char* kSeparator = " \xc2\xb7 ";
 
 // `value` with three significant digits: "45.3", "512", "1.25".
 std::string threeDigits(double value)
@@ -131,84 +129,41 @@ std::string tokensPerSecond(double value)
 std::string statusTitle(const ServerStatus& status)
 {
     switch (status.state) {
-    case ServerState::Stopped:
-        return "Stopped";
-    case ServerState::Starting:
-        return "Loading the model";
-    case ServerState::Running:
-        return "Running";
-    case ServerState::Stopping:
-        return "Stopping";
-    case ServerState::Failed:
-        // A start that failed, a server that ended by itself, a stop
-        // refused: the reason, on the line under it, tells which.
-        return "Not running";
+    case ServerState::Stopped: return "Stopped";
+    case ServerState::Starting: return "Starting";
+    case ServerState::Running: return "Running";
+    case ServerState::Stopping: return "Stopping";
+    // A start that failed, a server that ended by itself, a stop refused:
+    // the reason tells which.
+    case ServerState::Failed: return "Not running";
     }
     return {};
 }
 
-std::string statusDetail(const ServerStatus& status, int port)
+std::string statusDetail(const ServerStatus& status, const std::string& address)
 {
-    switch (status.state) {
-    case ServerState::Stopped:
-        return "The model is not loaded";
-    case ServerState::Starting: {
-        std::string line = status.phase.empty() ? std::string("Starting the server") : status.phase;
-        // Said by the title already.
-        if (line == statusTitle(status))
-            line.clear();
-        if (status.loadProgress >= 0) {
-            const int percent = static_cast<int>(std::floor(status.loadProgress * 100.0));
-            const std::string done =
-                std::to_string(percent < 0 ? 0 : (percent > 100 ? 100 : percent)) + '%';
-            line = line.empty() ? done : line + kSeparator + done;
-        }
-        return line;
-    }
-    case ServerState::Running:
-        return "Serving on 127.0.0.1:" + std::to_string(port);
-    case ServerState::Stopping:
-        return "Unloading the model";
-    case ServerState::Failed:
+    if (status.state == ServerState::Running)
+        return address;
+    if (status.state == ServerState::Failed)
         return status.error.empty() ? std::string("The server stopped") : firstLine(status.error);
-    }
     return {};
 }
 
-std::string statusLine(const ServerStatus& status, int port)
+std::string statusLine(const ServerStatus& status, const std::string& address)
 {
-    const std::string title = statusTitle(status);
-    const std::string detail = statusDetail(status, port);
-    return detail.empty() ? title : title + kSeparator + detail;
+    const std::string detail = statusDetail(status, address);
+    return detail.empty() ? statusTitle(status) : statusTitle(status) + kSeparator + detail;
 }
 
-std::string modelState(const ServerStatus& status)
+std::string modelState(const ServerModel* model)
 {
-    switch (status.state) {
-    case ServerState::Stopped:
+    if (!model || model->state == ServerModel::State::Unloaded)
         return "Not loaded";
-    case ServerState::Starting: {
-        std::string line = "Loading the model";
-        if (status.loadProgress >= 0) {
-            const int percent = static_cast<int>(std::floor(status.loadProgress * 100.0));
-            line += kSeparator + std::to_string(percent < 0 ? 0 : (percent > 100 ? 100 : percent))
-                + '%';
-        }
-        return line;
-    }
-    case ServerState::Running:
+    if (model->state == ServerModel::State::Loaded)
         return "Loaded";
-    case ServerState::Stopping:
-        return "Unloading the model";
-    case ServerState::Failed:
-        return "Not running";
-    }
-    return {};
-}
-
-std::string serverAddress(int port)
-{
-    return "http://127.0.0.1:" + std::to_string(port);
+    const double progress = model->loadProgress();
+    return progress < 0 ? std::string("Loading")
+                        : std::string("Loading") + kSeparator + std::to_string(static_cast<int>(progress * 100.0)) + "%";
 }
 
 std::string modelPhase(const ModelInstallProgress& progress)
@@ -219,212 +174,12 @@ std::string modelPhase(const ModelInstallProgress& progress)
         return "Looking at the model's files";
     case Phase::Checking:
         return "Checking the model's files";
-    case Phase::Linking:
-    case Phase::Copying:
-        return "Copying the model's files";
     case Phase::Downloading:
         return "Downloading the model";
     case Phase::Done:
         return "The model is in place";
     }
     return {};
-}
-
-std::string sidePhase(const ModelInstallProgress& progress, const std::string& noun)
-{
-    using Phase = ModelInstallProgress::Phase;
-    switch (progress.phase) {
-    case Phase::Scanning:
-        return "Looking at the " + noun;
-    case Phase::Checking:
-    case Phase::Linking:
-        return "Checking the " + noun;
-    case Phase::Copying:
-        return "Copying the " + noun;
-    case Phase::Downloading:
-        return "Downloading the " + noun;
-    case Phase::Done:
-        return "The " + noun + " is in place";
-    }
-    return {};
-}
-
-std::string modelSource(int needed, int found, int64_t byteCount, bool othersInPlace)
-{
-    if (needed <= 0)
-        return "Every file is in place already: nothing is taken from this folder.";
-    const std::string still = othersInPlace ? " still needed" : "";
-    if (found <= 0)
-        return othersInPlace ? "This folder has none of the files still needed."
-                             : "No model files were found in this folder.";
-    const std::string size = " (" + bytes(byteCount) + "). ";
-    if (found >= needed)
-        return needed == 1
-            ? "Found the one file" + still + size + "It is checked as it is taken."
-            : "Found all " + std::to_string(needed) + " files" + still + size
-                  + "Each is checked as it is taken.";
-    return "Found " + std::to_string(found) + " of " + std::to_string(needed) + " files" + still + size
-         + (needed - found == 1 ? "The other one is downloaded." : "The others are downloaded.");
-}
-
-std::string modelFolderName(const std::string& folder)
-{
-    return folder.empty() ? std::string("Nibbler's folder") : Paths::toNative(folder);
-}
-
-std::string modelInPlace(const std::string& checkpointName, const std::string& folder,
-                         int64_t byteCount, int files)
-{
-    const std::string where = checkpointName.empty() ? std::string("In ")
-                                                     : "The " + checkpointName + " checkpoint in ";
-    return where + modelFolderName(folder) + ": " + bytes(byteCount) + " in " + std::to_string(files)
-         + (files == 1 ? " file, checked." : " files, checked.");
-}
-
-std::string modelFolderRefused(const std::string& foreign)
-{
-    // Short: the line shares its row with a check box, and has two lines.
-    return "This folder also holds " + foreign
-         + ", which the server would load too. Choose a folder with only this checkpoint's files.";
-}
-
-std::string modelFolderUse(int files, int found, int64_t byteCount, const std::string& foreign)
-{
-    if (found <= 0)
-        return "None of the model's files were found in this folder.";
-    if (!foreign.empty())
-        return modelFolderRefused(foreign);
-    // Found by name and size only: what the check finds decides, and a
-    // file that differs is the user's to replace (modelFilesDiffer()).
-    const std::string size = " (" + bytes(byteCount) + "). ";
-    if (found >= files)
-        return files == 1 ? "Found the model's file" + size
-                                + "It is checked, then used where it is; it is not replaced without asking you."
-                          : "Found all " + std::to_string(files) + " files" + size
-                                + "Each is checked, then used where it is; none is replaced without asking you.";
-    return "Found " + std::to_string(found) + " of " + std::to_string(files) + " files" + size
-         + (files - found == 1 ? "Each is checked, then used where it is; the other one is downloaded to this "
-                                 "folder."
-                               : "Each is checked, then used where it is; the others are downloaded to this "
-                                 "folder.");
-}
-
-std::string modelFolderHint(bool inPlace)
-{
-    return inPlace ? "From an earlier installation, or files you downloaded yourself. They are checked and used "
-                     "where they are, whatever is missing is downloaded into that folder, and no file of yours "
-                     "there is replaced without asking you."
-                   : "From an earlier installation, or files you downloaded yourself. Every file is checked, and "
-                     "whatever is missing is downloaded.";
-}
-
-std::string modelFilesDifferTitle(int count)
-{
-    return count == 1 ? std::string("A file in your model folder differs from Nibbler's")
-                      : std::to_string(count) + " files in your model folder differ from Nibbler's";
-}
-
-std::string modelFilesDiffer(const std::vector<std::string>& names, const std::string& folder,
-                             int64_t byteCount, int otherFailures)
-{
-    const std::string where = modelFolderName(folder);
-    std::string text;
-    if (names.size() == 1) {
-        text = names.front() + " in " + where
-             + " is not the version this server needs (its contents differ), so it was left as it is and the "
-               "model is not in place yet. To use Nibbler's version ("
-             + bytes(byteCount) + "), choose Replace it: yours stays until that one is complete and checked.";
-    } else {
-        // Named all, up to three; the rest counted.
-        std::string list;
-        const size_t shown = std::min<size_t>(names.size(), 3);
-        for (size_t i = 0; i < shown; ++i)
-            list += (i == 0 ? "" : i + 1 == shown && shown == names.size() ? " and " : ", ") + names[i];
-        if (shown < names.size())
-            list += " and " + std::to_string(names.size() - shown) + " more";
-        text = std::to_string(names.size()) + " files in " + where + " are not the versions this server needs ("
-             + list
-             + "; their contents differ), so they were left as they are and the model is not in place yet. "
-               "To use Nibbler's versions ("
-             + bytes(byteCount) + "), choose Replace them: each of yours stays until its replacement is "
-                                  "complete and checked.";
-    }
-    if (otherFailures == 1)
-        text += " Another file could not be put in place either: the same click tries it again.";
-    else if (otherFailures > 1)
-        text += " " + std::to_string(otherFailures)
-              + " other files could not be put in place either: the same click tries them again.";
-    return text;
-}
-
-std::string modelFilesReplace(int count)
-{
-    return count == 1 ? "Replace it" : "Replace them";
-}
-
-std::string modelCopyRemoved(int64_t byteCount)
-{
-    return "The copy in Nibbler's folder (" + bytes(byteCount)
-         + ") is removed once the folder's files are checked.";
-}
-
-std::string modelFilesStay(const std::string& folder)
-{
-    return "The files in " + modelFolderName(folder) + " stay where they are.";
-}
-
-std::string sideFile(bool wanted, bool present, int64_t byteCount, bool serverObeys)
-{
-    // Short: it stands beside the box, in a step with little room.
-    std::string line;
-    if (wanted && present)
-        line = "In place (" + bytes(byteCount) + ").";
-    else if (wanted)
-        line = bytes(byteCount) + " from Hugging Face, with the model's files.";
-    else if (!present)
-        line = "Not downloaded (" + bytes(byteCount) + ").";
-    else if (serverObeys)
-        line = "Not used: the file (" + bytes(byteCount) + ") stays in the models folder.";
-    else
-        line = "The file (" + bytes(byteCount)
-             + ") stays, and the server installed uses it all the same; a newer one can be told not to.";
-    // Off, the warning after it says what it costs (sideFileOffWarning()).
-    return wanted ? line + " " + sideFileCost() : line;
-}
-
-std::string sideFileCost()
-{
-    return "Without it, writing is about 13-20 % slower and long prompts read more slowly (the prompt options "
-           "need it).";
-}
-
-std::string sideFileOffWarning()
-{
-    return "Off: the server writes about 13-20 % slower and reads long prompts more slowly.";
-}
-
-std::string sideFileOffTitle()
-{
-    return "Side file off: slower writing and reading";
-}
-
-std::string sideFileOffDetail()
-{
-    return "Without the 4-bit side file, writing is about 13-20 % slower (measured 2026-12-09) and long "
-           "prompts read more slowly: the 8-bit prompt path and its options need it. The setup turns it "
-           "on and downloads it.";
-}
-
-std::string w4FileWrongTitle()
-{
-    return "Wrong W4 file: slower writing and reading";
-}
-
-std::string w4FileWrongDetail()
-{
-    return "The W4 file in the settings is not the 4-bit side file, so the server goes without it: writing is "
-           "about 13-20 % slower and long prompts read more slowly. Choose the side file's folder in the W4 "
-           "settings, or leave the W4 file empty for the models folder's.";
 }
 
 std::string modelDetail(const ModelInstallProgress& progress)
@@ -447,11 +202,7 @@ std::string modelFile(const ModelInstallProgress& progress)
 {
     if (progress.file.empty() || progress.fileCount <= 0)
         return {};
-    // The file's name, without the folder the key starts with.
-    const size_t slash = progress.file.find_last_of('/');
-    const std::string name = slash == std::string::npos ? progress.file
-                                                        : progress.file.substr(slash + 1);
-    return name + kSeparator + "file " + std::to_string(progress.fileIndex) + " of "
+    return progress.file + kSeparator + "file " + std::to_string(progress.fileIndex) + " of "
         + std::to_string(progress.fileCount);
 }
 
@@ -476,6 +227,8 @@ std::string packagePhase(const PackageProgress& progress)
         return "Checking the download";
     case Phase::Unpacking:
         return "Unpacking";
+    case Phase::Kernels:
+        return "Updating the models' kernels";
     case Phase::Installing:
         return "Installing";
     case Phase::Done:
@@ -487,7 +240,7 @@ std::string packagePhase(const PackageProgress& progress)
 std::string packageDetail(const PackageProgress& progress)
 {
     using Phase = PackageProgress::Phase;
-    if (progress.phase != Phase::Downloading || progress.total <= 0)
+    if ((progress.phase != Phase::Downloading && progress.phase != Phase::Kernels) || progress.total <= 0)
         return {};
     std::string line = bytes(progress.done) + " of " + bytes(progress.total);
     if (progress.bytesPerSecond > 0)
@@ -500,11 +253,33 @@ double packageFraction(const PackageProgress& progress)
     using Phase = PackageProgress::Phase;
     if (progress.phase == Phase::Done)
         return 1.0;
-    if ((progress.phase != Phase::Downloading && progress.phase != Phase::Installing)
-        || progress.total <= 0)
+    if (progress.phase == Phase::Checking || progress.phase == Phase::Unpacking || progress.total <= 0)
         return -1.0;
     const double fraction = static_cast<double>(progress.done) / static_cast<double>(progress.total);
     return fraction < 0 ? 0.0 : (fraction > 1 ? 1.0 : fraction);
+}
+
+std::string kernelPhase(const KernelProgress& progress)
+{
+    using Phase = KernelProgress::Phase;
+    switch (progress.phase) {
+    case Phase::Downloading:
+        return "Downloading it";
+    case Phase::Checking:
+        return "Checking the download";
+    case Phase::Waiting:
+        return "Waiting for the server to stop";
+    case Phase::Placing:
+    case Phase::Done:
+        return "Installing it";
+    }
+    return {};
+}
+
+double kernelFraction(const KernelProgress& progress)
+{
+    return progress.total > 0 ? std::clamp(static_cast<double>(progress.done) / static_cast<double>(progress.total), 0.0, 1.0)
+                              : -1.0;
 }
 
 std::string releaseDate(const std::string& timestamp)
@@ -582,12 +357,6 @@ double appUpdateFraction(const AppUpdateStatus& status)
     return fraction < 0 ? 0.0 : (fraction > 1 ? 1.0 : fraction);
 }
 
-std::string keptConversations(const std::string& folder)
-{
-    return "Saves cached conversations when the server stops, so after a restart they go on without reading the "
-           "whole prompt again; same answers. The files, in " + folder + ", hold what users wrote. Default: off.";
-}
-
 std::string cacheCounts(const CacheCounts& c)
 {
     std::string out;
@@ -602,10 +371,6 @@ std::string cacheCounts(const CacheCounts& c)
     out += kSeparator + count(c.tokensReused) + (c.tokensReused == 1 ? " prompt token" : " prompt tokens")
          + " reused";
     out += kSeparator + count(c.evictions) + (c.evictions == 1 ? " conversation" : " conversations") + " evicted";
-    if (c.snapshots > 0)
-        out += kSeparator + count(c.snapshotsUsed) + " of " + count(c.snapshots) + " resume points in use";
-    if (c.hostSaves > 0 || c.hostRestores > 0)
-        out += kSeparator + count(c.hostRestores) + " copied back from RAM";
     return out;
 }
 

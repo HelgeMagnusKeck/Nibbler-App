@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Object.h"
+#include "ServerApi.h"
 
 #include <cstdint>
 #include <memory>
@@ -11,38 +12,27 @@
 
 namespace nibbler {
 
-// The conversation cache's counters, as servers after 0.4.6 report them
-// in /metrics (engine.cache), since the server started: conversations
-// held and of them idle, requests matched against the cache (lookups)
-// and of them resumed (hits), prompt tokens not read again, conversations
-// evicted for room, resume points in use of the pool, resume points
-// taken, and conversations kept in pinned RAM with their saves and
-// restores (hostCacheGib).
+// The conversation cache's counters (/metrics, engine.cache) since the
+// model was loaded: conversations held, requests looked up in it and of
+// them resumed (hits), prompt tokens not read again, and conversations
+// evicted for room.
 struct CacheCounts {
     int64_t conversations = 0;
-    int64_t idle = 0;
     int64_t lookups = 0;
     int64_t hits = 0;
     int64_t tokensReused = 0;
     int64_t evictions = 0;
-    int64_t snapshotsUsed = 0;
-    int64_t snapshots = 0;
-    int64_t snapshotsTaken = 0;
-    int64_t hostConversations = 0;
-    int64_t hostSaves = 0;
-    int64_t hostRestores = 0;
 
     bool operator==(const CacheCounts&) const = default;
 
-    // Of a /metrics body; nothing where it has no engine.cache object (an
-    // older server) or is no JSON.
+    // Of a /metrics body; nothing where no model is loaded.
     static std::optional<CacheCounts> fromMetrics(std::string_view metricsJson);
 };
 
 // What the server reports about its work, for the tray's small
 // dashboards.
 struct ServerStats {
-    // Whether the last poll was answered: both routes with 2xx.
+    // Whether the last poll was answered.
     bool reachable = false;
     // Tokens per second written and read at the last poll; 0 while idle,
     // unreachable, or at a poll that has no speed yet (SpeedMeter).
@@ -54,8 +44,10 @@ struct ServerStats {
     int queued = 0;
     // Requests finished since the server started (totals.requests).
     int64_t requests = 0;
-    // The conversation cache's counters, where the server reports them.
+    // The conversation cache's counters, while a model is loaded.
     std::optional<CacheCounts> cache;
+    // Every model of the server, as it has them now.
+    std::vector<ServerModel> models;
     // The speeds of the last kHistory polls, oldest first, nullopt for a
     // poll the server did not answer. A poll that only sets where the
     // counters stand -- the first one, or the first after a restart --
@@ -67,8 +59,8 @@ struct ServerStats {
     double peakRead = 0;
 };
 
-// Polls a running server's /metrics and /slots and turns them into
-// speeds (SpeedMeter) and counts.
+// Polls a running server's /metrics, /slots and /api/models and turns
+// them into speeds (SpeedMeter), counts and the models' states.
 //
 // The requests run on a worker thread of its own, and every poll's
 // outcome comes back to the main thread, where stats() and `updated`
@@ -86,13 +78,11 @@ public:
     // Stops the polling and joins every worker it ever had.
     ~ServerMonitor() override;
 
-    // http://127.0.0.1:<port>, with `apiKey` as a Bearer token when it is
-    // not empty: the server asks for it on these routes when it was
-    // started with one. Taken up by the next poll; the speeds start over.
-    void setEndpoint(int port, const std::string& apiKey);
+    // Taken up by the next poll; the speeds start over.
+    void setEndpoint(const ServerEndpoint& endpoint);
 
-    // Polls /metrics, then /slots (SpeedMeter says why in that order),
-    // every `intervalMs` from the start of one poll to the next, until
+    // Polls /metrics, then /slots (SpeedMeter says why in that order) and
+    // the models, every `intervalMs` from the start of one poll to the next, until
     // stop(). A start() while polling starts over. The stats start empty.
     void start(int intervalMs = 1000);
     void stop();
@@ -112,8 +102,7 @@ private:
     // Joins the let-go workers that have finished; never waits.
     void reapFinished();
 
-    int m_port = 0;
-    std::string m_apiKey;
+    ServerEndpoint m_endpoint;
     // Which worker's polls are current: bumped by every start() and
     // stop(), so a let-go worker's last poll is not taken for news.
     uint64_t m_generation = 0;

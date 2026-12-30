@@ -33,11 +33,6 @@ class ServerController;
 class RoutesFeed : public Object
 {
 public:
-    // The model's shape until the server says otherwise: 40 MoE layers,
-    // each choosing 8 of 256 experts.
-    static constexpr int kDefaultLayers = 40;
-    static constexpr int kDefaultExperts = 256;
-    static constexpr int kDefaultTopK = 8;
     // How often the order is laid out again while tokens come, and how
     // often at most it is written while it learns.
     static constexpr double kRelayoutSeconds = 2.0;
@@ -50,8 +45,8 @@ public:
     ~RoutesFeed() override;
 
     // Where the routes are asked for, in place of the controller's server.
-    void setEndpoint(int port, const std::string& apiKey);
-    int port() const { return m_monitor.port(); }
+    void setEndpoint(const ServerEndpoint& endpoint);
+    const ServerEndpoint& endpoint() const { return m_monitor.endpoint(); }
 
     // Whether `client` wants the routes now. Polls while any does.
     void setWanted(const void* client, bool wanted);
@@ -68,9 +63,11 @@ public:
     // clockSeconds().
     Signal<RoutesReply, double> received;
 
-    // The order's file: expert-order.bin in the application's data folder.
-    // The tests point it elsewhere. Setting it reads it, or starts from
-    // nothing where there is no fit file.
+    // The order's file: expert-order-<model>.bin in the application's data
+    // folder, a file for each model, taken up with the model's first
+    // answer. The tests set one that stays. It is read with the first
+    // answer, which has the grid's size; the order starts from nothing
+    // where there is no fit file.
     void setOrderFile(const std::string& path);
     const std::string& orderFile() const { return m_orderFile; }
     // Writes the order where it has learned since it was last written.
@@ -83,6 +80,7 @@ public:
 
 private:
     void updateEndpoint();
+    void useOrderFile(const std::string& path);
 
     ServerController* m_controller;
     RoutesMonitor m_monitor;
@@ -91,6 +89,11 @@ private:
 
     ExpertOrder m_order;
     std::string m_orderFile;
+    // The model the order is of, and whether its file is the tests'.
+    std::string m_model;
+    bool m_fileSet = false;
+    // The file is yet to be read.
+    bool m_unread = false;
     // Learned since written; when it was laid out and written last.
     bool m_orderDirty = false;
     double m_lastLayout = 0.0;

@@ -38,6 +38,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -364,10 +365,14 @@ public:
         }
         // The server's default folder as well: a controller with no folder
         // chosen asks the server there what it takes (nibbler.exe --help),
-        // and a test never runs the real one.
+        // and a test never runs the real one. And a list of kernels with
+        // none in it: a test never asks for the published one.
         if (!m_root.empty())
             m_ready = point("NIBBLER_APP_DATA", m_root / "AppData")
-                   && point("NIBBLER_SERVER_ROOT", m_root / "Server");
+                   && point("NIBBLER_SERVER_ROOT", m_root / "Server")
+                   && point("NIBBLER_START_MENU", m_root / "Shortcuts")
+                   && point("NIBBLER_KERNEL_LIST", m_root / "kernels.json")
+                   && static_cast<bool>(std::ofstream(m_root / "kernels.json") << "{\"format\": 1, \"kernels\": []}");
     }
 
     ~ScratchProfile()
@@ -567,5 +572,11 @@ inline int runAll(const char* suite, int argc, char** argv)
 
 int main(int argc, char** argv)
 {
+#ifdef _WIN32
+    // A failed assertion ends the run, instead of waiting for a click or for
+    // Windows' error reporting.
+    _set_error_mode(_OUT_TO_STDERR);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
     return ::nibbler::test::runAll(NIBBLER_TEST_SUITE, argc, argv);
 }

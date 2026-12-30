@@ -1,8 +1,7 @@
 #define NIBBLER_TEST_SUITE "TestTrayIcon"
-// Before anything that brings in windows.h: winsock2 has to come first.
-#include "TwoServers.h"
-
 #include "NibblerTest.h"
+
+#include "PageFixture.h"
 
 #include "app/FlyoutView.h"
 #include "app/HomePage.h"
@@ -119,13 +118,6 @@ int squareMiddle(int size)
 int dotMiddle(int size)
 {
     return size - static_cast<int>(size * 0.19f) - 1;
-}
-
-// One of the fake server's switches in this process's environment, which
-// the server it starts inherits; empty removes it.
-void setSwitch(const wchar_t* name, const wchar_t* value)
-{
-    SetEnvironmentVariableW(name, value && *value ? value : nullptr);
 }
 
 // Whether the notification area holds the icon now: a modification of
@@ -477,30 +469,24 @@ NIBBLER_TEST_CASE(aServerThatFailsMarksTheIcon)
 {
     MainThread::adopt();
     Application app("Nibbler test", Size(800, 600));
-    nibbler::test::TwoServers two;
-    NIBBLER_VERIFY(two.ready);
+    nibbler::test::clearSwitches();
+    nibbler::test::ServerFixture two;
     two.settings.server()->setSetupDone(true);
     two.settings.server()->setStartOnLaunch(false);
-    // The server this build has where there is no choice, else Qwen's.
-    if (!ServerKinds::kSeveral)
-        NIBBLER_VERIFY(two.setUpCascade());
     MainWindow window;
     window.setTrayMode(true);
     TrayIcon tray("Nibbler test");
     NibblerApp nibbler(&window, &tray, two.settings.server());
     ServerController* controller = nibbler.controller();
-    if (ServerKinds::kSeveral)
-        NIBBLER_VERIFY(two.installQwenModel(*controller));
     nibbler.start();
     NIBBLER_VERIFY(nibbler.flyoutView()->notice()->isHidden());
     NIBBLER_COMPARE(tray.mark(), TrayIcon::Mark::None);
 
-    setSwitch(L"FAKE_NIBBLER_FAIL", L"the engine did not start: out of memory");
+    nibbler::test::setSwitch("FAKE_NIBBLER_FAIL", "the engine did not start: out of memory");
     controller->start();
     const bool failed =
-        nibbler::test::runUntil([&] { return controller->status().state == ServerState::Failed; });
-    setSwitch(L"FAKE_NIBBLER_FAIL", nullptr);
-    two.track(*controller);
+        nibbler::test::waitFor([&] { return controller->status().state == ServerState::Failed; });
+    nibbler::test::clearSwitches();
     NIBBLER_VERIFY(failed);
     NIBBLER_VERIFY(tray.error());
     NIBBLER_COMPARE(tray.mark(), TrayIcon::Mark::Error);
@@ -537,13 +523,12 @@ NIBBLER_TEST_CASE(aServerThatFailsMarksTheIcon)
 
     // Loaded again: the mark gone with the error.
     controller->start();
-    NIBBLER_VERIFY(nibbler::test::runUntil([&] { return controller->status().state == ServerState::Running; }));
-    two.track(*controller);
+    NIBBLER_VERIFY(nibbler::test::waitFor([&] { return controller->status().state == ServerState::Running; }));
     NIBBLER_VERIFY(!tray.error());
     NIBBLER_VERIFY(tray.mark() != TrayIcon::Mark::Error);
     NIBBLER_VERIFY(notice->isHidden());
     controller->stop();
-    NIBBLER_VERIFY(nibbler::test::runUntil([&] { return controller->status().state == ServerState::Stopped; }));
+    NIBBLER_VERIFY(nibbler::test::waitFor([&] { return controller->status().state == ServerState::Stopped; }));
     nibbler.shutdown();
 }
 

@@ -1,48 +1,28 @@
 #define NIBBLER_TEST_SUITE "TestFlyoutView"
-// Before anything that brings in windows.h: winsock2 has to come first.
-#include "LoopbackHttpServer.h"
-
 #include "NibblerTest.h"
-#include "TempDir.h"
-#include "TwoServers.h"
+
+#include "PageFixture.h"
 
 #include "app/FlyoutView.h"
 #include "app/RoutesFeed.h"
-#include "app/ServerController.h"
-#include "core/MainThread.h"
-#include "net/HttpClient.h"
-#include "core/settings/SettingsManager.h"
 #include "core/settings/UiInterfaceSettings.h"
 #include "theme/PlatformStyle.h"
-#include "ui/Application.h"
 #include "widgets/ExpertGrid.h"
-#include "widgets/InfoBar.h"
-#include "widgets/Label.h"
 #include "widgets/ProgressBar.h"
-#include "widgets/PushButton.h"
 #include "widgets/Readout.h"
 #include "widgets/Separator.h"
 #include "widgets/SpeedChart.h"
 
-#include <algorithm>
-#include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <iterator>
-#include <memory>
-#include <string>
-#include <vector>
 
 using namespace nibbler;
-using nibbler::test::LoopbackHttpServer;
-using nibbler::test::TempDir;
-using nibbler::test::TwoServers;
-using nibbler::test::runUntil;
-
-static bool contains(const std::string& text, const std::string& part)
-{
-    return text.find(part) != std::string::npos;
-}
+using nibbler::test::clearSwitches;
+using nibbler::test::contains;
+using nibbler::test::freePort;
+using nibbler::test::ServerFixture;
+using nibbler::test::setSwitch;
+using nibbler::test::waitFor;
 
 // What the tray icon's flyout holds, framed as Windows' Quick Settings:
 // the speeds as one chart above, and a footer with the glyph tile that
@@ -50,12 +30,10 @@ static bool contains(const std::string& text, const std::string& part)
 // and the gear that opens the window. Its info bar, asking for the setup or a
 // repair, leads to the window as well.
 //
-// The installation here is an empty folder: nothing to start, and nothing
-// is started or stopped.
+// The server is the stand-in (tests/fake_nibbler), or an empty folder with
+// nothing to start.
 
 namespace {
-
-std::unique_ptr<Application> application;
 
 // Every widget of type T under `root`, depth first; those inside an info
 // bar left out where `outsideInfoBars`.
@@ -102,10 +80,10 @@ bool shows(Widget* root, const std::string& text)
     });
 }
 
-int closedPort()
+// Never the server of a user: a port nobody listens on.
+ServerEndpoint closedPort()
 {
-    LoopbackHttpServer gone([](const LoopbackHttpServer::Request&) { return LoopbackHttpServer::Reply(); });
-    return gone.port();
+    return { "127.0.0.1", freePort(), "" };
 }
 
 MouseEvent mouseAt(const Point& pos, MouseButton button = MouseButton::None)
@@ -130,21 +108,18 @@ void clickAt(SpeedChart* chart, const Point& pos)
 
 NIBBLER_INIT_TEST_CASE()
 {
-    MainThread::adopt();
-    application = std::make_unique<Application>("Nibbler test", Size(800, 600));
+    nibbler::test::startApplication();
 }
 
 NIBBLER_CLEANUP_TEST_CASE()
 {
-    application.reset();
+    nibbler::test::endApplication();
 }
 
 NIBBLER_TEST_CASE(itsButtonsAreTheToggleAndTheGear)
 {
-    TempDir dir("nibbler-flyout");
-    SettingsManager settings(dir.path() + "/settings.db");
-    settings.server()->setInstallFolder(dir.path() + "/Nibbler");
-    ServerController controller(settings.server());
+    ServerFixture server(false, false);
+    ServerController& controller = *server.controller;
     FlyoutView view(&controller);
 
     for (const bool setupDone : { false, true }) {
@@ -191,10 +166,8 @@ NIBBLER_TEST_CASE(itsButtonsAreTheToggleAndTheGear)
 
 NIBBLER_TEST_CASE(theGearOpensTheSettings)
 {
-    TempDir dir("nibbler-flyout");
-    SettingsManager settings(dir.path() + "/settings.db");
-    settings.server()->setInstallFolder(dir.path() + "/Nibbler");
-    ServerController controller(settings.server());
+    ServerFixture server(false, false);
+    ServerController& controller = *server.controller;
     FlyoutView view(&controller);
     view.setSetupDone(true);
 
@@ -217,10 +190,8 @@ NIBBLER_TEST_CASE(theGearOpensTheSettings)
 
 NIBBLER_TEST_CASE(theFooterSaysWhatTheModelDoesAndWhereTheServerAnswers)
 {
-    TempDir dir("nibbler-flyout");
-    SettingsManager settings(dir.path() + "/settings.db");
-    settings.server()->setInstallFolder(dir.path() + "/Nibbler");
-    ServerController controller(settings.server());
+    ServerFixture server(false, false);
+    ServerController& controller = *server.controller;
     FlyoutView view(&controller);
 
     // Before the setup: no address yet, and the state says so.
@@ -234,8 +205,8 @@ NIBBLER_TEST_CASE(theFooterSaysWhatTheModelDoesAndWhereTheServerAnswers)
     // the progress bar hidden while nothing loads or unloads.
     view.setSetupDone(true);
     footer = view.footerShown();
-    NIBBLER_COMPARE(footer.state, std::string("Not loaded"));
-    NIBBLER_COMPARE(footer.addressText, "http://127.0.0.1:" + std::to_string(controller.servingPort()));
+    NIBBLER_COMPARE(footer.state, std::string("Stopped"));
+    NIBBLER_COMPARE(footer.addressText, "http://127.0.0.1:" + std::to_string(controller.settings().port));
     NIBBLER_VERIFY(!footer.address);
     NIBBLER_VERIFY(view.progressBar()->isHidden());
     NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
@@ -243,10 +214,8 @@ NIBBLER_TEST_CASE(theFooterSaysWhatTheModelDoesAndWhereTheServerAnswers)
 
 NIBBLER_TEST_CASE(theSpeedsAreOneChart)
 {
-    TempDir dir("nibbler-flyout");
-    SettingsManager settings(dir.path() + "/settings.db");
-    settings.server()->setInstallFolder(dir.path() + "/Nibbler");
-    ServerController controller(settings.server());
+    ServerFixture server(false, false);
+    ServerController& controller = *server.controller;
     FlyoutView view(&controller);
     view.setSetupDone(true);
 
@@ -276,9 +245,9 @@ NIBBLER_TEST_CASE(theSpeedsAreOneChart)
     InfoBar* notice = view.notice();
     NIBBLER_VERIFY(!notice->isHidden());
     NIBBLER_VERIFY(chart->plotCoverShown());
-    NIBBLER_COMPARE(notice->title(), std::string("Something is missing"));
+    NIBBLER_COMPARE(notice->title(), std::string("The server is missing"));
     NIBBLER_COMPARE(notice->message(), std::string());
-    NIBBLER_COMPARE(notice->action(), std::string("Repair"));
+    NIBBLER_COMPARE(notice->action(), std::string("Details"));
     NIBBLER_COMPARE(notice->geometry(), chart->plotCoverRect());
     // The one info bar on show.
     std::vector<InfoBar*> bars;
@@ -293,10 +262,8 @@ NIBBLER_TEST_CASE(theSpeedsAreOneChart)
 
 NIBBLER_TEST_CASE(theInfoBarLeadsToTheWindow)
 {
-    TempDir dir("nibbler-flyout");
-    SettingsManager settings(dir.path() + "/settings.db");
-    settings.server()->setInstallFolder(dir.path() + "/Nibbler");
-    ServerController controller(settings.server());
+    ServerFixture server(false, false);
+    ServerController& controller = *server.controller;
     FlyoutView view(&controller);
     view.setSetupDone(false);
 
@@ -320,11 +287,11 @@ NIBBLER_TEST_CASE(theInfoBarLeadsToTheWindow)
     NIBBLER_COMPARE(dismissed, 1);
 
     // The one over the graph, the setup through (the folder is empty):
-    // Repair, to the window as well.
+    // Details, to the window as well.
     view.setSetupDone(true);
     NIBBLER_VERIFY(!view.notice()->isHidden());
     NIBBLER_VERIFY(shown.front()->isHidden());
-    NIBBLER_COMPARE(view.notice()->action(), std::string("Repair"));
+    NIBBLER_COMPARE(view.notice()->action(), std::string("Details"));
     view.notice()->actionClicked.emit();
     NIBBLER_COMPARE(opened, 2);
     NIBBLER_COMPARE(dismissed, 2);
@@ -333,16 +300,14 @@ NIBBLER_TEST_CASE(theInfoBarLeadsToTheWindow)
 
 NIBBLER_TEST_CASE(aClickOnTheGraphSwitchesToTheExpertsAndBack)
 {
-    NIBBLER_NEEDS_ALL_SERVERS();
-    // An installation with all its files: nothing lies over the graph.
-    TwoServers two;
-    NIBBLER_VERIFY(two.ready);
-    SettingsManager& settings = two.settings;
-    ServerController controller(settings.server());
-    NIBBLER_VERIFY(two.installQwenModel(controller));
+    // Loaded, a model that reports its routes.
+    ServerFixture server;
+    SettingsManager& settings = server.settings;
+    ServerController& controller = *server.controller;
+    NIBBLER_VERIFY(server.start() && server.loaded("first"));
     FlyoutView view(&controller, nullptr, nullptr, settings.uiInterface());
     // Never the user's server: a port nobody listens on.
-    view.routesFeed()->setEndpoint(closedPort(), "");
+    view.routesFeed()->setEndpoint(closedPort());
     view.setSetupDone(true);
     const int width = quickSettingsStyle().flyoutWidth;
     view.setGeometry(Rect(0, 0, width, view.heightForWidth(width)));
@@ -409,22 +374,20 @@ NIBBLER_TEST_CASE(aClickOnTheGraphSwitchesToTheExpertsAndBack)
     MouseEvent again = mouseAt(plot.center(), MouseButton::Left);
     chart->dispatchMouseRelease(again);
     NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Speeds);
-    NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
 }
 
 NIBBLER_TEST_CASE(theGraphChosenIsKept)
 {
-    NIBBLER_NEEDS_ALL_SERVERS();
-    TempDir dir("nibbler-flyout");
+    const nibbler::test::TempDir dir("nibbler-flyout");
     const std::string db = dir.path() + "/settings.db";
     {
         SettingsManager settings(db);
-        settings.server()->setInstallFolder(dir.path() + "/Nibbler");
+        settings.server()->setFolder(dir.path() + "/Nibbler");
         // The speeds, where nothing was chosen.
         NIBBLER_COMPARE(settings.uiInterface()->flyoutGraph(), UiInterfaceSettings::FlyoutGraphSpeeds);
         ServerController controller(settings.server());
         FlyoutView view(&controller, nullptr, nullptr, settings.uiInterface());
-        view.routesFeed()->setEndpoint(closedPort(), "");
+        view.routesFeed()->setEndpoint(closedPort());
         NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Speeds);
         view.toggleGraph();
         NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Experts);
@@ -435,9 +398,8 @@ NIBBLER_TEST_CASE(theGraphChosenIsKept)
         NIBBLER_COMPARE(settings.uiInterface()->flyoutGraph(), UiInterfaceSettings::FlyoutGraphExperts);
         ServerController controller(settings.server());
         FlyoutView view(&controller, nullptr, nullptr, settings.uiInterface());
-        view.routesFeed()->setEndpoint(closedPort(), "");
+        view.routesFeed()->setEndpoint(closedPort());
         NIBBLER_VERIFY(view.graph() == FlyoutView::Graph::Experts);
-        NIBBLER_VERIFY(view.speedChart()->plotWidgetShown());
         view.setGraph(FlyoutView::Graph::Speeds);
     }
     {
@@ -449,134 +411,17 @@ NIBBLER_TEST_CASE(theGraphChosenIsKept)
     }
 }
 
-NIBBLER_TEST_CASE(theActiveModelShowsUnderTheTitle)
-{
-    NIBBLER_NEEDS_ALL_SERVERS();
-    TwoServers two;
-    NIBBLER_VERIFY(two.ready);
-    ServerController controller(two.settings.server());
-    FlyoutView view(&controller);
-    view.setSetupDone(true);
-
-    // The Qwen server alone: its model under the title.
-    NIBBLER_COMPARE(view.footerShown().model, std::string("Qwen4-35B-A3B"));
-    NIBBLER_COMPARE(view.speedChart()->title(), std::string("Nibbler ") + APP_VERSION);
-
-    // The Mistral server added: still the active model only, no switch and
-    // no push button anywhere outside the info bar.
-    two.setUpMistral();
-    controller.reinspect();
-    NIBBLER_COMPARE(view.footerShown().model, std::string("Qwen4-35B-A3B"));
-    std::vector<PushButton*> own;
-    collect(&view, own, /*outsideInfoBars=*/true);
-    NIBBLER_COMPARE(own.size(), size_t(0));
-
-    // Not before the setup is through.
-    view.setSetupDone(false);
-    NIBBLER_COMPARE(view.footerShown().model, std::string());
-    view.setSetupDone(true);
-
-    // Forgotten again: Qwen's.
-    NIBBLER_VERIFY(controller.forgetMistral());
-    NIBBLER_COMPARE(view.footerShown().model, std::string("Qwen4-35B-A3B"));
-    NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
-}
-
-NIBBLER_TEST_CASE(theSwitchStopsOneServerAndStartsTheOther)
-{
-    NIBBLER_NEEDS_ALL_SERVERS();
-    TwoServers two;
-    NIBBLER_VERIFY(two.ready);
-    two.setUpMistral();
-    ServerController controller(two.settings.server());
-    NIBBLER_VERIFY(two.installQwenModel(controller));
-    FlyoutView view(&controller);
-    view.setSetupDone(true);
-    // The experts' grid chosen, as for the Qwen server.
-    view.setGraph(FlyoutView::Graph::Experts);
-
-    controller.start();
-    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
-    two.track(controller);
-
-    // A switch (from Settings or Home): the line under the title says what
-    // comes, the progress bar runs.
-    controller.switchTo(ServerKind::Mistral);
-    NIBBLER_VERIFY(controller.switching());
-    FlyoutView::FooterShown footer = view.footerShown();
-    NIBBLER_COMPARE(footer.model, std::string("Switching to Mistral 5 Nano"));
-    NIBBLER_VERIFY(!view.progressBar()->isHidden());
-    NIBBLER_VERIFY(runUntil([&] {
-        return !controller.switching() && controller.status().state == ServerState::Running
-            && controller.kind() == ServerKind::Mistral;
-    }));
-    two.track(controller);
-    footer = view.footerShown();
-    NIBBLER_COMPARE(footer.model, std::string("Mistral 5 Nano"));
-    NIBBLER_COMPARE(footer.addressText, "http://127.0.0.1:" + std::to_string(two.nanoPort));
-    // The Mistral server has no routes: the speeds are shown, and the
-    // choice made for the Qwen server is kept for it.
-    NIBBLER_VERIFY(view.expertGrid()->isHidden() || !view.expertGrid()->isVisible());
-    NIBBLER_VERIFY(!view.isPollingRoutes());
-    NIBBLER_COMPARE(view.graph(), FlyoutView::Graph::Experts);
-
-    // And back.
-    controller.switchTo(ServerKind::Qwen);
-    NIBBLER_VERIFY(runUntil([&] {
-        return !controller.switching() && controller.status().state == ServerState::Running
-            && controller.kind() == ServerKind::Qwen;
-    }));
-    two.track(controller);
-    NIBBLER_COMPARE(view.footerShown().model, std::string("Qwen4-35B-A3B"));
-
-    controller.stop();
-    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
-}
-
-NIBBLER_TEST_CASE(aSwitchThatCannotStartSaysWhy)
-{
-    NIBBLER_NEEDS_ALL_SERVERS();
-    TwoServers two;
-    NIBBLER_VERIFY(two.ready);
-    two.setUpMistral();
-    two.settings.server()->setMistralModelFolder(two.path() + "/gone");
-    ServerController controller(two.settings.server());
-    NIBBLER_VERIFY(two.installQwenModel(controller));
-    FlyoutView view(&controller);
-    view.setSetupDone(true);
-    const int width = quickSettingsStyle().flyoutWidth;
-    const int height = view.heightForWidth(width);
-    NIBBLER_VERIFY(view.notice()->isHidden());
-
-    controller.switchTo(ServerKind::Mistral);
-    NIBBLER_COMPARE(controller.kind(), ServerKind::Mistral);
-    NIBBLER_COMPARE(view.footerShown().model, std::string("Mistral 5 Nano"));
-    // Over the graph, its title alone; the why is Home's, Details' way.
-    InfoBar* notice = view.notice();
-    NIBBLER_VERIFY(!notice->isHidden());
-    NIBBLER_COMPARE(notice->severity(), InfoBar::Severity::Warning);
-    NIBBLER_COMPARE(notice->title(), std::string("Could not switch"));
-    NIBBLER_COMPARE(notice->message(), std::string());
-    NIBBLER_COMPARE(notice->action(), std::string("Details"));
-    NIBBLER_VERIFY(contains(controller.switchError(), "model files are not all there"));
-    NIBBLER_COMPARE(view.heightForWidth(width), height);
-    NIBBLER_COMPARE(controller.status().state, ServerState::Stopped);
-}
-
 // A start that fails: the flyout says "Something went wrong" and Details
-// over the graph -- the lines or, as here, the experts' grid -- in the
+// over the graph -- the lines or, chosen as here, the experts' grid -- in the
 // place the graph takes, the flyout as high as before, the figures and the
 // footer as they were. The grid's routes are not asked for meanwhile, and
 // a click on the graph switches nothing. The next start takes it away.
 NIBBLER_TEST_CASE(aFailureLiesOverTheGraphAndKeepsTheSize)
 {
-    NIBBLER_NEEDS_ALL_SERVERS();
-    TwoServers two;
-    NIBBLER_VERIFY(two.ready);
-    ServerController controller(two.settings.server());
-    NIBBLER_VERIFY(two.installQwenModel(controller));
-    FlyoutView view(&controller, nullptr, nullptr, two.settings.uiInterface());
-    view.routesFeed()->setEndpoint(closedPort(), "");
+    ServerFixture server;
+    ServerController& controller = *server.controller;
+    FlyoutView view(&controller, nullptr, nullptr, server.settings.uiInterface());
+    view.routesFeed()->setEndpoint(closedPort());
     view.setSetupDone(true);
     view.setGraph(FlyoutView::Graph::Experts);
     const int width = quickSettingsStyle().flyoutWidth;
@@ -587,23 +432,13 @@ NIBBLER_TEST_CASE(aFailureLiesOverTheGraphAndKeepsTheSize)
     InfoBar* notice = view.notice();
     NIBBLER_VERIFY(notice->isHidden());
     NIBBLER_VERIFY(!chart->plotCoverShown());
-    NIBBLER_VERIFY(!view.expertGrid()->isHidden());
     const Size chartSize = chart->size();
 
     // The server ends at once with its reason, as one that cannot start.
-#ifdef _WIN32
-    SetEnvironmentVariableW(L"FAKE_NIBBLER_FAIL", L"the engine did not start: out of memory");
-#else
-    ::setenv("FAKE_NIBBLER_FAIL", "the engine did not start: out of memory", 1);
-#endif
+    setSwitch("FAKE_NIBBLER_FAIL", "the engine did not start: out of memory");
     controller.start();
-    const bool failed = runUntil([&] { return controller.status().state == ServerState::Failed; });
-#ifdef _WIN32
-    SetEnvironmentVariableW(L"FAKE_NIBBLER_FAIL", nullptr);
-#else
-    ::unsetenv("FAKE_NIBBLER_FAIL");
-#endif
-    two.track(controller);
+    const bool failed = waitFor([&] { return controller.status().state == ServerState::Failed; });
+    clearSwitches();
     NIBBLER_VERIFY(failed);
     NIBBLER_VERIFY(contains(controller.status().error, "out of memory"));
 
@@ -668,110 +503,48 @@ NIBBLER_TEST_CASE(aFailureLiesOverTheGraphAndKeepsTheSize)
 
     // Started again, and up: the graph is back, the grid asking again.
     controller.start();
-    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
-    two.track(controller);
+    NIBBLER_VERIFY(waitFor([&] { return controller.status().state == ServerState::Running; }));
     NIBBLER_VERIFY(notice->isHidden());
     NIBBLER_VERIFY(!chart->plotCoverShown());
-    NIBBLER_VERIFY(!view.expertGrid()->isHidden());
+    NIBBLER_VERIFY(waitFor([&] { return !view.expertGrid()->isHidden(); }));
     NIBBLER_COMPARE(view.heightForWidth(width), height);
     controller.stop();
-    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    NIBBLER_VERIFY(waitFor([&] { return controller.status().state == ServerState::Stopped; }));
 }
 
-// The real Mistral 5 Nano server, by hand only: skipped unless
-// NIBBLER_E2E_MISTRAL_SERVER (its folder) and NIBBLER_E2E_MISTRAL_MODEL
-// (its checkpoint) are set; NIBBLER_E2E_MISTRAL_TRUNK4 (the calibrated side
-// file) turns the 4-bit trunk on, as -Best has it, and
-// NIBBLER_E2E_MISTRAL_ULTRA=1 Ultra mode with all its parts, which the server
-// must then have been given. It loads the model on the GPU: run this program through the GPU lock, never with the suite.
-NIBBLER_TEST_CASE(endToEndTheTraySwitchesBetweenTheRealMistralServerAndQwen)
+// Under the title: what is loaded, else what the button would load. The
+// button starts the server for it, and loads the default model where the
+// server has none.
+NIBBLER_TEST_CASE(theModelShowsUnderTheTitle)
 {
-    const char* serverFolder = std::getenv("NIBBLER_E2E_MISTRAL_SERVER");
-    const char* modelFolder = std::getenv("NIBBLER_E2E_MISTRAL_MODEL");
-    if (!serverFolder || !modelFolder || !*serverFolder || !*modelFolder)
-        NIBBLER_SKIP("NIBBLER_E2E_MISTRAL_SERVER and NIBBLER_E2E_MISTRAL_MODEL not set");
-    TwoServers two;
-    NIBBLER_VERIFY(two.ready);
-    two.settings.server()->setMistralServerFolder(serverFolder);
-    two.settings.server()->setMistralModelFolder(modelFolder);
-    MistralSettings options;
-    options.port = two.nanoPort;
-    if (const char* trunk4 = std::getenv("NIBBLER_E2E_MISTRAL_TRUNK4"); trunk4 && *trunk4) {
-        options.trunk4 = true;
-        options.trunk4File = trunk4;
-    }
-    if (const char* ultra = std::getenv("NIBBLER_E2E_MISTRAL_ULTRA"))
-        options.ultra = std::string(ultra) == "1";
-    two.settings.server()->setMistralOptions(options.toJson());
-    ServerController controller(two.settings.server());
-    NIBBLER_VERIFY(two.installQwenModel(controller));
-    NIBBLER_VERIFY(controller.bothInstalled());
+    ServerFixture server;
+    ServerController& controller = *server.controller;
     FlyoutView view(&controller);
+    NIBBLER_COMPARE(view.footerShown().model, "");
     view.setSetupDone(true);
+    NIBBLER_COMPARE(view.footerShown().model, "First model");
+    NIBBLER_COMPARE(view.speedChart()->title(), std::string("Nibbler ") + APP_VERSION);
 
-    // Qwen (the stand-in) first, then the switch to the real one.
-    controller.start();
-    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Running; }));
-    two.track(controller);
-    NIBBLER_COMPARE(view.footerShown().model, std::string("Qwen4-35B-A3B"));
-    const auto t0 = std::chrono::steady_clock::now();
-    controller.switchTo(ServerKind::Mistral);
-    NIBBLER_VERIFY(controller.switching());
-    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Starting; }, 30000));
-    two.track(controller);
-    std::printf("e2e: loading the Mistral server (PID %d) on port %d\n", controller.status().pid, two.nanoPort);
-    std::fflush(stdout);
-    const bool up = runUntil(
-        [&] {
-            const ServerState s = controller.status().state;
-            return s == ServerState::Running || s == ServerState::Failed || s == ServerState::Stopped;
-        },
-        (MistralLimits::kStartTimeoutSeconds + 30) * 1000);
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    std::printf("e2e: after %.0f s: %s %s\n", seconds, controller.status().state == ServerState::Running ? "running" : "not running",
-                controller.status().error.c_str());
-    std::fflush(stdout);
-    NIBBLER_VERIFY(up);
-    NIBBLER_COMPARE(controller.status().state, ServerState::Running);
-    NIBBLER_COMPARE(controller.kind(), ServerKind::Mistral);
-    NIBBLER_VERIFY(contains(controller.installation().server.version, "0.4"));
-    // Its log does not say what it was started with: the command does.
-    const std::vector<std::string> given =
-        MistralCommand::arguments(controller.mistralSettings(), modelFolder, controller.serverOptions());
-    for (const MistralUltraPart& part : kMistralUltraParts) {
-        NIBBLER_DATA_ROW(part.option);
-        NIBBLER_COMPARE(std::find(given.begin(), given.end(), part.option) != given.end(), options.ultra);
-    }
-    std::printf("e2e: Ultra mode %s\n", options.ultra ? "on, all its options given" : "off");
-    const Http::Response health = Http::get("http://127.0.0.1:" + std::to_string(two.nanoPort) + "/health");
-    NIBBLER_COMPARE(health.status, 200);
-    std::printf("e2e: /health %s\n", health.body.substr(0, 300).c_str());
-    NIBBLER_COMPARE(Http::get("http://127.0.0.1:" + std::to_string(two.qwenPort) + "/health").status, 0);
-    // A short answer, to see it writes.
-    std::string answer;
-    Http::StreamOptions stream;
-    stream.onData = [&answer](const char* data, size_t size) { answer.append(data, size); };
-    const Http::Response chat = Http::postStream(
-        "http://127.0.0.1:" + std::to_string(two.nanoPort) + "/v1/chat/completions",
-        R"({"messages":[{"role":"user","content":"Say hello in five words."}],"max_tokens":32})", stream);
-    std::printf("e2e: chat %d %s\n", chat.status, answer.substr(0, 400).c_str());
-    NIBBLER_COMPARE(chat.status, 200);
-    NIBBLER_VERIFY(runUntil([&] { return controller.stats().reachable; }, 5000));
-    FlyoutView::FooterShown footer = view.footerShown();
-    NIBBLER_COMPARE(footer.model, std::string("Mistral 5 Nano"));
-    const int mistralPid = controller.status().pid;
+    NIBBLER_VERIFY(controller.canToggle());
+    controller.toggle();
+    NIBBLER_COMPARE(view.footerShown().toggleIcon, ":/nibbler/icons/stop.svg");
+    NIBBLER_VERIFY(server.loaded("first"));
+    controller.load("second");
+    NIBBLER_VERIFY(server.loaded("second"));
+    NIBBLER_VERIFY(waitFor([&] { return view.footerShown().model == "Second model"; }));
+    NIBBLER_COMPARE(view.footerShown().state, "Loaded");
+    NIBBLER_VERIFY(view.footerShown().address);
+    // Without routes: the speeds, whatever is chosen.
+    view.setGraph(FlyoutView::Graph::Experts);
+    NIBBLER_VERIFY(!view.speedChart()->plotWidgetShown() && !view.speedChart()->plotClickable());
 
-    // And back: the real one stopped, Qwen up again.
-    controller.switchTo(ServerKind::Qwen);
-    NIBBLER_VERIFY(runUntil(
-        [&] {
-            return !controller.switching() && controller.status().state == ServerState::Running
-                && controller.kind() == ServerKind::Qwen;
-        },
-        120000));
-    two.track(controller);
-    NIBBLER_COMPARE(Http::get("http://127.0.0.1:" + std::to_string(two.nanoPort) + "/health").status, 0);
-    std::printf("e2e: Mistral server PID %d stopped, Qwen back on port %d\n", mistralPid, two.qwenPort);
-    controller.stop();
-    NIBBLER_VERIFY(runUntil([&] { return controller.status().state == ServerState::Stopped; }));
+    controller.unload("second");
+    NIBBLER_VERIFY(waitFor([&] { return view.footerShown().state == "Not loaded" && controller.canLoad(); }));
+    NIBBLER_COMPARE(view.footerShown().toggleIcon, ":/nibbler/icons/play.svg");
+    NIBBLER_COMPARE(view.footerShown().model, "First model");
+    controller.toggle();
+    NIBBLER_VERIFY(server.loaded("first"));
+    controller.toggle();
+    NIBBLER_VERIFY(waitFor([&] { return controller.status().state == ServerState::Stopped; }));
+    NIBBLER_COMPARE(view.footerShown().state, "Stopped");
 }

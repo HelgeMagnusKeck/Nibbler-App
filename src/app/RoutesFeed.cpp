@@ -7,6 +7,7 @@
 #include "core/utils/Paths.h"
 
 #include <algorithm>
+#include <cctype>
 
 namespace nibbler {
 
@@ -14,18 +15,15 @@ RoutesFeed::RoutesFeed(ServerController* controller)
     : m_controller(controller)
     , m_epoch(std::chrono::steady_clock::now())
 {
-    m_order.setShape(kDefaultLayers, kDefaultExperts, kDefaultTopK);
-    m_orderFile = Paths::appData() + "/expert-order.bin";
-    // A missing or unfit file: the order starts from nothing.
-    m_order.load(m_orderFile);
-
     m_monitor.received.connect(this, [this](const RoutesReply& reply) {
         const double seconds = clockSeconds();
         learn(reply, seconds);
         received.emit(reply, seconds);
     });
-    if (m_controller)
-        m_controller->statusChanged.connect(this, [this](const ServerStatus&) { updateEndpoint(); });
+    if (m_controller) {
+        m_controller->statusChanged.connect(this, [this] { updateEndpoint(); });
+        m_controller->statsUpdated.connect(this, [this] { updateEndpoint(); });
+    }
 }
 
 RoutesFeed::~RoutesFeed()
@@ -39,16 +37,18 @@ double RoutesFeed::clockSeconds() const
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - m_epoch).count();
 }
 
-void RoutesFeed::setEndpoint(int port, const std::string& apiKey)
+void RoutesFeed::setEndpoint(const ServerEndpoint& endpoint)
 {
     m_endpointSet = true;
-    m_monitor.setEndpoint(port, apiKey);
+    m_monitor.setEndpoint(endpoint);
 }
 
 void RoutesFeed::updateEndpoint()
 {
-    if (m_controller && !m_endpointSet)
-        m_monitor.setEndpoint(m_controller->servingPort(), m_controller->servingApiKey());
+    if (!m_controller || m_endpointSet)
+        return;
+    const ServerModel* model = m_controller->loadedModel("routes");
+    m_monitor.setEndpoint(m_controller->endpoint(), model ? model->id : std::string());
 }
 
 bool RoutesFeed::wants(const void* client) const
@@ -81,11 +81,28 @@ void RoutesFeed::learn(const RoutesReply& reply, double seconds)
 {
     if (!reply.ok())
         return;
-    const int topK = reply.topK > 0 ? reply.topK : (m_order.topK() > 0 ? m_order.topK() : kDefaultTopK);
+    if (reply.model != m_model && !m_fileSet) {
+        saveOrder();
+        m_model = reply.model;
+        std::string name = m_model;
+        for (char& c : name)
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '.' && c != '_')
+                c = '_';
+        useOrderFile(Paths::appData() + "/expert-order-" + name + ".bin");
+    }
+    const int topK = reply.topK > 0 ? reply.topK : m_order.topK();
+    if (topK <= 0)
+        return;
     // Another model: what was learned does not fit it.
     if (m_order.layers() != reply.layers || m_order.experts() != reply.experts)
         m_orderDirty = true;
     m_order.setShape(reply.layers, reply.experts, topK);
+    if (m_unread) {
+        m_unread = false;
+        if (!m_order.load(m_orderFile))
+            m_order.reset();
+        m_orderDirty = false;
+    }
     const size_t perToken = static_cast<size_t>(m_order.layers()) * static_cast<size_t>(m_order.topK());
     for (const RouteToken& token : reply.tokens) {
         // Every slot's tokens teach the order, whichever a client shows.
@@ -110,16 +127,21 @@ void RoutesFeed::learn(const RoutesReply& reply, double seconds)
 
 void RoutesFeed::setOrderFile(const std::string& path)
 {
+    m_fileSet = true;
+    useOrderFile(path);
+}
+
+void RoutesFeed::useOrderFile(const std::string& path)
+{
     m_orderFile = path;
-    // The order is the file's: none there, none learned.
-    if (!m_order.load(path))
-        m_order.reset();
+    m_unread = true;
+    m_order.reset();
     m_orderDirty = false;
 }
 
 bool RoutesFeed::saveOrder()
 {
-    if (!m_orderDirty)
+    if (!m_orderDirty || m_orderFile.empty())
         return true;
     if (!m_order.save(m_orderFile))
         return false;
@@ -130,7 +152,10 @@ bool RoutesFeed::saveOrder()
 void RoutesFeed::resetOrder()
 {
     m_order.reset();
-    m_orderDirty = true;
+    // Nothing is learned from a file that has not been read either.
+    if (m_unread)
+        Paths::writeFileAtomically(m_orderFile, {});
+    m_orderDirty = !m_unread;
     saveOrder();
 }
 

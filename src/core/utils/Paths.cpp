@@ -246,6 +246,12 @@ bool isFile(const std::string& path)
     return fs::is_regular_file(toFsPath(path), ec);
 }
 
+bool isDir(const std::string& path)
+{
+    std::error_code ec;
+    return fs::is_directory(toFsPath(path), ec);
+}
+
 bool makePath(const std::string& path)
 {
     const fs::path native = toFsPath(path);

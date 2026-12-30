@@ -86,12 +86,13 @@ if "%CLEAN%"=="1" if exist "%BUILD_DIR%" rmdir /s /q "%BUILD_DIR%"
 
 cmake -S "%REPO%" -B "%BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=%CONFIG%
 if errorlevel 1 goto :fail
+rem Not "if errorlevel 1": a linker that breaks off ends with -1, which that
+rem takes for success.
 if defined TARGET (
-    cmake --build "%BUILD_DIR%" --target %TARGET%
+    cmake --build "%BUILD_DIR%" --target %TARGET% || goto :fail
 ) else (
-    cmake --build "%BUILD_DIR%"
+    cmake --build "%BUILD_DIR%" || goto :fail
 )
-if errorlevel 1 goto :fail
 if "%TEST%"=="1" (
     ctest --test-dir "%BUILD_DIR%" --output-on-failure
     if errorlevel 1 goto :fail

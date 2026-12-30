@@ -34,8 +34,8 @@ struct RoutesMonitor::Worker {
     std::atomic<bool> stopping { false };
     std::atomic<bool> finished { false };
     // Guarded by `mutex`.
-    int port = 0;
-    std::string apiKey;
+    ServerEndpoint endpoint;
+    std::string model;
     bool endpointChanged = false;
 
     void requestStop()
@@ -63,16 +63,16 @@ RoutesMonitor::~RoutesMonitor()
     m_retired.clear();
 }
 
-void RoutesMonitor::setEndpoint(int port, const std::string& apiKey)
+void RoutesMonitor::setEndpoint(const ServerEndpoint& endpoint, const std::string& model)
 {
-    if (port == m_port && apiKey == m_apiKey)
+    if (endpoint == m_endpoint && model == m_model)
         return;
-    m_port = port;
-    m_apiKey = apiKey;
+    m_endpoint = endpoint;
+    m_model = model;
     if (m_worker) {
         std::lock_guard lock(m_worker->mutex);
-        m_worker->port = port;
-        m_worker->apiKey = apiKey;
+        m_worker->endpoint = endpoint;
+        m_worker->model = model;
         m_worker->endpointChanged = true;
     }
 }
@@ -84,8 +84,8 @@ void RoutesMonitor::start()
 
     const uint64_t generation = ++m_generation;
     auto worker = std::make_unique<Worker>();
-    worker->port = m_port;
-    worker->apiKey = m_apiKey;
+    worker->endpoint = m_endpoint;
+    worker->model = m_model;
     Worker* w = worker.get();
 
     // The thread reaches this object only through postSelf(), whose work
@@ -97,15 +97,15 @@ void RoutesMonitor::start()
         bool first = true;
         Clock::time_point next = Clock::now();
         while (true) {
-            int port = 0;
-            std::string apiKey;
+            ServerEndpoint endpoint;
+            std::string model;
             {
                 std::unique_lock lock(w->mutex);
                 w->wake.wait_until(lock, next, [w] { return w->stopping.load(); });
                 if (w->stopping)
                     break;
-                port = w->port;
-                apiKey = w->apiKey;
+                endpoint = w->endpoint;
+                model = w->model;
                 if (w->endpointChanged) {
                     w->endpointChanged = false;
                     since = 0;
@@ -118,11 +118,11 @@ void RoutesMonitor::start()
             // Not `abort`, which watches each request from a thread of its
             // own: twenty threads a second for a second's timeout at most.
             options.cancelled = [w] { return w->stopping.load(); };
-            if (!apiKey.empty())
-                options.headers.push_back({ "Authorization", "Bearer " + apiKey });
-            const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/api/routes?since="
-                                  + std::to_string(since);
-            const Http::Response response = Http::get(url, options);
+            if (!endpoint.apiKey.empty())
+                options.headers.push_back({ "Authorization", "Bearer " + endpoint.apiKey });
+            const std::string route = "/api/routes?since=" + std::to_string(since)
+                + (model.empty() ? "" : "&model=" + ServerApi::inQuery(model));
+            const Http::Response response = Http::get(endpoint.url(route), options);
             if (w->stopping)
                 break;
 
@@ -133,20 +133,15 @@ void RoutesMonitor::start()
                 since = reply->next;
                 break;
             case RoutesReply::Status::Unsupported:
-                interval = kUnsupportedIntervalMs;
-                break;
             case RoutesReply::Status::Unreachable:
             case RoutesReply::Status::Invalid:
-                // A server that comes back may have started again, its
-                // count from the start.
+                // What comes next counts from the start.
                 since = 0;
                 interval = kRetryIntervalMs;
                 break;
             }
             if (first || reply->status != last) {
-                if (reply->status == RoutesReply::Status::Unsupported)
-                    logInfo(lcServer) << "the server on port" << port << "does not report expert routes";
-                else if (reply->status == RoutesReply::Status::Invalid)
+                if (reply->status == RoutesReply::Status::Invalid)
                     logInfo(lcServer) << "the server's expert routes could not be read:" << reply->error;
                 last = reply->status;
                 first = false;

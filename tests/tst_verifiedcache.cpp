@@ -165,11 +165,11 @@ NIBBLER_TEST_CASE(readsInstallShOutput)
     NIBBLER_VERIFY(Paths::writeFileAtomically(path, std::string(2072, 'c')));
     NIBBLER_VERIFY(setWriteTime(path, 1748779200, 123456789));
     VerifiedCache cache;
-    NIBBLER_VERIFY(cache.parse("{\n  \"dflash2/config.json\": {\n    \"size\": \"2072\",\n"
+    NIBBLER_VERIFY(cache.parse("{\n  \"parts/config.json\": {\n    \"size\": \"2072\",\n"
                                "    \"mtime\": \"1748779200.123456789\",\n    \"sha256\": \"" + kSha + "\"\n  }\n}\n"));
-    NIBBLER_VERIFY(cache.isVerified("dflash2/config.json", path, kSha));
+    NIBBLER_VERIFY(cache.isVerified("parts/config.json", path, kSha));
     NIBBLER_VERIFY(setWriteTime(path, 1748779200, 123456788));
-    NIBBLER_VERIFY(!cache.isVerified("dflash2/config.json", path, kSha));
+    NIBBLER_VERIFY(!cache.isVerified("parts/config.json", path, kSha));
 }
 #endif
 
@@ -180,7 +180,7 @@ NIBBLER_TEST_CASE(readsPowerShellOutputLeniently)
 {
     const std::string text =
         "\xEF\xBB\xBF{\r\n"
-        "    \"dflash2/config.json\":  {\r\n"
+        "    \"parts/config.json\":  {\r\n"
         "                                \"size\":  \"2072\",\r\n"
         "                                \"mtime\":  \"638396640000000007\",\r\n"
         "                                \"sha256\":  \"" + kSha + "\"\r\n"
@@ -195,7 +195,7 @@ NIBBLER_TEST_CASE(readsPowerShellOutputLeniently)
     VerifiedCache cache;
     NIBBLER_VERIFY(cache.parse(text));
     NIBBLER_COMPARE(cache.size(), size_t(2));
-    const VerifiedCache::Entry* draft = cache.entry("dflash2/config.json");
+    const VerifiedCache::Entry* draft = cache.entry("parts/config.json");
     NIBBLER_VERIFY(draft != nullptr);
     NIBBLER_COMPARE(draft->size, std::string("2072"));
     NIBBLER_COMPARE(draft->mtime, std::string("638396640000000007"));
@@ -235,55 +235,55 @@ NIBBLER_TEST_CASE(onlyAnExactMatchIsVerified)
 #endif
 
     VerifiedCache cache;
-    NIBBLER_VERIFY(!cache.isVerified("dflash2/config.json", path, kSha));
-    NIBBLER_VERIFY(cache.markVerified("dflash2/config.json", path, kSha));
-    NIBBLER_VERIFY(cache.isVerified("dflash2/config.json", path, kSha));
-    NIBBLER_COMPARE(cache.entry("dflash2/config.json")->size, std::string("2072"));
+    NIBBLER_VERIFY(!cache.isVerified("parts/config.json", path, kSha));
+    NIBBLER_VERIFY(cache.markVerified("parts/config.json", path, kSha));
+    NIBBLER_VERIFY(cache.isVerified("parts/config.json", path, kSha));
+    NIBBLER_COMPARE(cache.entry("parts/config.json")->size, std::string("2072"));
 #ifdef _WIN32
-    NIBBLER_COMPARE(cache.entry("dflash2/config.json")->mtime,
+    NIBBLER_COMPARE(cache.entry("parts/config.json")->mtime,
                     std::to_string(VerifiedCache::ticksFromFileTime(when)));
 #else
-    NIBBLER_COMPARE(cache.entry("dflash2/config.json")->mtime, std::string("1748779200.000000000"));
+    NIBBLER_COMPARE(cache.entry("parts/config.json")->mtime, std::string("1748779200.000000000"));
 #endif
 
     // Case aside, as PowerShell's hashtable and -eq have it.
-    NIBBLER_VERIFY(cache.isVerified("DFlash2/Config.json", path, kSha));
+    NIBBLER_VERIFY(cache.isVerified("Parts/Config.json", path, kSha));
     std::string upper = kSha;
     for (char& c : upper)
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    NIBBLER_VERIFY(cache.isVerified("dflash2/config.json", path, upper));
+    NIBBLER_VERIFY(cache.isVerified("parts/config.json", path, upper));
 
     // Another hash asked for.
-    NIBBLER_VERIFY(!cache.isVerified("dflash2/config.json", path, kOtherSha));
+    NIBBLER_VERIFY(!cache.isVerified("parts/config.json", path, kOtherSha));
     // Another key.
-    NIBBLER_VERIFY(!cache.isVerified("qwen4-nvfp4/config.json", path, kSha));
+    NIBBLER_VERIFY(!cache.isVerified("model/config.json", path, kSha));
 #ifdef _WIN32
     // The write time one tick on.
     NIBBLER_VERIFY(setWriteTime(path, when + 1));
-    NIBBLER_VERIFY(!cache.isVerified("dflash2/config.json", path, kSha));
+    NIBBLER_VERIFY(!cache.isVerified("parts/config.json", path, kSha));
     NIBBLER_VERIFY(setWriteTime(path, when));
-    NIBBLER_VERIFY(cache.isVerified("dflash2/config.json", path, kSha));
+    NIBBLER_VERIFY(cache.isVerified("parts/config.json", path, kSha));
     // The size changed, the time put back.
     NIBBLER_VERIFY(Paths::writeFileAtomically(path, std::string(2073, 'c')));
     NIBBLER_VERIFY(setWriteTime(path, when));
-    NIBBLER_VERIFY(!cache.isVerified("dflash2/config.json", path, kSha));
+    NIBBLER_VERIFY(!cache.isVerified("parts/config.json", path, kSha));
     // Gone.
     NIBBLER_VERIFY(DeleteFileW(toWide(path).c_str()));
 #else
     // The write time one nanosecond on.
     NIBBLER_VERIFY(setWriteTime(path, when, 1));
-    NIBBLER_VERIFY(!cache.isVerified("dflash2/config.json", path, kSha));
+    NIBBLER_VERIFY(!cache.isVerified("parts/config.json", path, kSha));
     NIBBLER_VERIFY(setWriteTime(path, when, 0));
-    NIBBLER_VERIFY(cache.isVerified("dflash2/config.json", path, kSha));
+    NIBBLER_VERIFY(cache.isVerified("parts/config.json", path, kSha));
     // The size changed, the time put back.
     NIBBLER_VERIFY(Paths::writeFileAtomically(path, std::string(2073, 'c')));
     NIBBLER_VERIFY(setWriteTime(path, when, 0));
-    NIBBLER_VERIFY(!cache.isVerified("dflash2/config.json", path, kSha));
+    NIBBLER_VERIFY(!cache.isVerified("parts/config.json", path, kSha));
     // Gone.
     NIBBLER_VERIFY(unlink(path.c_str()) == 0);
 #endif
-    NIBBLER_VERIFY(!cache.isVerified("dflash2/config.json", path, kSha));
-    NIBBLER_VERIFY(!cache.markVerified("dflash2/config.json", path, kSha));
+    NIBBLER_VERIFY(!cache.isVerified("parts/config.json", path, kSha));
+    NIBBLER_VERIFY(!cache.markVerified("parts/config.json", path, kSha));
 }
 
 // A file that may be one of several versions (ModelFile::digests()): the
@@ -381,26 +381,4 @@ NIBBLER_TEST_CASE(savesSortedStringsAndReadsThemBack)
     NIBBLER_VERIFY(Paths::writeFileAtomically(file, "not json"));
     NIBBLER_VERIFY(!missing.load(file));
     NIBBLER_VERIFY(missing.isEmpty());
-}
-
-// prune() keeps only the keys given, matched as the installer matches
-// them: case aside, either separator.
-NIBBLER_TEST_CASE(pruneKeepsOnlyKnownKeys)
-{
-    VerifiedCache cache;
-    NIBBLER_VERIFY(cache.parse(R"({
-        "m/a.safetensors": {"size": "1", "mtime": "2", "sha256": "x"},
-        "M/B.safetensors": {"size": "1", "mtime": "2", "sha256": "x"},
-        "m\\c.safetensors": {"size": "1", "mtime": "2", "sha256": "x"},
-        "old/gone.safetensors": {"size": "1", "mtime": "2", "sha256": "x"}
-    })"));
-    NIBBLER_COMPARE(cache.size(), size_t(4));
-    const int removed = cache.prune({ "m/a.safetensors", "m/b.safetensors", "m/c.safetensors" });
-    NIBBLER_COMPARE(removed, 1);
-    NIBBLER_COMPARE(cache.size(), size_t(3));
-    NIBBLER_VERIFY(!cache.contains("old/gone.safetensors"));
-    NIBBLER_VERIFY(cache.contains("m/b.safetensors"));
-
-    cache.remove("m/A.safetensors");
-    NIBBLER_VERIFY(!cache.contains("m/a.safetensors"));
 }

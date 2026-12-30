@@ -43,8 +43,8 @@ void idle(int ms)
 // 100 tokens written, 400 read -- with one slot of four at work, and two
 // requests waiting. With `apiKey` set, the routes want it, as the real
 // server's do; with `cache`, /metrics has the conversation cache's
-// counters, as servers after 0.4.6 report them (a lookup and a hit more
-// at every read).
+// counters, as with a model loaded (a lookup and a hit more at every
+// read).
 class CountingServer
 {
 public:
@@ -73,12 +73,10 @@ private:
                        + ", \"reused\": " + std::to_string(100 * n) + ", \"written\": "
                        + std::to_string(100 * n)
                        + "}, \"engine\": {\"slots\": 4, \"queued\": 2, \"rounds\": 0"
-                       + (m_cache ? ", \"cache\": {\"conversations\": 4, \"idle\": 3, \"lookups\": "
+                       + (m_cache ? ", \"cache\": {\"conversations\": 4, \"lookups\": "
                                         + std::to_string(n) + ", \"hits\": " + std::to_string(n)
                                         + ", \"tokens_reused\": " + std::to_string(100 * n)
-                                        + ", \"evictions\": 1, \"snapshots_used\": 5, \"snapshots\": 64"
-                                        + ", \"snapshots_taken\": 7, \"host_conversations\": 2"
-                                        + ", \"host_saves\": 3, \"host_restores\": 1}"
+                                        + ", \"evictions\": 1}"
                                   : std::string())
                        + "}}";
         } else if (r.path == "/slots") {
@@ -87,6 +85,9 @@ private:
                             {"id": 1, "is_processing": false, "generated": 0, "reused": null},
                             {"id": 2, "is_processing": false, "generated": 0, "reused": null},
                             {"id": 3, "is_processing": false, "generated": 0, "reused": null}])";
+        } else if (r.path == "/api/models") {
+            reply.body = R"({"models": [{"id": "big", "kernel": {"name": "alpha"}, "state": "loaded", "slots": 4},
+                                        {"id": "small", "kernel": {"name": "beta"}, "state": "unloaded"}]})";
         } else {
             reply.status = 404;
         }
@@ -117,7 +118,7 @@ NIBBLER_TEST_CASE(pollsFillTheHistory)
     ServerMonitor monitor;
     int updates = 0;
     monitor.updated.connect(&monitor, [&updates](const ServerStats&) { ++updates; });
-    monitor.setEndpoint(server.port(), "");
+    monitor.setEndpoint({ .port = server.port() });
     monitor.start(50);
     NIBBLER_VERIFY(monitor.isRunning());
 
@@ -145,57 +146,43 @@ NIBBLER_TEST_CASE(pollsFillTheHistory)
     NIBBLER_COMPARE(stats.writeTokS, *stats.writeHistory.back());
     NIBBLER_VERIFY(stats.peakRead >= stats.readTokS);
 
+    NIBBLER_COMPARE(stats.models.size(), size_t(2));
+    NIBBLER_COMPARE(stats.models[0].id, std::string("big"));
+    NIBBLER_COMPARE(stats.models[0].state, ServerModel::State::Loaded);
+    NIBBLER_COMPARE(stats.models[1].kernel, std::string("beta"));
+
     // /metrics before /slots, every time, and no key where none was given.
     const auto requests = server.http().requests();
-    NIBBLER_VERIFY(requests.size() >= 2);
+    NIBBLER_VERIFY(requests.size() >= 3);
     NIBBLER_COMPARE(requests[0].path, std::string("/metrics"));
     NIBBLER_COMPARE(requests[1].path, std::string("/slots"));
+    NIBBLER_COMPARE(requests[2].path, std::string("/api/models"));
     for (const auto& request : requests)
         NIBBLER_VERIFY(request.header("authorization").empty());
     monitor.stop();
 }
 
-// The conversation cache's counters of a /metrics body: every one read
-// where the server has them; nothing for a server before them, or a body
-// that is not what it should be.
+// The conversation cache's counters of a /metrics body; nothing where no
+// model is loaded, or the body is not what it should be.
 NIBBLER_TEST_CASE(theCacheCountsAreReadFromMetrics)
 {
     const auto counts = CacheCounts::fromMetrics(
         R"({"totals": {"requests": 9}, "engine": {"slots": 8, "queued": 0, "rounds": 12,)"
-        R"( "cache": {"conversations": 6, "idle": 2, "lookups": 40, "hits": 31,)"
-        R"( "tokens_reused": 1234567, "evictions": 3, "snapshots_used": 20, "snapshots": 128,)"
-        R"( "snapshots_taken": 77, "host_conversations": 4, "host_saves": 5, "host_restores": 2}}})");
+        R"( "cache": {"conversations": 6, "lookups": 40, "hits": 31, "tokens_reused": 1234567, "evictions": 3}}})");
     NIBBLER_VERIFY(counts.has_value());
-    NIBBLER_COMPARE(counts->conversations, int64_t(6));
-    NIBBLER_COMPARE(counts->idle, int64_t(2));
-    NIBBLER_COMPARE(counts->lookups, int64_t(40));
-    NIBBLER_COMPARE(counts->hits, int64_t(31));
-    NIBBLER_COMPARE(counts->tokensReused, int64_t(1234567));
-    NIBBLER_COMPARE(counts->evictions, int64_t(3));
-    NIBBLER_COMPARE(counts->snapshotsUsed, int64_t(20));
-    NIBBLER_COMPARE(counts->snapshots, int64_t(128));
-    NIBBLER_COMPARE(counts->snapshotsTaken, int64_t(77));
-    NIBBLER_COMPARE(counts->hostConversations, int64_t(4));
-    NIBBLER_COMPARE(counts->hostSaves, int64_t(5));
-    NIBBLER_COMPARE(counts->hostRestores, int64_t(2));
+    NIBBLER_VERIFY(*counts == (CacheCounts { 6, 40, 31, 1234567, 3 }));
 
     // A counter missing or not a number reads 0; the others stand.
     const auto partial = CacheCounts::fromMetrics(
         R"({"engine": {"cache": {"lookups": 4, "hits": "many", "evictions": 2.0}}})");
     NIBBLER_VERIFY(partial.has_value());
-    NIBBLER_COMPARE(partial->lookups, int64_t(4));
-    NIBBLER_COMPARE(partial->hits, int64_t(0));
-    NIBBLER_COMPARE(partial->evictions, int64_t(2));
-    NIBBLER_COMPARE(partial->snapshots, int64_t(0));
+    NIBBLER_VERIFY(*partial == (CacheCounts { 0, 4, 0, 0, 2 }));
 
-    // A server up to 0.4.6: an engine without a cache.
-    NIBBLER_VERIFY(!CacheCounts::fromMetrics(R"({"engine": {"slots": 4, "queued": 0}})").has_value());
-    NIBBLER_VERIFY(!CacheCounts::fromMetrics(R"({"totals": {"requests": 1}})").has_value());
-    NIBBLER_VERIFY(!CacheCounts::fromMetrics(R"({"engine": {"cache": 5}})").has_value());
-    NIBBLER_VERIFY(!CacheCounts::fromMetrics(R"({"engine": [1, 2]})").has_value());
-    NIBBLER_VERIFY(!CacheCounts::fromMetrics("[]").has_value());
-    NIBBLER_VERIFY(!CacheCounts::fromMetrics("not json {").has_value());
-    NIBBLER_VERIFY(!CacheCounts::fromMetrics("").has_value());
+    for (const char* none : { R"({"engine": {"slots": 4, "queued": 0}})", R"({"totals": {"requests": 1}})",
+                              R"({"engine": {"cache": 5}})", R"({"engine": [1, 2]})", "[]", "not json {", "" }) {
+        NIBBLER_DATA_ROW(none);
+        NIBBLER_VERIFY(!CacheCounts::fromMetrics(none).has_value());
+    }
 }
 
 // The monitor hands the counters on with the stats while the server
@@ -205,18 +192,15 @@ NIBBLER_TEST_CASE(theCacheCountsComeWithTheStats)
 {
     CountingServer withCache({}, true);
     ServerMonitor monitor;
-    monitor.setEndpoint(withCache.port(), "");
+    monitor.setEndpoint({ .port = withCache.port() });
     monitor.start(20);
     NIBBLER_VERIFY(waitFor([&] { return monitor.stats().cache.has_value(); }, 15000));
     {
         const CacheCounts counts = *monitor.stats().cache;
         NIBBLER_COMPARE(counts.conversations, int64_t(4));
-        NIBBLER_COMPARE(counts.idle, int64_t(3));
         NIBBLER_VERIFY(counts.lookups >= 1);
         NIBBLER_COMPARE(counts.hits, counts.lookups);
         NIBBLER_COMPARE(counts.tokensReused, 100 * counts.lookups);
-        NIBBLER_COMPARE(counts.snapshots, int64_t(64));
-        NIBBLER_COMPARE(counts.hostRestores, int64_t(1));
     }
     // The counts follow the server.
     const int64_t first = monitor.stats().cache->lookups;
@@ -224,15 +208,15 @@ NIBBLER_TEST_CASE(theCacheCountsComeWithTheStats)
 
     // A server without the counters: none.
     CountingServer without;
-    monitor.setEndpoint(without.port(), "");
+    monitor.setEndpoint({ .port = without.port() });
     NIBBLER_VERIFY(waitFor([&] { return monitor.stats().reachable && !monitor.stats().cache; }, 15000));
     idle(100);
     NIBBLER_VERIFY(!monitor.stats().cache.has_value());
 
     // Back to one with them, then to nothing listening: gone with it.
-    monitor.setEndpoint(withCache.port(), "");
+    monitor.setEndpoint({ .port = withCache.port() });
     NIBBLER_VERIFY(waitFor([&] { return monitor.stats().cache.has_value(); }, 15000));
-    monitor.setEndpoint(closedPort(), "");
+    monitor.setEndpoint({ .port = closedPort() });
     NIBBLER_VERIFY(waitFor([&] { return !monitor.stats().reachable; }, 20000));
     NIBBLER_VERIFY(!monitor.stats().cache.has_value());
     monitor.stop();
@@ -243,7 +227,7 @@ NIBBLER_TEST_CASE(theCacheCountsComeWithTheStats)
 NIBBLER_TEST_CASE(unreachablePollsLeaveGaps)
 {
     ServerMonitor monitor;
-    monitor.setEndpoint(closedPort(), "");
+    monitor.setEndpoint({ .port = closedPort() });
     monitor.start(20);
     NIBBLER_VERIFY(waitFor([&] { return monitor.stats().writeHistory.size() >= 2; }, 20000));
     {
@@ -259,7 +243,7 @@ NIBBLER_TEST_CASE(unreachablePollsLeaveGaps)
     }
 
     CountingServer server;
-    monitor.setEndpoint(server.port(), "");
+    monitor.setEndpoint({ .port = server.port() });
     NIBBLER_VERIFY(waitFor([&] {
         const auto& history = monitor.stats().writeHistory;
         return !history.empty() && history.back().has_value();
@@ -280,13 +264,13 @@ NIBBLER_TEST_CASE(apiKeyIsSentAsBearer)
     ServerMonitor monitor;
     int updates = 0;
     monitor.updated.connect(&monitor, [&updates](const ServerStats&) { ++updates; });
-    monitor.setEndpoint(server.port(), "wrong");
+    monitor.setEndpoint({ .port = server.port(), .apiKey = "wrong" });
     monitor.start(20);
     NIBBLER_VERIFY(waitFor([&] { return updates >= 2; }, 10000));
     NIBBLER_VERIFY(!monitor.stats().reachable);
     NIBBLER_VERIFY(!monitor.stats().writeHistory.back().has_value());
 
-    monitor.setEndpoint(server.port(), "s3cret key");
+    monitor.setEndpoint({ .port = server.port(), .apiKey = "s3cret key" });
     NIBBLER_VERIFY(waitFor([&] { return monitor.stats().reachable; }, 10000));
     const int at = server.http().requestCount();
     NIBBLER_VERIFY(waitFor([&] { return server.http().requestCount() >= at + 4; }, 10000));
@@ -305,7 +289,7 @@ NIBBLER_TEST_CASE(stopEndsThePolling)
     ServerMonitor monitor;
     int updates = 0;
     monitor.updated.connect(&monitor, [&updates](const ServerStats&) { ++updates; });
-    monitor.setEndpoint(server.port(), "");
+    monitor.setEndpoint({ .port = server.port() });
     monitor.start(20);
     NIBBLER_VERIFY(waitFor([&] { return updates >= 3; }, 10000));
 
@@ -334,7 +318,7 @@ NIBBLER_TEST_CASE(historyKeepsTheLastPolls)
     ServerMonitor monitor;
     int updates = 0;
     monitor.updated.connect(&monitor, [&updates](const ServerStats&) { ++updates; });
-    monitor.setEndpoint(server.port(), "");
+    monitor.setEndpoint({ .port = server.port() });
     monitor.start(10);
     NIBBLER_VERIFY(waitFor([&] { return updates >= static_cast<int>(ServerMonitor::kHistory) + 6; }, 60000));
     NIBBLER_COMPARE(monitor.stats().writeHistory.size(), ServerMonitor::kHistory);
@@ -349,7 +333,7 @@ NIBBLER_TEST_CASE(destroyedWhilePolling)
     const auto began = std::chrono::steady_clock::now();
     {
         ServerMonitor monitor;
-        monitor.setEndpoint(closedPort(), "");
+        monitor.setEndpoint({ .port = closedPort() });
         monitor.start(20);
         idle(100);
     }

@@ -19,8 +19,10 @@ for arg in "$@"; do
     esac
 done
 
-[ "$(uname -m)" = aarch64 ] || { echo "Nibbler is built for arm64 (aarch64); this computer is $(uname -m)." >&2; exit 1; }
 [ -x "$here/Nibbler" ] || { echo "no program beside install.sh: run it from the unpacked archive." >&2; exit 1; }
+# The processor the program is for, from its ELF header.
+case "$(od -An -tu2 -j18 -N2 "$here/Nibbler" | tr -d ' ')" in 62) built=x86_64 ;; *) built=aarch64 ;; esac
+[ "$(uname -m)" = "$built" ] || { echo "This Nibbler is built for $built, and this computer is $(uname -m): take the other archive." >&2; exit 1; }
 
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 config="${XDG_CONFIG_HOME:-$HOME/.config}"

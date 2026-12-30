@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Builds Nibbler in Release (tools/build.sh) and packs it for Linux arm64:
-# Nibbler-<version>-linux-arm64.tar.gz, with the program, its desktop entry,
-# its icon in the sizes the desktop asks for, the licence and notices, and
-# install.sh / uninstall.sh, which put it under ~/.local -- no root needed.
+# Builds Nibbler in Release (tools/build.sh) and packs it for Linux on this
+# machine's processor: Nibbler-<version>-linux-<arm64|x64>.tar.gz, with the
+# program, its desktop entry, its icon in the sizes the desktop asks for, the
+# licence and notices, and install.sh / uninstall.sh, which put it under
+# ~/.local -- no root needed. The program needs the glibc of the system it is
+# built on, or a newer one: Ubuntu 24.04 is the oldest there is a package for.
 #
 #   publish/Linux/package.sh [--clean] [--out DIR]
 #
@@ -18,7 +20,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --clean) build_args+=(--clean) ;;
         --out) shift; out="${1:?--out needs a folder}" ;;
-        -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -31,7 +33,8 @@ build_dir="$HOME/nibbler-app-build/$(basename "$repo")/release"
 # The version the build was made with: project(Nibbler VERSION x.y.z).
 version="$(sed -n 's/^project(Nibbler VERSION \([0-9.]*\).*/\1/p' "$repo/CMakeLists.txt")"
 [ -n "$version" ] || { echo "no version in CMakeLists.txt" >&2; exit 1; }
-name="Nibbler-$version-linux-arm64"
+case "$(uname -m)" in x86_64) arch=x64 ;; *) arch=arm64 ;; esac
+name="Nibbler-$version-linux-$arch"
 out="${out:-$HOME/nibbler-app-build/$(basename "$repo")/package}"
 stage="$out/$name"
 rm -rf "$stage" "$out/$name.tar.gz"

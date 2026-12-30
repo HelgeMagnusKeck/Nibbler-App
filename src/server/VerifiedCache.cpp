@@ -25,15 +25,13 @@ namespace nibbler {
 
 namespace {
 
-// .NET's ticks count from 0001-01-01, a FILETIME from 1601-01-01; this is
+// The ticks count from 0001-01-01, a FILETIME from 1601-01-01; this is
 // the 1600 years between them in 100 ns steps (DateTime(1601, 1, 1).Ticks).
 constexpr int64_t kTicksAt1601 = 504911232000000000LL;
 
-// A value as the installer's [string] cast makes it, for the fields it
-// writes as strings and another writer might not: a whole number in
+// A value as text, for the fields another writer may have as numbers: a whole number in
 // decimal. A fraction or a number too large for a double to hold exactly
-// becomes nothing, which matches no file, as its PowerShell text
-// ("6.4E+17") would not either.
+// becomes nothing, which matches no file.
 std::string asText(const nlohmann::json& value)
 {
     if (value.is_string())
@@ -48,11 +46,6 @@ std::string asText(const nlohmann::json& value)
             return std::to_string(static_cast<long long>(d));
     }
     return {};
-}
-
-std::string normalizedKey(const std::string& key)
-{
-    return toLower(replaceAll(key, "\\", "/"));
 }
 
 } // namespace
@@ -78,8 +71,7 @@ bool VerifiedCache::parse(const std::string& json)
 {
     m_entries.clear();
     std::string_view text(json);
-    // Windows PowerShell's Set-Content and some editors put a byte-order
-    // mark first.
+    // Some editors put a byte-order mark first.
     if (startsWith(text, "\xEF\xBB\xBF"))
         text.remove_prefix(3);
     if (trimmed(text).empty())
@@ -97,7 +89,7 @@ bool VerifiedCache::parse(const std::string& json)
             entry.mtime = asText(*it);
         if (const auto it = value.find("sha256"); it != value.end() && it->is_string())
             entry.sha256 = it->get<std::string>();
-        // A later duplicate wins, as it does in the installer's hashtable.
+        // A later duplicate wins.
         m_entries.erase(key);
         m_entries.emplace(key, std::move(entry));
     }
@@ -106,8 +98,6 @@ bool VerifiedCache::parse(const std::string& json)
 
 std::string VerifiedCache::toJson() const
 {
-    // Ordered: the keys as the map sorts them, and each entry's fields in
-    // the order the installer writes them.
     nlohmann::ordered_json root = nlohmann::ordered_json::object();
     for (const auto& [key, entry] : m_entries) {
         nlohmann::ordered_json value = nlohmann::ordered_json::object();
@@ -116,13 +106,11 @@ std::string VerifiedCache::toJson() const
         value["sha256"] = entry.sha256;
         root[key] = std::move(value);
     }
-    // CRLF, as the installer's ConvertTo-Json and WriteAllText leave it.
     const std::string text =
         root.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
 #ifdef _WIN32
     return replaceAll(text, "\n", "\r\n") + "\r\n";
 #else
-    // LF, as install.sh's json.dump leaves it.
     return text + "\n";
 #endif
 }
@@ -195,24 +183,6 @@ void VerifiedCache::remove(const std::string& key)
     m_entries.erase(key);
 }
 
-int VerifiedCache::prune(const std::vector<std::string>& known)
-{
-    // As the installer matches them: case ignored, either separator.
-    std::set<std::string> keep;
-    for (const std::string& key : known)
-        keep.insert(normalizedKey(key));
-    int removed = 0;
-    for (auto it = m_entries.begin(); it != m_entries.end();) {
-        if (keep.count(normalizedKey(it->first)) == 0) {
-            it = m_entries.erase(it);
-            ++removed;
-        } else {
-            ++it;
-        }
-    }
-    return removed;
-}
-
 bool VerifiedCache::contains(const std::string& key) const
 {
     return m_entries.count(key) > 0;
@@ -261,10 +231,10 @@ bool VerifiedCache::stamp(const std::string& path, int64_t* size, int64_t* ticks
 #else
 namespace {
 
-// .NET's ticks at 1970-01-01, where a Linux time counts from.
+// The ticks at 1970-01-01, where a Linux time counts from.
 constexpr int64_t kTicksAt1970 = 621355968000000000LL;
 
-// The file a link points to, as install.sh's `stat -L` reads it.
+// The file a link points to.
 bool statOf(const std::string& path, struct stat* info)
 {
     return ::stat(path.c_str(), info) == 0 && !S_ISDIR(info->st_mode);

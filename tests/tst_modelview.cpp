@@ -1,34 +1,24 @@
 #define NIBBLER_TEST_SUITE "TestModelView"
-// Before anything that brings in windows.h: winsock2 has to come first.
-#include "LoopbackHttpServer.h"
-
 #include "NibblerTest.h"
-#include "TempDir.h"
-#include "TwoServers.h"
+
+#include "PageFixture.h"
 
 #include "app/FlyoutView.h"
 #include "app/MainWindow.h"
 #include "app/ModelViewPage.h"
 #include "app/NibblerApp.h"
 #include "app/RoutesFeed.h"
-#include "app/ServerController.h"
 #include "app/Services.h"
 #include "app/TrayFlyout.h"
-#include "core/MainThread.h"
 #include "core/Timer.h"
-#include "core/settings/SettingsManager.h"
-#include "core/utils/Paths.h"
 #include "server/ExpertOrder.h"
 #include "server/ExpertRoutes.h"
 #include "server/RoutesMonitor.h"
 #include "theme/ThemeManager.h"
-#include "ui/Application.h"
 #include "ui/Layout.h"
 #include "ui/Painter.h"
 #include "widgets/ExpertGrid.h"
-#include "widgets/InfoBar.h"
 #include "widgets/NavigationView.h"
-#include "widgets/PushButton.h"
 #include "widgets/SpeedChart.h"
 
 #include <imgui.h>
@@ -47,7 +37,9 @@
 
 using namespace nibbler;
 using nibbler::test::LoopbackHttpServer;
+using nibbler::test::ServerFixture;
 using nibbler::test::TempDir;
+using nibbler::test::waitFor;
 
 // The Model view: the server's /api/routes read (every field, a 404, a
 // reply without its fields, tokens dropped), the heat's fade -- the same
@@ -59,32 +51,20 @@ using nibbler::test::TempDir;
 
 namespace {
 
-std::unique_ptr<Application> application;
-
-bool waitFor(const std::function<bool()>& done, int ms)
-{
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-    while (true) {
-        MainThread::drain();
-        // The page's timers too, which the frame loop would run.
-        Timer::tick();
-        if (done())
-            return true;
-        if (std::chrono::steady_clock::now() >= deadline)
-            return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-}
-
 void idle(int ms)
 {
     waitFor([] { return false; }, ms);
 }
 
-int closedPort()
+ServerEndpoint at(int port, const std::string& key = {})
 {
-    LoopbackHttpServer gone([](const LoopbackHttpServer::Request&) { return LoopbackHttpServer::Reply(); });
-    return gone.port();
+    return { "127.0.0.1", port, key };
+}
+
+// Never the server of a user: a port nobody listens on.
+ServerEndpoint closedPort()
+{
+    return at(nibbler::test::freePort());
 }
 
 // A token of `layers` layers, `topK` experts each: expert (base + k) % experts.
@@ -115,7 +95,7 @@ std::string tokenJson(int64_t seq, int slot, int layers, int topK, int base, con
 
 std::string routesJson(int64_t next, bool dropped, const std::vector<std::string>& tokens)
 {
-    std::string out = "{\"layers\":40,\"experts\":256,\"next\":" + std::to_string(next)
+    std::string out = "{\"layers\":40,\"experts\":256,\"top_k\":8,\"next\":" + std::to_string(next)
                     + ",\"dropped\":" + (dropped ? "true" : "false") + ",\"tokens\":[";
     for (size_t i = 0; i < tokens.size(); ++i) {
         if (i)
@@ -125,25 +105,34 @@ std::string routesJson(int64_t next, bool dropped, const std::vector<std::string
     return out + "]}";
 }
 
-// The main window with the application's pages in it, the server's
-// settings in a folder of the test's own.
-struct AppFixture {
-    TempDir dir { "nibbler-modelview" };
-    std::unique_ptr<SettingsManager> settings;
+// The main window with the application's pages in it, on a stand-in server
+// whose first model reports its routes.
+struct AppFixture : ServerFixture
+{
     std::unique_ptr<MainWindow> window;
     std::unique_ptr<NibblerApp> app;
 
     AppFixture()
     {
-        settings = std::make_unique<SettingsManager>(dir.path() + "/settings.db");
-        settings->server()->setInstallFolder(dir.path() + "/Nibbler");
+        settings.server()->setSetupDone(true);
+        settings.server()->setStartOnLaunch(false);
         window = std::make_unique<MainWindow>();
-        app = std::make_unique<NibblerApp>(window.get(), nullptr, settings->server());
-        // Never the user's server: a port nobody listens on.
-        app->modelView()->setEndpoint(closedPort(), "");
+        app = std::make_unique<NibblerApp>(window.get(), nullptr, settings.server());
+        app->controller()->setReleaseUrl(github.url("/latest"));
+    }
+    // Loads the model, with which the Live view comes.
+    bool load(const std::string& model = "first")
+    {
+        app->controller()->load(model);
+        return waitFor([&] {
+            const ServerModel* its = app->controller()->model(model);
+            return its && its->state == ServerModel::State::Loaded && app->controller()->canLoad();
+        });
     }
     ~AppFixture()
     {
+        app->controller()->stop();
+        waitFor([this] { return !app->controller()->serverActive(); });
         app.reset();
         window.reset();
     }
@@ -153,15 +142,14 @@ struct AppFixture {
 
 NIBBLER_INIT_TEST_CASE()
 {
-    MainThread::adopt();
+    nibbler::test::startApplication();
     Services::instance().initialize();
     ThemeManager::instance().attachSettings(Services::instance().settings()->personalization());
-    application = std::make_unique<Application>("Nibbler test", Size(1000, 800));
 }
 
 NIBBLER_CLEANUP_TEST_CASE()
 {
-    application.reset();
+    nibbler::test::endApplication();
     Services::instance().shutdown();
 }
 
@@ -203,6 +191,9 @@ NIBBLER_TEST_CASE(anOldServerAnswers404)
 {
     const RoutesReply reply = parseRoutes(404, "Not Found");
     NIBBLER_VERIFY(reply.status == RoutesReply::Status::Unsupported);
+    // Neither has one whose models have none.
+    NIBBLER_VERIFY(parseRoutes(200, R"({"layers":0,"experts":0,"next":0,"tokens":[]})").status
+                   == RoutesReply::Status::Unsupported);
     NIBBLER_VERIFY(parseRoutes(0, "").status == RoutesReply::Status::Unreachable);
     NIBBLER_VERIFY(parseRoutes(500, "{}").status == RoutesReply::Status::Invalid);
     NIBBLER_VERIFY(parseRoutes(401, "{}").status == RoutesReply::Status::Invalid);
@@ -218,7 +209,6 @@ NIBBLER_TEST_CASE(aReplyWithoutItsFieldsIsInvalid)
         R"({"layers":40,"experts":256,"tokens":[]})",
         R"({"layers":40,"experts":256,"next":1})",
         R"({"layers":"40","experts":256,"next":1,"tokens":[]})",
-        R"({"layers":0,"experts":256,"next":1,"tokens":[]})",
         R"({"layers":40,"experts":256,"next":-1,"tokens":[]})",
     };
     for (const char* body : bodies) {
@@ -425,16 +415,16 @@ NIBBLER_TEST_CASE(theMonitorAsksOnFromNext)
     RoutesMonitor monitor;
     std::vector<RoutesReply> replies;
     monitor.received.connect(&monitor, [&replies](const RoutesReply& r) { replies.push_back(r); });
-    monitor.setEndpoint(server.port(), "secret");
+    monitor.setEndpoint(at(server.port(), "secret"), "a model");
     monitor.start();
     NIBBLER_VERIFY(waitFor([&] { return replies.size() >= 3; }, 5000));
     monitor.stop();
     NIBBLER_VERIFY(replies[0].ok());
     NIBBLER_COMPARE(replies[0].tokens.size(), size_t { 1 });
     std::lock_guard lock(mutex);
-    NIBBLER_COMPARE(paths[0], std::string("/api/routes?since=0"));
-    NIBBLER_COMPARE(paths[1], std::string("/api/routes?since=101"));
-    NIBBLER_COMPARE(paths[2], std::string("/api/routes?since=102"));
+    NIBBLER_COMPARE(paths[0], std::string("/api/routes?since=0&model=a%20model"));
+    NIBBLER_COMPARE(paths[1], std::string("/api/routes?since=101&model=a%20model"));
+    NIBBLER_COMPARE(paths[2], std::string("/api/routes?since=102&model=a%20model"));
     NIBBLER_COMPARE(keys[0], std::string("Bearer secret"));
 }
 
@@ -451,7 +441,7 @@ NIBBLER_TEST_CASE(anOldServerIsAskedRarely)
     RoutesMonitor monitor;
     std::vector<RoutesReply> replies;
     monitor.received.connect(&monitor, [&replies](const RoutesReply& r) { replies.push_back(r); });
-    monitor.setEndpoint(server.port(), "");
+    monitor.setEndpoint(at(server.port()));
     monitor.start();
     NIBBLER_VERIFY(waitFor([&] { return !replies.empty(); }, 5000));
     idle(400);
@@ -576,31 +566,37 @@ NIBBLER_TEST_CASE(cellsAreTwoDevicePixelsApart)
     }
 }
 
-NIBBLER_TEST_CASE(thePageIsInTheNavigation)
+NIBBLER_TEST_CASE(thePageIsThereForAModelWithRoutes)
 {
-    NIBBLER_NEEDS_ALL_SERVERS();
     AppFixture f;
     NavigationView* nav = f.app->navigation();
     ModelViewPage* page = f.app->modelView();
-    NIBBLER_VERIFY(nav != nullptr);
-    NIBBLER_VERIFY(page != nullptr);
-    // The last item, after the benchmark.
+    NIBBLER_VERIFY(nav != nullptr && page != nullptr);
+    // The last item, after the benchmark; left out until a model with
+    // routes is loaded.
     const int last = nav->count() - 1;
     NIBBLER_COMPARE(nav->itemText(last), std::string("Live view"));
     NIBBLER_COMPARE(nav->itemText(last - 1), std::string("Benchmark"));
+    NIBBLER_VERIFY(nav->isItemHidden(last));
+    NIBBLER_VERIFY(f.load());
+    NIBBLER_VERIFY(waitFor([&] { return !nav->isItemHidden(last); }));
     NIBBLER_VERIFY(page->isHidden());
     nav->setSelectedIndex(last);
     NIBBLER_VERIFY(!page->isHidden());
-    nav->setSelectedIndex(last - 1);
+    // Another model, without them: the page goes, and Home is shown.
+    NIBBLER_VERIFY(f.load("second"));
+    NIBBLER_VERIFY(waitFor([&] { return nav->isItemHidden(last); }));
     NIBBLER_VERIFY(page->isHidden());
+    NIBBLER_COMPARE(nav->selectedIndex(), 0);
 }
 
 NIBBLER_TEST_CASE(itPollsOnlyWhileOnShow)
 {
-    NIBBLER_NEEDS_ALL_SERVERS();
     AppFixture f;
     NavigationView* nav = f.app->navigation();
     ModelViewPage* page = f.app->modelView();
+    page->setEndpoint(closedPort());
+    NIBBLER_VERIFY(f.load());
     nav->show();
     nav->setSelectedIndex(nav->count() - 1);
     // The window put away: nothing asked.
@@ -894,6 +890,7 @@ NIBBLER_TEST_CASE(thePathsCanBeSwitchedOff)
     NIBBLER_VERIFY(paths->kind() == PushButton::Kind::Accent);
     // A pinned token is named by its path.
     ExpertActivity& a = page.activity();
+    a.setShape(40, 256, 8);
     a.push(pathToken(1, 0, 40, 256, 8, 0, "x"));
     a.flush();
     a.pin(0);
@@ -906,6 +903,7 @@ NIBBLER_TEST_CASE(aTokenTracedPutsThePathsOn)
     // showed in the grid (seen live, 2026-12-15): tracing one puts them on.
     ModelViewPage page(nullptr);
     ExpertActivity& a = page.activity();
+    a.setShape(40, 256, 8);
     for (int i = 1; i <= 5; ++i)
         a.push(pathToken(i, 0, 40, 256, 8, i, "tok" + std::to_string(i)));
     a.flush();
@@ -947,7 +945,6 @@ NIBBLER_TEST_CASE(thePageSaysWhatTheLineIs)
 {
     const std::string text = ModelViewPage::descriptionText();
     NIBBLER_VERIFY(text.find("highest-weighted expert") != std::string::npos);
-    NIBBLER_VERIFY(text.find("summed") != std::string::npos);
     NIBBLER_VERIFY(text.find("not a wire between experts") != std::string::npos);
 }
 
@@ -1366,6 +1363,9 @@ NIBBLER_TEST_CASE(thePageTogglesAndResetsTheOrder)
     {
         ModelViewPage again(nullptr);
         again.setOrderFile(path);
+        // Read with the first answer, which has the grid's size.
+        NIBBLER_COMPARE(again.order().observedTokens(), 0LL);
+        again.apply(parseRoutes(200, routesJson(seq, false, {})), 0.0);
         NIBBLER_COMPARE(again.order().observedTokens(), page.order().observedTokens());
         NIBBLER_COMPARE(again.order().sortedColumn(7, 70), page.order().sortedColumn(7, 70));
     }
@@ -1375,10 +1375,9 @@ NIBBLER_TEST_CASE(thePageTogglesAndResetsTheOrder)
     NIBBLER_COMPARE(page.order().sortedColumn(7, 70), 70);
     ModelViewPage fresh(nullptr);
     fresh.setOrderFile(path);
+    fresh.apply(parseRoutes(200, routesJson(seq, false, {})), 0.0);
     NIBBLER_COMPARE(fresh.order().observedTokens(), 0LL);
     NIBBLER_COMPARE(fresh.order().sortedColumn(7, 70), 70);
-    // The page says the columns are reordered.
-    NIBBLER_VERIFY(std::string(ModelViewPage::descriptionText()).find("reordered") != std::string::npos);
 }
 
 // ---- the tray flyout's grid ----
@@ -1491,16 +1490,11 @@ NIBBLER_TEST_CASE(cellsOnlyIsTheCellsAlone)
 
 NIBBLER_TEST_CASE(theFlyoutsGridAsksOnlyWhileUpAndShown)
 {
-    NIBBLER_NEEDS_ALL_SERVERS();
-    // An installation with all its files: nothing lies over the flyout's
-    // graph (FlyoutView::notice()).
-    nibbler::test::TwoServers two;
-    NIBBLER_VERIFY(two.ready);
-    MainWindow window;
-    NibblerApp app(&window, nullptr, two.settings.server());
-    // Never the user's server: a port nobody listens on.
-    app.modelView()->setEndpoint(closedPort(), "");
-    NIBBLER_VERIFY(two.installQwenModel(*app.controller()));
+    AppFixture f;
+    MainWindow& window = *f.window;
+    NibblerApp& app = *f.app;
+    app.modelView()->setEndpoint(closedPort());
+    NIBBLER_VERIFY(f.load());
     FlyoutView* view = app.flyoutView();
     TrayFlyout* flyout = app.flyout();
     ModelViewPage* page = app.modelView();
@@ -1562,7 +1556,6 @@ NIBBLER_TEST_CASE(theFlyoutsGridAsksOnlyWhileUpAndShown)
 
 NIBBLER_TEST_CASE(theFlyoutsGridShowsTokensAndAnOldServerQuietly)
 {
-    NIBBLER_NEEDS_ALL_SERVERS();
     std::atomic<bool> old { true };
     std::atomic<int> seq { 1 };
     LoopbackHttpServer server([&](const LoopbackHttpServer::Request&) {
@@ -1577,15 +1570,13 @@ NIBBLER_TEST_CASE(theFlyoutsGridShowsTokensAndAnOldServerQuietly)
         reply.body = routesJson(n + 1, false, { tokenJson(n, 0, 40, 8, n) });
         return reply;
     });
-    // An installation with all its files: nothing lies over the graph.
-    nibbler::test::TwoServers two;
-    NIBBLER_VERIFY(two.ready);
+    ServerFixture two;
     SettingsManager& settings = two.settings;
-    ServerController controller(settings.server());
-    NIBBLER_VERIFY(two.installQwenModel(controller));
+    ServerController& controller = *two.controller;
+    NIBBLER_VERIFY(two.start() && two.loaded("first"));
     auto feed = std::make_shared<RoutesFeed>(nullptr);
-    feed->setEndpoint(server.port(), "");
-    feed->setOrderFile(two.path() + "/expert-order.bin");
+    feed->setEndpoint(at(server.port()));
+    feed->setOrderFile(two.fake.dir.path() + "/expert-order.bin");
     // In a flyout of its own, as the application has it, put up.
     TrayFlyout flyout;
     auto* view = new FlyoutView(&controller, flyout.content(), feed, settings.uiInterface());

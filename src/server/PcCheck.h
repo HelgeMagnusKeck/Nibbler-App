@@ -1,8 +1,9 @@
 #pragma once
 
-#include "ServerLayout.h"
+#include "Gpus.h"
+#include "Kernels.h"
+#include "ServerMemory.h"
 
-#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -11,202 +12,90 @@ namespace nibbler {
 
 class Object;
 
-// One check of this PC, as the first-start wizard lists it.
+// One check of this PC, as the setup lists it.
 struct PcCheckItem {
-    // Unknown: what the check needs could not be read. It does not block
-    // the installation, as the server's installer lets a free space it
-    // cannot read pass. Warning: it passes, but the model will not load
-    // until what the fix says is done -- a setting, not the hardware, so
-    // the installation goes on -- or the fix says what is not known yet.
+    // Unknown: what the check needs could not be read. Warning: something
+    // to know, and what to do about it. Neither blocks the setup.
     enum class Status { Ok, Failed, Unknown, Warning };
-    // "arm64", "gpu", "driver", "memory", "gpuShare", "windowsMemory",
-    // "pagefile" (64 GB only), "vcRuntime", "disk". On Linux "arm64", "gpu", "driver",
-    // "cudaLibrary", "glibc", "memory", "memoryFree", "disk". Of the x64
-    // laptop (PcCheckLimits::laptop) "x64", "cpu", "gpu", "driver",
-    // "memory", "memoryFree", "vcRuntime", "disk".
+    // "system", "gpu" (but where no model needs one), "driver" (NVIDIA's,
+    // where a model is for it), "cudaLibrary" and "vulkan" (Linux, only
+    // where they are missing and a model is for the GPU they go with),
+    // "memory", "gpuMemory" (where the GPU has its own), "disk".
     std::string id;
-    // "Windows on Arm", "NVIDIA GPU", ...
     std::string name;
     Status status = Status::Unknown;
     // What was found, in words.
     std::string value;
-    // What to do about it, in words; empty unless it failed or warns.
+    // What to do about it; empty unless it failed or warns.
     std::string fix;
-};
-
-// One row of nvidia-smi's list.
-struct GpuRow {
-    std::string name;
-    std::string computeCap;   // "12.1"
-    std::string driver;       // "621.47"
-    double memoryMiB = 0;     // 0 where nvidia-smi says [N/A]
 };
 
 // What the checks are made from, read from the system by gather() or made
 // up by a test.
 struct PcFacts {
     // The machine's own processor, not the one this process may be
-    // emulating: "ARM64", "x64", "x86", "ARM"; empty when unknown.
+    // emulating: "ARM64", "x64", "x86", "ARM"; on Linux uname's machine
+    // ("aarch64", "x86_64"). Empty when unknown.
     std::string architecture;
     bool nvidiaSmiFound = false;
+    // NVIDIA's first, then AMD's; other makers' are left out. One from
+    // NVIDIA without an architecture: its driver does not answer.
     std::vector<GpuRow> gpus;
-    // The memory modules (GetPhysicallyInstalledSystemMemory), not what
-    // Windows sees: Windows sees what the GPU's share leaves of them.
-    double installedMemoryBytes = 0;
-    // The memory set aside for the GPU: DXGI's dedicated video memory of
-    // the NVIDIA adapter (PCI vendor 0x10de), else nvidia-smi's
-    // memory.total. `gpuShareSource` says which ("DXGI", "nvidia-smi"),
-    // empty when neither said.
-    double gpuShareBytes = 0;
-    std::string gpuShareSource;
-    // What Windows has of the memory (GlobalMemoryStatusEx) and of it free
-    // now, and how much of it the GPU can map (DXGI's shared system memory
-    // of the NVIDIA adapter): the server keeps its tables in pinned memory
-    // that has to fit both. 0 where unknown.
-    double windowsMemoryBytes = 0;
-    double windowsFreeBytes = 0;
-    double sharedGpuMemoryBytes = 0;
+    // The CUDA version the driver supports, from nvidia-smi's own banner
+    // ("13.0"); empty where it does not say.
+    std::string cudaSupported;
+    MemoryFacts memory;
     // Free space for this user on the installation's volume, -1 where it
-    // could not be read; the volume as Windows names it ("C:\").
+    // could not be read; the volume as the system names it ("C:\").
     double freeDiskBytes = -1;
     std::string diskName;
-    // Bytes of the model files already in place, which need no space of
-    // their own any more.
-    int64_t modelBytesPresent = 0;
-    // The Visual C++ runtime of this build's architecture the server needs
-    // and the one installed, as versions; empty when none is needed, and
-    // when none is installed.
-    std::string vcRuntimeNeeded;
-    std::string vcRuntimeInstalled;
-    // The CUDA version the driver supports, from nvidia-smi's own banner
-    // ("13.0"); empty where it does not say. Not read on Windows on Arm,
-    // where the driver's own version decides.
-    std::string cudaSupported;
-    // The CUDA version the server was built with (its package.json); empty
-    // where it does not say, and before one is installed: the limits'.
-    std::string cudaNeeded;
-#ifdef _WIN32
-    // Windows' commit limit, its memory and its pagefile as large as it is
-    // now (GlobalMemoryStatusEx's ullTotalPageFile); 0 where unknown.
-    double commitLimitBytes = 0;
-    // The processor, read on x64 only: its name, and whether it has AVX2
-    // and AVX-VNNI, which the Cascade server computes a part of the model
-    // with there. 1 yes, 0 no, -1 not known.
-    std::string cpuName;
-    int cpuAvx2 = -1;
-    int cpuAvxVnni = -1;
-#endif
 #ifndef _WIN32
-    // Linux (the DGX Spark). `architecture` is uname's machine
-    // ("aarch64"); the memory fields hold /proc/meminfo's MemTotal (the
-    // modules less what the firmware keeps) and MemAvailable, and the
-    // share and the mappable part stay 0: the system and the GPU share all
-    // of it.
-    //
-    // libcuda.so.1, the driver's library the server loads, among the
-    // system's (ldconfig -p): 1 found, 0 not, -1 not known.
+    // libcuda.so.1, the driver's library the kernels for NVIDIA's GPUs
+    // load, among the system's: 1 found, 0 not, -1 not known.
     int libcudaFound = -1;
-    // The C library's version and the one the server needs (its
-    // package.json); the latter empty where it does not say.
-    std::string glibcVersion;
-    std::string glibcNeeded;
-    // Under WSL the memory is what Windows gives Linux, and its GPU share
-    // is set in Windows.
-    bool wsl = false;
-    // A server running now, which holds much of the memory: its process.
-    int serverPid = 0;
+    // The same of Vulkan, with a driver for AMD's GPUs, which those for
+    // AMD's load.
+    int vulkanFound = -1;
 #endif
+
+    // The GPUs as the models' cards name them.
+    std::vector<std::string> gpuTexts() const;
 };
 
-// The server installer's limits, which its options can change there.
-struct PcCheckLimits {
-#ifdef _WIN32
-    double minMemoryGB = 120;
-    // From here up to minMemoryGB a warning rather than a failure: a PC
-    // with 64 GB runs the server only with the settings for it
-    // (experimental).
-    double experimentalMemoryGB = 60;
-    double minShareGB = 32;
-    double minDiskGB = 50;
-    std::string minDriver = "616.41";
-    std::string computeCap = "12.1";
-    // The checks of the x64 laptop, whose GPU has a memory of its own
-    // (PcCheck::laptopLimits()), rather than of Windows on Arm; and the
-    // CUDA version its driver must support where the server's package does
-    // not say.
-    bool laptop = false;
-    std::string defaultCuda;
-#else
-    // install.sh's: MemTotal is a few GB less than the 128 GB of modules,
-    // so 100 only tells the DGX Spark from smaller machines; no driver
-    // version of its own, the CUDA version decides: the server package's
-    // (package.json "cuda"), 13.0 before one is installed, which DGX OS
-    // 7's driver 580 runs.
-    double minMemoryGB = 100;
-    // A machine with 64 GB (MemTotal a few GB less): a warning, as on
-    // Windows.
-    double experimentalMemoryGB = 56;
-    double minShareGB = 0;
-    double minDiskGB = 50;
-    std::string minDriver;
-    std::string computeCap = "12.1";
-    std::string defaultCuda = "13.0";
-#endif
-    // The rows of the memory the Qwen server's pinned tables need
-    // ("windowsMemory" and "pagefile"; "memoryFree" on Linux).
-    bool pinnedTables = true;
-};
-
-// The checks of this PC the server's own installer (install.ps1) makes
-// before it installs anything, with its limits and in its order: Windows
-// on Arm, the NVIDIA N1X GPU, its driver, the memory, the GPU's share of
-// it, the Visual C++ runtime where the server needs one, and the free
-// disk space; and after the share, the memory it leaves Windows for the
-// server's pinned tables (ServerMemory::check()). GB here is 2^30 bytes,
-// as PowerShell's 1GB is. A PC with 64 GB warns rather than fails (the
-// server runs there only with the settings for it, experimental), and the
-// memory for Windows is then judged with those settings: the tables in the
-// share, which needs to be larger for them (48 GB); and Windows' commit
-// limit, which a large pagefile keeps from running out with the little
-// memory such a share leaves Windows ("pagefile": below 72 GB warns, with
-// the pagefile the server's docs/memory.md advises).
-//
-// On Linux the checks are those of the server's install.sh: Arm Linux,
-// the GPU (compute capability 12.1), its driver by the CUDA version it
-// supports against the one the server was built with, the driver's
-// library, the C library, the memory (one pool for Linux and the GPU:
-// there is no share to set; 64 GB warns, as on Windows), what of it is
-// free now (with 64 GB: for the settings for it), and the disk.
-//
-// On x64 Windows they are those of the Nemotron Cascade-3 server there
-// (laptopLimits()): the processor's AVX2 and AVX-VNNI, a GPU of compute
-// capability 8.9 with 8 GB of its own, a driver for the server's CUDA, the
-// PC's memory for the part of the model the GPU does not hold, and the disk.
+// What a server of any model needs of this PC, and what the installed
+// kernels' models do. What one model needs beyond that stands on its card.
 namespace PcCheck {
+
+// The CUDA version the kernels are built with, which the driver has to
+// support.
+#ifdef _WIN32
+inline constexpr const char* kCuda = "13.5";
+#else
+inline constexpr const char* kCuda = "13.0";
+#endif
 
 // Reads the facts from the system. Blocking -- nvidia-smi takes a moment
 // -- so for a worker thread. nvidia-smi is run without a window, its
 // output read, and ended after 15 s.
-PcFacts gather(const ServerLayout& target, int64_t modelBytesPresent,
-               const std::string& vcRuntimeNeeded = {});
+PcFacts gather(const ServerLayout& target);
 
-// The checks, from the facts alone.
-std::vector<PcCheckItem> evaluate(const PcFacts& facts, const PcCheckLimits& limits = {});
+// The checks, from the facts and the models on offer; none before a server
+// is installed.
+std::vector<PcCheckItem> evaluate(const PcFacts& facts, const std::vector<ModelCard>& cards = {});
 
-// The limits for Nemotron Cascade-3 alone, which takes far less than the
-// other models: a PC with 64 GB runs it as it is. On x64 laptopLimits().
-PcCheckLimits cascadeLimits();
-#ifdef _WIN32
-// What its server needs on x64: made for and tried on a laptop with the
-// GeForce RTX 4070 Laptop GPU and 64 GB of memory.
-PcCheckLimits laptopLimits();
-#endif
+// Why this PC is not the one for the model, or may not be, in words: its
+// GPU, or its memory; empty where nothing speaks against it.
+std::string objection(const ModelCard& card, const PcFacts& facts);
+
+// This PC's memory with that of the GPU the model runs on: a PC may have
+// several.
+MemoryFacts memoryFor(const ModelCard& card, const PcFacts& facts);
 
 // nvidia-smi's answer to --query-gpu=name,compute_cap,driver_version,
 // memory.total --format=csv,noheader,nounits. A row without a compute
-// capability is no GPU and is left out: the N1X lists its NPU as well,
-// with [N/A] there. The name is everything before the last three commas,
-// so a name with a comma in it stays whole.
+// capability is no GPU and is left out (an NPU is listed with [N/A]
+// there). The name is everything before the last three commas, so a name
+// with a comma in it stays whole.
 std::vector<GpuRow> parseNvidiaSmi(const std::string& csv);
 
 // The CUDA version in nvidia-smi's banner, "CUDA Version: 13.0" (newer
@@ -217,22 +106,19 @@ std::string parseCudaVersion(const std::string& banner);
 // "14.44.35211"). False when `have` is not such a version.
 bool versionAtLeast(const std::string& have, const std::string& need);
 
+#ifndef _WIN32
+// Whether one of the folders has a description of a Vulkan driver for
+// AMD's GPUs, "radeon_icd.json" among other names.
+bool hasAmdVulkanDriver(const std::vector<std::string>& folders);
+#endif
+
 // No check failed. Unknown and Warning pass.
 bool allPassed(const std::vector<PcCheckItem>& items);
 
-// The check found a PC with 64 GB (the memory's row warns: experimental),
-// which the server runs only with the settings for it
-// (ServerMemory::sixtyFourGbSettings()).
-bool sixtyFourGb(const std::vector<PcCheckItem>& items);
-
-// gather() and evaluate() on a worker thread, the items handed to `done`
-// on the main thread -- unless `context` is gone by then, when nothing
-// is. The Visual C++ runtime is checked when the installation's
-// package.json asks for one. A process that quits while a check runs
-// waits for it, nvidia-smi ended at once, rather than leave a thread
-// posting into a main loop that is being torn down.
-void runAsync(Object* context, const ServerLayout& target, int64_t modelBytesPresent,
-              std::function<void(std::vector<PcCheckItem>)> done, const PcCheckLimits& limits = {});
+// gather() on a worker thread, the facts handed to `done` on the main
+// thread -- unless `context` is gone by then, when nothing is. A process
+// that quits while it runs waits for it, nvidia-smi ended at once.
+void runAsync(Object* context, const ServerLayout& target, std::function<void(PcFacts)> done);
 
 } // namespace PcCheck
 } // namespace nibbler

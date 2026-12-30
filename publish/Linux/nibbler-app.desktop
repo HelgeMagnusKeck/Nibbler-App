@@ -2,11 +2,11 @@
 Type=Application
 Name=Nibbler
 GenericName=Local AI server
-Comment=Runs the Nibbler server and its model on this computer
+Comment=Runs the Nibbler server and its models on this computer
 Exec=@EXEC@
 Icon=nibbler-app
 Terminal=false
 Categories=Development;Utility;
-Keywords=AI;LLM;Qwen;server;
+Keywords=AI;LLM;server;
 StartupNotify=true
 StartupWMClass=nibbler-app

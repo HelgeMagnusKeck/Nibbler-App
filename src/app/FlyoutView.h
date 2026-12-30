@@ -38,10 +38,10 @@ struct PackageProgress;
 //   [>]  Loaded   http://127.0.0.1:8085 [*]   over it, while it loads
 //
 // Until the setup is through an info bar says so in the speeds' place, and
-// leads to it. A failure, a switch that could not start the other server,
-// or files missing lie over the graph instead (SpeedChart::setPlotCover()),
+// leads to it. A failure, a model that could not be loaded, or no model at
+// all lie over the graph instead (SpeedChart::setPlotCover()),
 // whichever it shows: an info bar of the graph's size with the title alone
-// and its button -- Details, or Repair -- which leads to the window, on
+// and its button, which leads to the window, on
 // Home, where it is said in full. The flyout keeps its size; the figures
 // and the footer stay.
 //
@@ -60,15 +60,10 @@ struct PackageProgress;
 // choice is kept (UiInterfaceSettings::flyoutGraph()). The grid follows
 // the page's column order -- the RoutesFeed's, shared with the page -- and
 // the routes are asked for only while the flyout is up with the grid on
-// show; a server without the route leaves the grid empty, unsaid.
+// show. With a model that has no routes the graph is the speeds'.
 //
-// Under the title the chart names the active model -- the Qwen server's, the
-// Mistral 5 Nano or the Nemotron Cascade-3 server's -- or, while the
-// application switches between
-// them (in Settings or on Home; ServerController::switchTo()), the one that
-// is coming, the footer's progress bar showing it; a switch that could not
-// start the other says why in the info bar. Only the Qwen server has
-// routes: with another one the graph is the speeds'.
+// Under the title the chart names the model at work, or the one the button
+// loads.
 class FlyoutView : public Widget
 {
 public:
@@ -94,14 +89,14 @@ public:
 
     // The footer's progress bar, along its top edge. For the tests.
     ProgressBar* progressBar() const;
-    // The info bar over the graph: a failure, a switch that failed, files
-    // missing. For the tests.
+    // The info bar over the graph: a failure, a model that did not load, none at
+    // all. For the tests.
     InfoBar* notice() const { return m_notice; }
 
     // What the footer shows, and the chart of the speeds. For the tests:
     // the footer's tiles and words are painted widgets of this class's own.
     struct FooterShown {
-        bool toggle = false;      // play/stop, once there is a model to load
+        bool toggle = false;      // play/stop, once the setup is through
         std::string toggleIcon;   // its glyph's SVG
         int toggleIconSize = 0;
         std::string gearIcon;

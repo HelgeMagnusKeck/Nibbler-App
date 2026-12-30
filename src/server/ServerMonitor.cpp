@@ -22,7 +22,7 @@ namespace {
 using Json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
-// For each of the two requests. The server answers its status routes from
+// For each of the requests. The server answers its status routes from
 // a snapshot, in well under a millisecond even while it works; two
 // seconds is a server that is gone or hung, not a busy one.
 constexpr int kRequestTimeoutMs = 2000;
@@ -52,17 +52,10 @@ std::optional<CacheCounts> cacheOf(const Json& metrics)
     const Json& c = *cache;
     CacheCounts out;
     out.conversations = integer(c, "conversations");
-    out.idle = integer(c, "idle");
     out.lookups = integer(c, "lookups");
     out.hits = integer(c, "hits");
     out.tokensReused = integer(c, "tokens_reused");
     out.evictions = integer(c, "evictions");
-    out.snapshotsUsed = integer(c, "snapshots_used");
-    out.snapshots = integer(c, "snapshots");
-    out.snapshotsTaken = integer(c, "snapshots_taken");
-    out.hostConversations = integer(c, "host_conversations");
-    out.hostSaves = integer(c, "host_saves");
-    out.hostRestores = integer(c, "host_restores");
     return out;
 }
 
@@ -83,6 +76,7 @@ struct ServerMonitor::Poll {
     int queued = 0;
     int64_t requests = 0;
     std::optional<CacheCounts> cache;
+    std::vector<ServerModel> models;
 };
 
 // A polling thread and what it shares with the main thread.
@@ -95,8 +89,7 @@ struct ServerMonitor::Worker {
     std::atomic<bool> stopping { false };
     std::atomic<bool> finished { false };
     // Guarded by `mutex`: setEndpoint() changes them while it polls.
-    int port = 0;
-    std::string apiKey;
+    ServerEndpoint endpoint;
     bool endpointChanged = false;
 
     void requestStop()
@@ -126,14 +119,14 @@ ServerMonitor::~ServerMonitor()
     m_retired.clear();
 }
 
-void ServerMonitor::setEndpoint(int port, const std::string& apiKey)
+void ServerMonitor::setEndpoint(const ServerEndpoint& endpoint)
 {
-    m_port = port;
-    m_apiKey = apiKey;
+    if (endpoint == m_endpoint)
+        return;
+    m_endpoint = endpoint;
     if (m_worker) {
         std::lock_guard lock(m_worker->mutex);
-        m_worker->port = port;
-        m_worker->apiKey = apiKey;
+        m_worker->endpoint = endpoint;
         m_worker->endpointChanged = true;
     }
 }
@@ -147,10 +140,9 @@ void ServerMonitor::start(int intervalMs)
     const uint64_t generation = ++m_generation;
     const int interval = std::max(kMinIntervalMs, intervalMs);
     auto worker = std::make_unique<Worker>();
-    worker->port = m_port;
-    worker->apiKey = m_apiKey;
+    worker->endpoint = m_endpoint;
     Worker* w = worker.get();
-    logDebug(lcServer) << "monitoring the server on port" << m_port << "every" << interval << "ms";
+    logDebug(lcServer) << "monitoring the server on port" << m_endpoint.port << "every" << interval << "ms";
 
     // The thread touches this object only through postSelf(), whose work
     // runs on the main thread and only while the object lives; the
@@ -158,18 +150,18 @@ void ServerMonitor::start(int intervalMs)
     w->thread = std::thread([this, w, generation, interval] {
         SpeedMeter meter;
         std::optional<bool> wasReachable;
+        // As the poll before had them.
+        std::vector<std::string> loaded;
         const Clock::time_point epoch = Clock::now();
         Clock::time_point next = epoch;
         while (true) {
-            int port = 0;
-            std::string apiKey;
+            ServerEndpoint endpoint;
             {
                 std::unique_lock lock(w->mutex);
                 w->wake.wait_until(lock, next, [w] { return w->stopping.load(); });
                 if (w->stopping)
                     break;
-                port = w->port;
-                apiKey = w->apiKey;
+                endpoint = w->endpoint;
                 if (w->endpointChanged) {
                     w->endpointChanged = false;
                     meter.reset();
@@ -181,26 +173,43 @@ void ServerMonitor::start(int intervalMs)
             Http::Options options;
             options.timeoutMs = kRequestTimeoutMs;
             options.cancelled = [w] { return w->stopping.load(); };
-            if (!apiKey.empty())
-                options.headers.push_back({ "Authorization", "Bearer " + apiKey });
-            const std::string base = format("http://127.0.0.1:%d", port);
+            if (!endpoint.apiKey.empty())
+                options.headers.push_back({ "Authorization", "Bearer " + endpoint.apiKey });
 
             Poll poll;
             poll.generation = generation;
-            const Http::Response metrics = Http::get(base + "/metrics", options);
+            const Http::Response metrics = Http::get(endpoint.url("/metrics"), options);
             Http::Response slots;
-            if (metrics.ok() && !w->stopping)
-                slots = Http::get(base + "/slots", options);
+            Http::Response models;
+            const auto slotsOf = [&](const std::string& model) {
+                return Http::get(endpoint.url("/slots?model=" + ServerApi::inQuery(model)), options);
+            };
+            // Each model has slots of its own; without a name the server
+            // answers for the one it has loaded.
+            if (metrics.ok() && !w->stopping && loaded.size() > 1)
+                slots = slotsOf(loaded.front());
+            if (metrics.ok() && !w->stopping && !slots.ok()) {
+                loaded.clear();
+                slots = Http::get(endpoint.url("/slots"), options);
+            }
+            Json rows = Json::parse(slots.body, nullptr, false);
+            for (size_t i = 1; i < loaded.size() && slots.ok() && rows.is_array() && !w->stopping; ++i) {
+                const Http::Response more = slotsOf(loaded[i]);
+                if (const Json its = Json::parse(more.body, nullptr, false); more.ok() && its.is_array())
+                    rows.insert(rows.end(), its.begin(), its.end());
+            }
+            if (slots.ok() && !w->stopping)
+                models = Http::get(endpoint.url("/api/models"), options);
             if (w->stopping)
                 break;
 
-            poll.reachable = metrics.ok() && slots.ok();
+            poll.reachable = metrics.ok() && slots.ok() && models.ok();
             if (poll.reachable) {
+                poll.models = ServerApi::parseModels(models.body);
                 const double seconds = std::chrono::duration<double>(Clock::now() - epoch).count();
-                poll.sample = meter.feed(metrics.body, slots.body, seconds);
+                poll.sample = meter.feed(metrics.body, rows.dump(), seconds);
 
                 const Json m = Json::parse(metrics.body, nullptr, false);
-                const Json s = Json::parse(slots.body, nullptr, false);
                 if (m.is_object()) {
                     const auto engine = m.find("engine");
                     const auto totals = m.find("totals");
@@ -212,14 +221,26 @@ void ServerMonitor::start(int intervalMs)
                         poll.requests = integer(*totals, "requests");
                     poll.cache = cacheOf(m);
                 }
-                if (s.is_array()) {
+                if (rows.is_array()) {
                     if (poll.slots == 0)
-                        poll.slots = static_cast<int>(s.size());
-                    for (const Json& slot : s) {
+                        poll.slots = static_cast<int>(rows.size());
+                    for (const Json& slot : rows) {
                         const auto busy = slot.is_object() ? slot.find("is_processing") : slot.end();
                         if (slot.is_object() && busy != slot.end() && busy->is_boolean()
                             && busy->get<bool>())
                             ++poll.running;
+                    }
+                }
+                loaded.clear();
+                for (const ServerModel& model : poll.models)
+                    if (model.state == ServerModel::State::Loaded)
+                        loaded.push_back(model.id);
+                if (loaded.size() > 1) {
+                    poll.slots = 0;
+                    poll.queued = 0;
+                    for (const ServerModel& model : poll.models) {
+                        poll.slots += model.state == ServerModel::State::Loaded ? model.slots : 0;
+                        poll.queued += model.waiting;
                     }
                 }
             } else {
@@ -230,13 +251,13 @@ void ServerMonitor::start(int intervalMs)
 
             if (wasReachable != poll.reachable) {
                 if (poll.reachable) {
-                    logInfo(lcServer) << "the server on port" << port << "answers";
+                    logInfo(lcServer) << "the server on port" << endpoint.port << "answers";
                 } else {
-                    const Http::Response& failed = metrics.ok() ? slots : metrics;
+                    const Http::Response& failed = !metrics.ok() ? metrics : !slots.ok() ? slots : models;
                     const std::string why = failed.status != 0
                         ? format("it answered %d", failed.status)
                         : failed.error;
-                    logInfo(lcServer) << "the server on port" << port << "does not answer:" << why;
+                    logInfo(lcServer) << "the server on port" << endpoint.port << "does not answer:" << why;
                 }
                 wasReachable = poll.reachable;
             }
@@ -281,6 +302,7 @@ void ServerMonitor::apply(const Poll& poll)
     m_stats.queued = poll.queued;
     m_stats.requests = poll.requests;
     m_stats.cache = poll.reachable ? poll.cache : std::nullopt;
+    m_stats.models = poll.models;
     m_stats.writeTokS = poll.sample ? poll.sample->writeTokS : 0;
     m_stats.readTokS = poll.sample ? poll.sample->readTokS : 0;
     if (!poll.reachable) {

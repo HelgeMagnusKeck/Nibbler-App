@@ -96,7 +96,8 @@ public:
 
     using Handler = std::function<Reply(const Request&)>;
 
-    explicit LoopbackHttpServer(Handler handler) : m_handler(std::move(handler))
+    // `port` 0: one of the system's choosing.
+    explicit LoopbackHttpServer(Handler handler, int port = 0) : m_handler(std::move(handler))
     {
 #ifdef _WIN32
         WSADATA data;
@@ -104,11 +105,15 @@ public:
         m_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 #else
         m_listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+        // A server started again takes the port at once, with connections of the
+        // one before still winding down.
+        const int on = 1;
+        setsockopt(m_listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
 #endif
         sockaddr_in address = {};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        address.sin_port = 0;
+        address.sin_port = htons(static_cast<unsigned short>(port));
         if (m_listener == INVALID_SOCKET
             || bind(m_listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0
             || listen(m_listener, SOMAXCONN) != 0)
@@ -319,5 +324,12 @@ private:
     std::vector<std::thread> m_workers;
     std::vector<Request> m_requests;
 };
+
+// A port of the system's choosing that nothing listens on now.
+inline int freePort()
+{
+    LoopbackHttpServer probe([](const LoopbackHttpServer::Request&) { return LoopbackHttpServer::Reply(); });
+    return probe.port();
+}
 
 } // namespace nibbler::test

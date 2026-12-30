@@ -18,8 +18,8 @@
 ; the binary, so the two cannot drift apart.
 ;
 ; Each installs on its own Windows only: the ARM64 program does not start
-; on x64, and the x64 one would on Windows on ARM, emulated, but offers
-; only the server for x64, which does not run there.
+; on x64, and the x64 one would on Windows on ARM, emulated, but installs
+; the server for x64, which does not run there.
 ;
 ; What ships is what the build leaves next to the binary. Beyond Windows,
 ; Nibbler.exe needs only the C++ runtime it was built with, which a Release

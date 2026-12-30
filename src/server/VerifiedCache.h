@@ -7,29 +7,20 @@
 
 namespace nibbler {
 
-// models\.verified.json: which model files have been hashed and found
-// right, so that a rerun does not read 45 GB again to learn what it knew.
+// models/.verified.json: which model files have been hashed and found
+// right, so that a later look does not read tens of GB again to learn what
+// it knew. An object keyed by the file's full path, each value
 //
-// The file is the server's own installer's, and both read and write it, so
-// it is kept exactly as that writes it: an object keyed by "dir/name",
-// each value
+//     { "size": "<bytes>", "mtime": "<time>", "sha256": "<hex>" }
 //
-//     { "size": "<bytes>", "mtime": "<ticks>", "sha256": "<hex>" }
-//
-// with the numbers as strings and "mtime" the file's last write time as
-// .NET ticks (LastWriteTimeUtc.Ticks: 100 ns since 0001-01-01 UTC).
+// with the file's last write time in units of 100 ns since year 1 on
+// Windows, and as seconds with nine decimals on Linux.
 //
 // An entry vouches for a file only while the file's size and last write
 // time are still exactly the ones recorded, and the hash recorded is the
-// one asked for: anything that rewrote the file moves its write time.
-//
-// Keys are compared as the installer's PowerShell hashtable compares them,
-// case ignored. Not thread-safe; one job owns one instance.
-//
-// On Linux the file is install.sh's: the same keys and fields, but
-// "mtime" the file's modification time as `stat -L -c %.9Y` prints it
-// (seconds since 1970 with nine decimals, "1734567890.123456789"), the
-// size and time those of the file a link points to, and Linux line ends.
+// one asked for: anything that rewrote the file moves its write time. Keys
+// are compared with the case ignored. Not thread-safe; one job owns one
+// instance.
 class VerifiedCache
 {
 public:
@@ -41,10 +32,9 @@ public:
     };
 
     // Reads `path`. A missing, unreadable or malformed file is an empty
-    // cache, as the server's installer treats it: the worst a lost cache
-    // costs is hashing again. Read leniently: numbers where the installer
-    // writes strings, a byte-order mark, entries it cannot use skipped.
-    // False when the file was there but could not be used.
+    // cache: the worst a lost cache costs is hashing again. Entries it
+    // cannot use are skipped. False when the file was there but could not
+    // be used.
     bool load(const std::string& path);
     // Writes the cache to `path`, keys sorted, values as strings, through a
     // temporary so a failure leaves the old file whole.
@@ -55,8 +45,8 @@ public:
     std::string toJson() const;
 
     // Whether the entry for `key` vouches for the file at `path` having
-    // `sha256`: the recorded hash is that one (case ignored, as PowerShell's
-    // -eq does), and the file's size and write time are the recorded ones.
+    // `sha256`: the recorded hash is that one (case ignored), and the
+    // file's size and write time are the recorded ones.
     bool isVerified(const std::string& key, const std::string& path,
                     const std::string& sha256) const;
     // The same for a file that may be any of several versions
@@ -67,9 +57,6 @@ public:
     // time now. False when the file cannot be read.
     bool markVerified(const std::string& key, const std::string& path, const std::string& sha256);
     void remove(const std::string& key);
-    // Drops every entry whose key is not one of `known`, as the installer
-    // does once a job is through. Returns how many went.
-    int prune(const std::vector<std::string>& known);
 
     void clear() { m_entries.clear(); }
     bool contains(const std::string& key) const;
@@ -79,16 +66,14 @@ public:
     bool isEmpty() const { return m_entries.empty(); }
     std::vector<std::string> keys() const;
 
-    // A FILETIME (100 ns since 1601-01-01 UTC) as .NET ticks, and back.
+    // A FILETIME (100 ns since 1601-01-01 UTC) as ticks since year 1, and back.
     static int64_t ticksFromFileTime(uint64_t fileTime);
     static uint64_t fileTimeFromTicks(int64_t ticks);
-    // The file's size and last write time in ticks, read as .NET's FileInfo
-    // reads them (GetFileAttributesExW), so the two installers agree to the
-    // 100 ns. False when the file cannot be read or is a folder.
+    // The file's size and last write time in ticks. False when the file
+    // cannot be read or is a folder.
     static bool stamp(const std::string& path, int64_t* size, int64_t* ticks);
 #ifndef _WIN32
-    // The size and modification time as install.sh records them: the
-    // bytes and "<seconds>.<nine digits>", of the file a link points to.
+    // The bytes and "<seconds>.<nine digits>", of the file a link points to.
     static bool stampText(const std::string& path, std::string* size, std::string* mtime);
 #endif
 

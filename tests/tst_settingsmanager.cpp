@@ -119,47 +119,41 @@ NIBBLER_TEST_CASE(whatIsKeptAboutTheServerRoundTrips)
     {
         SettingsManager settings(path);
         ServerAppSettings* server = settings.server();
-        // A fresh profile: the default folder, the setup still to run, no
-        // load measured, and the model loaded as the application starts.
-        NIBBLER_COMPARE(server->installFolder(), std::string());
+        // A fresh profile: the default folder, the setup still to run, the
+        // server started with the application.
+        NIBBLER_COMPARE(server->folder(), std::string());
         NIBBLER_VERIFY(!server->setupDone());
-        NIBBLER_COMPARE(server->loadMilliseconds(), 0);
         NIBBLER_VERIFY(server->startOnLaunch());
-        // Not asked yet what the server takes.
-        NIBBLER_COMPARE(server->serverOptions(), std::string());
-        NIBBLER_COMPARE(server->serverOptionsOf(), std::string());
-        const VariantMap stored = settings.database()->getAll();
-        for (const char* key : { "Settings/Server/installFolder", "Settings/Server/setupDone",
-                                 "Settings/Server/loadMilliseconds",
-                                 "Settings/Server/startOnLaunch", "Settings/Server/serverOptions",
-                                 "Settings/Server/serverOptionsOf" })
-            NIBBLER_VERIFY(contains(stored, key));
-
-        server->setInstallFolder("D:/AI/Nibbler \xc3\xa9");
+        NIBBLER_COMPARE(server->earlier().kind, std::string());
+        server->setFolder("D:/AI/Nibbler \xc3\xa9");
         server->setSetupDone(true);
-        server->setLoadMilliseconds(12345);
         server->setStartOnLaunch(false);
-        // What the server's --help listed, and of which program.
-        server->setServerOptions("--alias --no-vision --port");
-        server->setServerOptionsOf("0.2.1|1234|5678");
     }
     SettingsManager again(path);
-    NIBBLER_COMPARE(again.server()->installFolder(), std::string("D:/AI/Nibbler \xc3\xa9"));
+    NIBBLER_COMPARE(again.server()->folder(), std::string("D:/AI/Nibbler \xc3\xa9"));
     NIBBLER_VERIFY(again.server()->setupDone());
-    NIBBLER_COMPARE(again.server()->loadMilliseconds(), 12345);
     NIBBLER_VERIFY(!again.server()->startOnLaunch());
-    NIBBLER_COMPARE(again.server()->serverOptions(), std::string("--alias --no-vision --port"));
-    NIBBLER_COMPARE(again.server()->serverOptionsOf(), std::string("0.2.1|1234|5678"));
 }
 
-NIBBLER_TEST_CASE(aLoadTimeOutOfRangeIsClamped)
+// What a version that ran a server for each model kept is read, for the
+// models to be taken over, and left as it was.
+NIBBLER_TEST_CASE(whatAnEarlierVersionKeptIsRead)
 {
     TempDir dir("nibbler-settings");
-    SettingsManager settings(dir.path() + "/settings.db");
-    settings.server()->setLoadMilliseconds(-5);
-    NIBBLER_COMPARE(settings.server()->loadMilliseconds(), 0);
-    settings.server()->setLoadMilliseconds(1 << 30);
-    NIBBLER_COMPARE(settings.server()->loadMilliseconds(), ServerAppSettings::MaxLoadMilliseconds);
+    const std::string path = dir.path() + "/settings.db";
+    {
+        SettingsManager settings(path);
+        for (const auto& [key, value] : { std::pair("Settings/Server/kind", "mistral"),
+                                          std::pair("Settings/Server/installFolder", "D:/first"),
+                                          std::pair("Settings/Server/setupDone", "1") })
+            NIBBLER_VERIFY(settings.database()->setValue(key, value, "Settings", "string"));
+    }
+    SettingsManager again(path);
+    NIBBLER_COMPARE(again.server()->earlier().kind, std::string("mistral"));
+    NIBBLER_COMPARE(again.server()->earlier().qwen.folder, std::string("D:/first"));
+    // Its setup was another one: this one has not been through.
+    NIBBLER_VERIFY(!again.server()->setupDone());
+    NIBBLER_COMPARE(again.server()->folder(), std::string());
 }
 
 NIBBLER_TEST_CASE(aLeftoverRendererChoiceIsHarmless)
@@ -222,4 +216,3 @@ NIBBLER_TEST_CASE(unopenableDatabaseKeepsDefaults)
     settings.uiInterface()->setWindowWidth(1000);
     NIBBLER_COMPARE(settings.uiInterface()->windowWidth(), 1000);
 }
-

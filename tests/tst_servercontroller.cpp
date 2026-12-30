@@ -1,664 +1,548 @@
 #define NIBBLER_TEST_SUITE "TestServerController"
 // Before anything that brings in windows.h: winsock2 has to come first.
-#include "RunningStandIn.h"
+#include "PageFixture.h"
 
-#include "BuildServers.h"
 #include "NibblerTest.h"
-#include "TempDir.h"
-
-#include "app/ServerController.h"
-#include "core/MainThread.h"
-#include "core/settings/SettingsManager.h"
-#include "core/utils/Paths.h"
-#include "core/utils/Sha256.h"
-#include "server/ServerInstallation.h"
-
-#include <chrono>
-#include <filesystem>
-#include <fstream>
-#include <functional>
-#include <iostream>
-#include <sstream>
-#include <thread>
-#include <vector>
-
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 
 using namespace nibbler;
-using nibbler::test::TempDir;
+using namespace nibbler::test;
+using Json = FakeInstallation::Json;
+using Request = ServerController::ModelRequest;
 
-// The application's hold on the server: what an installation folder
-// holds, the folder chosen, and a model job that makes an installation
-// ready. The server's program here is a placeholder that is never
-// started, or the stand-in server, asked for its options and its dry run;
-// starting and stopping are ServerProcess's tests. The Qwen server's
-// installation throughout; the others' are tst_mistralserver's and
-// tst_cascadeserver's.
-
-NIBBLER_INIT_TEST_CASE()
-{
-    NIBBLER_NEEDS_ALL_SERVERS();
-    MainThread::adopt();
-}
+// The application's hold on the server: what is installed, its settings and
+// models, the jobs, the start and the stop, and the models' loading -- on a
+// stand-in for the server and for the download hosts.
 
 namespace {
 
-void writeFile(const std::string& path, const std::string& content)
+std::string textOf(const std::string& path)
 {
-    const std::filesystem::path fsPath = Paths::toFsPath(path);
-    std::filesystem::create_directories(fsPath.parent_path());
-    std::ofstream out(fsPath, std::ios::binary);
-    out << content;
+    std::string out;
+    Paths::readFile(path, &out);
+    return out;
 }
 
-// Runs the main thread's queue until `done`, at most `timeoutMs`.
-bool waitFor(const std::function<bool()>& done, int timeoutMs = 30000)
+// A kernel whose model is not there: its own files, a part it recommends,
+// which is the option "side", and what goes with that.
+void addThird(FakeInstallation& fake)
 {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    while (std::chrono::steady_clock::now() < deadline) {
-        MainThread::drain();
-        if (done())
-            return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const Json side { { "name", "side" }, { "title", "Side file" }, { "folder", "third-side" }, { "option", "side" },
+                      { "file", "side.bin" }, { "files", Json::array({ FakeInstallation::file("side.bin") }) },
+                      { "recommended", true }, { "with", { { "quick", true } } }, { "without", { { "plain", true } } } };
+    Json its = Json::object();
+    its["options"] = Json::array({ FakeInstallation::option("side", "side", "path", "", "a file beside it"),
+                                   FakeInstallation::option("quick", "quick", "flag", "off", ""),
+                                   FakeInstallation::option("plain", "plain", "flag", "off", "") });
+    fake.addKernel("third", its, FakeInstallation::card("third", "Third model", { side }));
+}
+
+struct Fixture : ServerFixture
+{
+    explicit Fixture(bool models = true, bool program = true, int loadMs = 0)
+        : ServerFixture(models, program, loadMs)
+        , host(FakeInstallation::hosted)
+    {
+        controller->setModelBaseUrl(host.url(""));
+        controller->modelInstallFinished.connect(controller.get(), [this](const ModelInstallResult& r) { result = r; });
+        controller->serverInstallFinished.connect(controller.get(), [this](const PackageResult& r) { package = r; });
     }
-    MainThread::drain();
-    return done();
-}
+    ModelInstallResult install(const Request& request)
+    {
+        result = {};
+        if (!controller->installModel(request))
+            result.error = "not begun";
+        waitFor([this] { return !controller->installing(); });
+        return result;
+    }
 
-const std::string kWeights = [] {
-    std::string text;
-    for (int i = 0; i < 4096; ++i)
-        text += "nibbler test weights ";
-    return text;
-}();
-
-// An installation's program, as the server's package lays it out: the
-// executable (a placeholder), package.json, and models.json naming one
-// model file, test/weights.bin.
-void writeProgram(const std::string& root)
-{
-    writeFile(root + "/bin/nibbler.exe", "not a program");
-    writeFile(root + "/package.json", R"({"version": "0.1.2", "commit": "abc1234"})");
-    const std::string sha = Sha256::hex(kWeights.data(), kWeights.size());
-    writeFile(root + "/models.json",
-              R"({"format": 1, "files": [{"dir": "test", "name": "weights.bin", "size": )"
-                  + std::to_string(kWeights.size()) + R"(, "sha256": ")" + sha
-                  + R"(", "source": {"repo": "example/test", "commit": "0123456789abcdef", )"
-                    R"("path": "weights.bin"}}]})");
-}
+    LoopbackHttpServer host;
+    ModelInstallResult result;
+    PackageResult package;
+};
 
 } // namespace
 
+NIBBLER_INIT_TEST_CASE()
+{
+    MainThread::adopt();
+    endChildrenWithThisRun();
+    clearSwitches();
+}
+
+// ---- where ----
+
 NIBBLER_TEST_CASE(aPickedFolderGetsAFolderOfItsOwn)
 {
-    // Picking D:/AI installs into D:/AI/Nibbler, not among what else is
-    // there; a folder named Nibbler is taken as it is.
-    NIBBLER_COMPARE(ServerController::installFolderFor("D:/AI"), std::string("D:/AI/Nibbler"));
-    NIBBLER_COMPARE(ServerController::installFolderFor("D:/AI/Nibbler"), std::string("D:/AI/Nibbler"));
-    NIBBLER_COMPARE(ServerController::installFolderFor("D:/AI/NIBBLER"), std::string("D:/AI/NIBBLER"));
-    NIBBLER_COMPARE(ServerController::installFolderFor("D:/"), std::string("D:/Nibbler"));
+    TempDir dir;
+    const std::string picked = ServerLayout::normalized(dir.path());
+    const std::string inside = ServerController::installFolderFor(picked);
+    NIBBLER_COMPARE(Paths::parentDir(inside), picked);
+    // One that is it already, by its name or by what it holds, stays.
+    NIBBLER_COMPARE(ServerController::installFolderFor(inside), inside);
+    FakeInstallation fake;
+    NIBBLER_COMPARE(ServerController::installFolderFor(fake.layout.root), ServerLayout::normalized(fake.layout.root));
     NIBBLER_COMPARE(ServerController::installFolderFor(""), std::string());
-
-    // A folder that holds an installation already is that installation.
-    TempDir dir("nibbler-controller");
-    const std::string existing = dir.path() + "/Server";
-    writeProgram(existing);
-    NIBBLER_COMPARE(ServerController::installFolderFor(existing), existing);
 }
 
 NIBBLER_TEST_CASE(anEmptyFolderHasNothingToStart)
 {
-    TempDir dir("nibbler-controller");
-    SettingsManager settings(dir.path() + "/settings.db");
-    settings.server()->setInstallFolder(dir.path() + "/Nibbler");
-    ServerController controller(settings.server());
-
-    NIBBLER_COMPARE(controller.installFolder(), dir.path() + "/Nibbler");
-    NIBBLER_VERIFY(!controller.installation().serverPresent());
-    NIBBLER_VERIFY(!controller.installation().modelsComplete());
-    NIBBLER_VERIFY(!controller.installation().ready());
-    NIBBLER_VERIFY(!controller.canStart());
-    // The server's defaults, there being no settings.json.
-    NIBBLER_COMPARE(controller.installation().settings.port, 8085);
-    NIBBLER_COMPARE(controller.dashboardUrl(), std::string("http://127.0.0.1:8085/dashboard"));
-
-    controller.start();
-    MainThread::drain();
-    NIBBLER_VERIFY(controller.status().state == ServerState::Stopped);
-    // No manifest and no release: neither job starts.
-    NIBBLER_VERIFY(!controller.installModels(std::string()));
-    NIBBLER_VERIFY(!controller.installServer());
-    NIBBLER_VERIFY(!controller.installing());
+    Fixture f(false, false);
+    ServerController& c = *f.controller;
+    NIBBLER_VERIFY(!c.installed().present);
+    NIBBLER_VERIFY(!c.ready() && !c.canStart() && !c.canLoad() && !c.canToggle());
+    c.start();
+    c.load("anything");
+    c.toggle();
+    NIBBLER_VERIFY(c.status().state == ServerState::Stopped);
+    NIBBLER_VERIFY(!c.installServer());
+    NIBBLER_VERIFY(!c.installModel({ .kernel = "first" }));
 }
 
-NIBBLER_TEST_CASE(theChosenFolderIsKept)
+NIBBLER_TEST_CASE(theFolderIsKeptAndNotChangedUnderTheServer)
 {
-    TempDir dir("nibbler-controller");
-    SettingsManager settings(dir.path() + "/settings.db");
-    ServerController controller(settings.server());
-
-    int changes = 0;
-    ScopedConnection connection = controller.installationChanged.connect([&changes] { ++changes; });
-    const std::string folder = dir.path() + "/Elsewhere";
-    writeProgram(folder);
-    NIBBLER_VERIFY(controller.setInstallFolder(folder));
-    NIBBLER_COMPARE(settings.server()->installFolder(), folder);
-    NIBBLER_COMPARE(controller.installFolder(), folder);
-    // Read again at once.
-    NIBBLER_VERIFY(changes >= 1);
-    NIBBLER_VERIFY(controller.installation().serverPresent());
-    NIBBLER_COMPARE(controller.installation().server.version, std::string("0.1.2"));
-
-    // The default is kept as no choice at all.
-    NIBBLER_VERIFY(controller.setInstallFolder(ServerLayout::defaultRoot()));
-    NIBBLER_COMPARE(settings.server()->installFolder(), std::string());
-    NIBBLER_COMPARE(controller.installFolder(), ServerLayout::defaultRoot());
+    Fixture f;
+    FakeInstallation other(false);
+    NIBBLER_VERIFY(f.controller->setInstallFolder(other.layout.root));
+    NIBBLER_COMPARE(f.settings.server()->folder(), other.layout.root);
+    NIBBLER_VERIFY(!f.controller->installed().present);
+    // The usual one is not written down, so that it follows the user.
+    NIBBLER_VERIFY(f.controller->setInstallFolder(ServerLayout::defaultRoot()));
+    NIBBLER_COMPARE(f.settings.server()->folder(), std::string());
+    NIBBLER_VERIFY(f.controller->setInstallFolder(f.fake.layout.root));
+    NIBBLER_VERIFY(waitFor([&] { return !f.controller->kernelsReading(); }));
+    NIBBLER_VERIFY(f.start());
+    NIBBLER_VERIFY(!f.controller->setInstallFolder(other.layout.root));
+    NIBBLER_COMPARE(f.controller->installFolder(), f.fake.layout.root);
 }
 
-NIBBLER_TEST_CASE(modelFilesFromAFolderMakeItReady)
+// ---- what is there ----
+
+NIBBLER_TEST_CASE(theKernelsAndTheirModelsAreKnown)
 {
-    TempDir dir("nibbler-controller");
-    SettingsManager settings(dir.path() + "/settings.db");
-    const std::string root = dir.path() + "/Nibbler";
-    settings.server()->setInstallFolder(root);
-    writeProgram(root);
-    // Files from an earlier installation, somewhere under the folder picked.
-    const std::string source = dir.path() + "/Old install";
-    writeFile(source + "/models/test/weights.bin", kWeights);
-
-    ServerController controller(settings.server());
-    NIBBLER_VERIFY(controller.installation().serverPresent());
-    NIBBLER_VERIFY(controller.installation().manifest.has_value());
-    NIBBLER_VERIFY(!controller.installation().modelsComplete());
-    NIBBLER_VERIFY(!controller.canStart());
-
-    // What the folder holds, by name and size.
-    bool scanned = false;
-    ModelInstaller::SourceScan scan;
-    ScopedConnection scanConnection = controller.modelSourceScanned.connect(
-        [&](const std::string& folder, const ModelInstaller::SourceScan& found) {
-            NIBBLER_COMPARE(folder, source);
-            scan = found;
-            scanned = true;
-        });
-    controller.scanModelSource(source);
-    NIBBLER_VERIFY(waitFor([&scanned] { return scanned; }));
-    NIBBLER_COMPARE(scan.found, 1);
-    NIBBLER_VERIFY(scan.missing.empty());
-
-    bool finished = false;
-    ModelInstallResult result;
-    ScopedConnection connection = controller.modelInstallFinished.connect(
-        [&](const ModelInstallResult& r) {
-            result = r;
-            finished = true;
-        });
-    NIBBLER_VERIFY(controller.installModels(source));
-    NIBBLER_VERIFY(controller.installing());
-    // One job at a time.
-    NIBBLER_VERIFY(!controller.installModels(source));
-    NIBBLER_VERIFY(!controller.setInstallFolder(dir.path() + "/Other"));
-    NIBBLER_VERIFY(waitFor([&finished] { return finished; }));
-
-    NIBBLER_VERIFY(result.ok);
-    NIBBLER_COMPARE(result.linked + result.copied, 1);
-    NIBBLER_COMPARE(result.downloaded, 0);
-    NIBBLER_VERIFY(!controller.installing());
-    NIBBLER_VERIFY(controller.installation().modelsComplete());
-    NIBBLER_VERIFY(controller.installation().ready());
-    NIBBLER_VERIFY(controller.canStart());
+    Fixture f;
+    ServerController& c = *f.controller;
+    NIBBLER_VERIFY(f.known && c.ready());
+    NIBBLER_COMPARE(c.kernels().size(), 2u);
+    NIBBLER_VERIFY(c.kernel("first") && c.kernel("first")->option("effort"));
+    NIBBLER_VERIFY(!c.kernel("third"));
+    NIBBLER_COMPARE(c.modelTitle("first"), std::string("First model"));
+    // Two of one kind: each by its own name too.
+    ServerSettings settings = c.settings();
+    settings.models.push_back({ .name = "again", .dir = settings.models[0].dir, .kernel = "first" });
+    NIBBLER_VERIFY(c.saveSettings(settings));
+    NIBBLER_COMPARE(c.modelTitle("again"), std::string("First model (again)"));
+    NIBBLER_COMPARE(c.modelTitle("unheard of"), std::string("unheard of"));
+    // A kernel that comes later is read as it does.
+    addThird(f.fake);
+    c.reinspect();
+    NIBBLER_VERIFY(waitFor([&] { return c.kernel("third") != nullptr; }));
+    NIBBLER_VERIFY(c.card("third") != nullptr);
 }
 
-namespace {
-
-std::string entryFor(const std::string& dir, const std::string& name, const std::string& body)
+NIBBLER_TEST_CASE(whatEachModelTakesIsAskedOfTheServer)
 {
-    return R"({"dir": ")" + dir + R"(", "name": ")" + name + R"(", "size": )"
-         + std::to_string(body.size()) + R"(, "sha256": ")" + Sha256::hex(body.data(), body.size())
-         + R"(", "source": {"repo": "example/)" + dir + R"(", "commit": "0123456789abcdef", )"
-         + R"("path": ")" + name + R"("}})";
+    Fixture f;
+    ServerController& c = *f.controller;
+    NIBBLER_VERIFY(waitFor([&] { return c.plan("first") && c.plan("second"); }));
+    const double before = c.plan("first")->device();
+    NIBBLER_VERIFY(before > c.plan("second")->device());
+    // Asked again with every change.
+    ServerSettings settings = c.settings();
+    settings.model("first")->options["context"] = "65536";
+    NIBBLER_VERIFY(c.saveSettings(settings));
+    NIBBLER_VERIFY(waitFor([&] { return c.plan("first") && c.plan("first")->device() > before; }));
 }
 
-const std::string kOldShard = kWeights + "old";
-const std::string kNewShard = kWeights + "the new one";
-const std::string kDraft = "a drafter's weights";
-
-// An installation's program whose models.json offers a choice of
-// checkpoint for the folder q, as older packages do: "new", the default,
-// and "old", no longer supported, which "files" lists for applications
-// that know no choice; d's file is common to both.
-void writeProgramWithCheckpoints(const std::string& root)
+NIBBLER_TEST_CASE(whatEachModelTakesIsAskedAgainWhenModelsComeAndGo)
 {
-    writeFile(root + "/bin/nibbler.exe", "not a program");
-    writeFile(root + "/package.json", R"({"version": "0.3.1", "commit": "abc1234"})");
-    writeFile(root + "/models.json",
-              R"({"format": 1, "files": [)" + entryFor("d", "draft.safetensors", kDraft) + ", "
-                  + entryFor("q", "model-00001-of-00002.safetensors", kOldShard)
-                  + R"(], "checkpoints": {"dir": "q", "default": "new", "choices": [)"
-                  + R"({"id": "new", "name": "New", "files": [)"
-                  + entryFor("q", "model-00001-of-00001.safetensors", kNewShard) + "]}, "
-                  + R"({"id": "old", "name": "Old", "files": [)"
-                  + entryFor("q", "model-00001-of-00002.safetensors", kOldShard) + "]}]}}");
+    Fixture f;
+    ServerController& c = *f.controller;
+    NIBBLER_VERIFY(waitFor([&] { return c.plan("first") != nullptr; }));
+    // Another answer each time, to tell the askings apart.
+    double answer = 10;
+    const auto next = [&] {
+        FakeInstallation::write(f.fake.layout.kernelsDir() + "/first/fake.json",
+                                Json({ { "fixedGib", ++answer }, { "poolGib", 0.0 } }).dump());
+    };
+    const auto asked = [&] {
+        return waitFor([&] { return c.plan("first") && c.plan("first")->device() == answer * ServerMemory::kGiB; });
+    };
+    next();
+    c.load("second");
+    NIBBLER_VERIFY(f.loaded("second"));
+    NIBBLER_VERIFY(asked());
+    next();
+    c.unload("second");
+    NIBBLER_VERIFY(asked());
+    next();
+    c.load("second");
+    NIBBLER_VERIFY(f.loaded("second"));
+    NIBBLER_VERIFY(asked());
+    next();
+    c.stop();
+    NIBBLER_VERIFY(asked());
 }
 
-// Runs a model job and waits for its end.
-ModelInstallResult installAndWait(ServerController& controller, const std::string& source,
-                                  const std::string& checkpoint)
+// A server holds its models' memory until its process is gone: an answer from
+// before that would call it taken by other programs, and stay.
+NIBBLER_TEST_CASE(whatEachModelTakesIsAskedOnceTheServerHasEnded)
 {
-    bool finished = false;
-    ModelInstallResult result;
-    ScopedConnection connection = controller.modelInstallFinished.connect(
-        [&](const ModelInstallResult& r) {
-            result = r;
-            finished = true;
-        });
-    if (!controller.installModels(source, checkpoint))
-        return result;
-    waitFor([&finished] { return finished; });
-    return result;
-}
-
-} // namespace
-
-// Only the manifest's default checkpoint is offered: the other one an
-// older package lists is no choice, its files in place are no model, and
-// installing the default one removes them from the models folder.
-NIBBLER_TEST_CASE(onlyTheDefaultCheckpointIsAnInstalledModel)
-{
-    TempDir dir("nibbler-controller");
-    SettingsManager settings(dir.path() + "/settings.db");
-    const std::string root = dir.path() + "/Nibbler";
-    settings.server()->setInstallFolder(root);
-    writeProgramWithCheckpoints(root);
-    const std::string source = dir.path() + "/Downloads";
-    writeFile(source + "/model-00001-of-00002.safetensors", kOldShard);
-    writeFile(source + "/model-00001-of-00001.safetensors", kNewShard);
-    writeFile(source + "/draft.safetensors", kDraft);
-    // The other checkpoint in place, as an older package's setup left it.
-    writeFile(root + "/models/q/model-00001-of-00002.safetensors", kOldShard);
-    writeFile(root + "/models/d/draft.safetensors", kDraft);
-
-    ServerController controller(settings.server());
-    const ServerController::Installation& installed = controller.installation();
-    NIBBLER_VERIFY(installed.manifest.has_value());
-    NIBBLER_VERIFY(installed.manifest->checkpoints.has_value());
-    NIBBLER_COMPARE(installed.manifest->checkpoints->choices.size(), size_t(1));
-    NIBBLER_COMPARE(installed.checkpoint, std::string("new"));
-    NIBBLER_COMPARE(installed.checkpointModels.size(), size_t(1));
-    NIBBLER_COMPARE(installed.models.files, 2);
-    NIBBLER_COMPARE(installed.models.bytesTotal,
-                    static_cast<int64_t>(kDraft.size() + kNewShard.size()));
-    NIBBLER_VERIFY(!installed.modelsComplete());
-    NIBBLER_VERIFY(!installed.ready());
-    NIBBLER_VERIFY(!controller.canStart());
-
-    // The other checkpoint, or one the manifest never offered: no job.
-    NIBBLER_VERIFY(!controller.installModels(source, "old"));
-    NIBBLER_VERIFY(!controller.installModels(source, "nvidia"));
-    NIBBLER_VERIFY(!controller.installing());
-
-    const ModelInstallResult fresh = installAndWait(controller, source, "new");
-    NIBBLER_VERIFY(fresh.ok);
-    NIBBLER_COMPARE(fresh.kept, 1);
-    NIBBLER_COMPARE(installed.checkpoint, std::string("new"));
-    NIBBLER_VERIFY(installed.ready());
-    NIBBLER_VERIFY(controller.canStart());
-    NIBBLER_VERIFY(Paths::isFile(root + "/models/q/model-00001-of-00001.safetensors"));
-    NIBBLER_VERIFY(!Paths::isFile(root + "/models/q/model-00001-of-00002.safetensors"));
-
-    // Without a checkpoint named, the job is the installation's own.
-    const ModelInstallResult again = installAndWait(controller, std::string(), std::string());
-    NIBBLER_VERIFY(again.ok);
-    NIBBLER_COMPARE(again.kept, 2);
-}
-
-// The side file, settings.json's w4: on (left out), it is one of the
-// files the model needs, downloaded and checked with them; off, the model
-// is in place without it, a copy there stays, and the next job neither
-// fetches nor forgets it; on again, it is needed once more.
-NIBBLER_TEST_CASE(theSideFileIsNeededOnlyWhileItIsWanted)
-{
-    TempDir dir("nibbler-controller");
-    SettingsManager settings(dir.path() + "/settings.db");
-    const std::string root = dir.path() + "/Nibbler";
-    settings.server()->setInstallFolder(root);
-    writeProgramWithCheckpoints(root);
-    const std::string side = "the dense layers in four bits";
-    {
-        std::string manifest;
-        Paths::readFile(root + "/models.json", &manifest);
-        manifest.replace(manifest.find("], \"checkpoints\""), 1,
-                         ", " + entryFor("w4", "dense-nvfp4.safetensors", side) + "]");
-        writeFile(root + "/models.json", manifest);
+    Fixture f;
+    ServerController& c = *f.controller;
+    const auto takes = [&](double gib) {
+        FakeInstallation::write(f.fake.layout.kernelsDir() + "/first/fake.json",
+                                Json({ { "fixedGib", gib }, { "poolGib", 0.0 } }).dump());
+    };
+    const auto pass = [](int ms) { waitFor([] { return false; }, ms); };
+    NIBBLER_VERIFY(waitFor([&] { return c.plan("first") != nullptr; }));
+    setSwitch("FAKE_NIBBLER_STOP_MS", "4000");
+    double answer = 10;
+    for (const bool fromHere : { true, false }) {
+        c.load("second");
+        NIBBLER_VERIFY(f.loaded("second"));
+        pass(500);
+        takes(++answer);
+        const int pid = c.status().pid;
+        NIBBLER_VERIFY(pid != 0);
+        if (fromHere) {
+            c.stop();
+        } else {
+#ifdef _WIN32
+            const HANDLE stop = OpenEventW(EVENT_MODIFY_STATE, FALSE,
+                                           (L"Local\\nibbler-stop-" + std::to_wstring(pid)).c_str());
+            NIBBLER_VERIFY(stop && SetEvent(stop));
+            CloseHandle(stop);
+#else
+            NIBBLER_VERIFY(::kill(pid, SIGTERM) == 0);
+#endif
+            NIBBLER_VERIFY(waitFor([&] { return !c.stats().reachable; }));
+        }
+        pass(500);
+        NIBBLER_VERIFY(c.serverActive());
+        takes(++answer);
+        NIBBLER_VERIFY(waitFor([&] { return !c.serverActive(); }));
+        NIBBLER_VERIFY(waitFor([&] { return c.plan("first") && c.plan("first")->device() == answer * ServerMemory::kGiB; }));
     }
-    const std::string source = dir.path() + "/Downloads";
-    writeFile(source + "/model-00001-of-00001.safetensors", kNewShard);
-    writeFile(source + "/draft.safetensors", kDraft);
+    clearSwitches();
+}
 
-    ServerController controller(settings.server());
-    const ServerController::Installation& installed = controller.installation();
-    NIBBLER_VERIFY(installed.hasSideFile());
-    NIBBLER_VERIFY(installed.sideFileWanted());
-    NIBBLER_COMPARE(installed.sideFileBytes(), static_cast<int64_t>(side.size()));
-    NIBBLER_COMPARE(installed.models.files, 3);
-    NIBBLER_COMPARE(installed.models.bytesTotal,
-                    static_cast<int64_t>(kDraft.size() + kNewShard.size() + side.size()));
-    NIBBLER_COMPARE(installed.modelsFor("old").files, 3);
-    NIBBLER_COMPARE(installed.sideFile.files, 1);
-    NIBBLER_COMPARE(installed.sideFile.present, 0);
-
-    // Off, before any job: settings.json says so, and the model's files
-    // are those without it.
+NIBBLER_TEST_CASE(settingsThatCannotBeReadAreNotWrittenOver)
+{
+    Fixture f;
+    ServerController& c = *f.controller;
+    FakeInstallation::write(f.fake.layout.settingsFile(), "{ \"port\": ");
+    c.reinspect();
+    NIBBLER_VERIFY(!c.settingsError().empty());
+    NIBBLER_VERIFY(!c.canStart());
     std::string error;
-    NIBBLER_VERIFY(controller.setSideFileWanted(false, &error));
+    NIBBLER_VERIFY(!c.saveSettings({}, &error));
+    NIBBLER_VERIFY(contains(error, "settings.json"));
+    NIBBLER_COMPARE(textOf(f.fake.layout.settingsFile()), std::string("{ \"port\": "));
+}
+
+// ---- a model's files ----
+
+NIBBLER_TEST_CASE(aModelIsDownloadedAndEntered)
+{
+    Fixture f;
+    addThird(f.fake);
+    f.controller->reinspect();
+    ServerController& c = *f.controller;
+    const Request request { .kernel = "third", .parts = { "side" } };
+    NIBBLER_COMPARE(c.placesFor(request).size(), 2u);
+    NIBBLER_VERIFY(!c.inspectModel(request).complete());
+    NIBBLER_VERIFY(f.install(request).ok);
+    NIBBLER_COMPARE(f.result.downloaded, 3);
+    NIBBLER_VERIFY(c.inspectModel(request).complete());
+    const ModelEntry* entry = c.settings().model("third");
+    NIBBLER_VERIFY(entry != nullptr);
+    NIBBLER_COMPARE(entry->kernel, std::string("third"));
+    NIBBLER_VERIFY(ServerLayout::same(entry->dir, f.fake.layout.modelsDir() + "/third-model"));
+    // The part's own option names its file, and what goes with it is set.
+    NIBBLER_COMPARE(entry->options.size(), 2u);
+    NIBBLER_VERIFY(ServerLayout::same(entry->options.at("side"), f.fake.layout.modelsDir() + "/third-side/side.bin"));
+    NIBBLER_COMPARE(entry->options.at("quick"), std::string("on"));
+    NIBBLER_COMPARE(textOf(entry->options.at("side")), FakeInstallation::weights("side.bin"));
+    // In the file too.
+    NIBBLER_VERIFY(contains(textOf(f.fake.layout.settingsFile()), "third-model"));
+}
+
+NIBBLER_TEST_CASE(aPartIsAddedLater)
+{
+    Fixture f;
+    addThird(f.fake);
+    f.controller->reinspect();
+    ServerController& c = *f.controller;
+    // The user's folder, as it is.
+    const std::string folder = f.fake.addModelFolder("third files");
+    NIBBLER_VERIFY(f.install({ .kernel = "third", .folder = folder }).ok);
+    NIBBLER_COMPARE(f.result.kept, 2);
+    const auto options = [&]() -> const std::map<std::string, std::string>& { return c.settings().model("third")->options; };
+    NIBBLER_COMPARE(c.settings().model("third")->dir, folder);
+    NIBBLER_VERIFY((options() == std::map<std::string, std::string> { { "plain", "on" } }));
+    // Its own choice stays through a check of the files.
+    ServerSettings settings = c.settings();
+    settings.model("third")->options["quick"] = "off";
+    NIBBLER_VERIFY(c.saveSettings(settings));
+    NIBBLER_VERIFY(f.install({ .kernel = "third", .model = "third" }).ok);
+    NIBBLER_COMPARE(options().at("quick"), std::string("off"));
+    NIBBLER_COMPARE(c.settings().models.size(), 3u);
+    NIBBLER_VERIFY(f.install({ .kernel = "third", .model = "third", .parts = { "side" } }).ok);
+    NIBBLER_COMPARE(options().at("quick"), std::string("on"));
+    NIBBLER_VERIFY(!options().contains("plain"));
+    NIBBLER_COMPARE(c.settings().models.size(), 3u);
+}
+
+NIBBLER_TEST_CASE(aUsersFileIsReplacedOnlyWithLeave)
+{
+    Fixture f;
+    addThird(f.fake);
+    f.controller->reinspect();
+    const std::string folder = f.fake.addModelFolder("third files");
+    FakeInstallation::write(folder + "/config.json", "another one");
+    Request request { .kernel = "third", .folder = folder };
+    NIBBLER_VERIFY(!f.install(request).ok);
+    NIBBLER_COMPARE(f.result.differing.size(), 1u);
+    NIBBLER_COMPARE(textOf(folder + "/config.json"), std::string("another one"));
+    NIBBLER_VERIFY(!f.controller->settings().model("third"));
+    request.mayReplace = true;
+    NIBBLER_VERIFY(f.install(request).ok);
+    NIBBLER_COMPARE(textOf(folder + "/config.json"), FakeInstallation::weights("config.json"));
+    NIBBLER_VERIFY(f.controller->settings().model("third") != nullptr);
+}
+
+NIBBLER_TEST_CASE(aFolderIsTakenAsItIs)
+{
+    Fixture f;
+    addThird(f.fake);
+    f.controller->reinspect();
+    ServerController& c = *f.controller;
+    // One with a file of the model is it; another gets a folder in it.
+    const std::string has = f.fake.addModelFolder("mine");
+    NIBBLER_COMPARE(c.modelFolderFor(has, "third"), has);
+    const std::string empty = ServerLayout::normalized(f.fake.dir.path() + "/empty");
+    Paths::makePath(empty);
+    NIBBLER_COMPARE(c.modelFolderFor(empty, "third"), empty + "/Third-model");
+    // A part beside it is taken with it.
+    FakeInstallation::write(f.fake.dir.path() + "/third-side/side.bin", FakeInstallation::weights("side.bin"));
+    FakeInstallation::write(has + "/weights.bin", "of another size");
+    std::string error;
+    NIBBLER_VERIFY(c.addModel({ .kernel = "third", .folder = has }, &error));
     NIBBLER_COMPARE(error, std::string());
-    NIBBLER_VERIFY(!installed.sideFileWanted());
-    NIBBLER_VERIFY(!ServerInstallation::readSettings(controller.layout()).w4);
-    std::string text;
-    Paths::readFile(root + "/settings.json", &text);
-    NIBBLER_VERIFY(text.find("\"w4\": false") != std::string::npos);
-    NIBBLER_COMPARE(installed.models.files, 2);
-    NIBBLER_COMPARE(installed.models.bytesTotal, static_cast<int64_t>(kDraft.size() + kNewShard.size()));
-    NIBBLER_COMPARE(installed.modelsFor("old").files, 2);
-    // Still known, for the setup to offer it.
-    NIBBLER_VERIFY(installed.hasSideFile());
-    NIBBLER_COMPARE(installed.sideFileBytes(), static_cast<int64_t>(side.size()));
-
-    const ModelInstallResult first = installAndWait(controller, source, "new");
-    NIBBLER_VERIFY(first.ok);
-    NIBBLER_COMPARE(first.downloaded, 0);
-    NIBBLER_VERIFY(installed.modelsComplete());
-    NIBBLER_VERIFY(installed.ready());
-    NIBBLER_VERIFY(!Paths::isFile(root + "/models/w4/dense-nvfp4.safetensors"));
-
-    // On: needed again, so the model is no longer in place.
-    NIBBLER_VERIFY(controller.setSideFileWanted(true, &error));
-    NIBBLER_VERIFY(installed.sideFileWanted());
-    Paths::readFile(root + "/settings.json", &text);
-    NIBBLER_VERIFY(text.find("\"w4\"") == std::string::npos);
-    NIBBLER_COMPARE(installed.models.files, 3);
-    NIBBLER_VERIFY(!installed.modelsComplete());
-    NIBBLER_VERIFY(!controller.canStart());
-
-    // Its file from a folder: the model is in place with it.
-    writeFile(source + "/dense-nvfp4.safetensors", side);
-    const ModelInstallResult withIt = installAndWait(controller, source, std::string());
-    NIBBLER_VERIFY(withIt.ok);
-    NIBBLER_COMPARE(withIt.kept, 2);
-    NIBBLER_VERIFY(installed.modelsComplete());
-    NIBBLER_COMPARE(installed.sideFile.trusted, 1);
-
-    // Off again through the settings' save: the file stays, and so does
-    // the cache's word on it after a job.
-    ServerSettings off = installed.settings;
-    off.w4 = false;
-    NIBBLER_VERIFY(controller.saveSettings(off, &error));
-    NIBBLER_COMPARE(installed.models.files, 2);
-    NIBBLER_VERIFY(installed.modelsComplete());
-    const ModelInstallResult offJob = installAndWait(controller, std::string(), std::string());
-    NIBBLER_VERIFY(offJob.ok);
-    NIBBLER_VERIFY(Paths::isFile(root + "/models/w4/dense-nvfp4.safetensors"));
-    NIBBLER_COMPARE(installed.sideFile.trusted, 1);
-    // On once more: the copy there, still vouched for, is the model's at
-    // once.
-    NIBBLER_VERIFY(controller.setSideFileWanted(true, &error));
-    NIBBLER_VERIFY(installed.modelsComplete());
-    NIBBLER_COMPARE(installed.models.trusted, 3);
-
-    // The placeholder program has not said what it takes: until it has,
-    // the switch counts as one it obeys.
-    NIBBLER_VERIFY(controller.sideFileSwitchSupported());
+    const ModelEntry* entry = c.settings().model("third");
+    NIBBLER_VERIFY(entry && entry->dir == has);
+    NIBBLER_VERIFY(entry->options.contains("side"));
+    NIBBLER_VERIFY(c.remove({ .kernel = "third", .model = "third" }));
+    NIBBLER_VERIFY(!c.settings().model("third"));
+    NIBBLER_VERIFY(Paths::isFile(has + "/config.json"));
 }
 
-// The memory the model takes: asked of a server with the dry run once it
-// is installed and its model in place, the answer kept -- a plan that
-// fits, and one that says why not.
-NIBBLER_TEST_CASE(theMemoryPlanIsAskedOfTheServer)
+NIBBLER_TEST_CASE(removingTheDefaultLeavesAnother)
 {
-    TempDir dir("nibbler-controller");
-    SettingsManager settings(dir.path() + "/settings.db");
-    const std::string root = dir.path() + "/Nibbler";
-    settings.server()->setInstallFolder(root);
-    writeProgram(root);
-    // The stand-in server in the placeholder's place.
-    std::error_code copied;
-    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(root + "/bin/nibbler.exe"),
-                               std::filesystem::copy_options::overwrite_existing, copied);
-    NIBBLER_VERIFY(!copied);
-    const std::string source = dir.path() + "/Old install";
-    writeFile(source + "/models/test/weights.bin", kWeights);
-
-    ServerController controller(settings.server());
-    // Not ready yet: nothing asked.
-    controller.checkMemory();
-    NIBBLER_VERIFY(!controller.memoryCheckRunning());
-    NIBBLER_VERIFY(installAndWait(controller, source, std::string()).ok);
-    NIBBLER_VERIFY(controller.installation().ready());
-    // Its options come from a thread.
-    NIBBLER_VERIFY(waitFor([&] { return controller.serverOptions().known; }));
-    NIBBLER_VERIFY(controller.serverOptions().supports("--plan"));
-
-    int checks = 0;
-    ScopedConnection connection = controller.memoryChecked.connect([&checks] { ++checks; });
-    controller.checkMemory();
-    NIBBLER_VERIFY(controller.memoryCheckRunning());
-    NIBBLER_VERIFY(waitFor([&] { return !controller.memoryCheckRunning(); }));
-    NIBBLER_COMPARE(checks, 2);
-    NIBBLER_VERIFY(controller.memoryPlan().has_value());
-    NIBBLER_VERIFY(controller.memoryPlan()->ok);
-    // With the saved settings: 8 slots, 1 GiB of cache each in the stand-in.
-    NIBBLER_COMPARE(controller.memoryPlan()->kvGib, 8.0);
-
-    SetEnvironmentVariableW(L"FAKE_NIBBLER_PLAN",
-                            L"{\"format\":1,\"ok\":false,\"error\":\"not enough free memory (RAM) for the model\"}");
-    controller.checkMemory();
-    NIBBLER_VERIFY(waitFor([&] { return !controller.memoryCheckRunning(); }));
-    SetEnvironmentVariableW(L"FAKE_NIBBLER_PLAN", nullptr);
-    NIBBLER_VERIFY(controller.memoryPlan().has_value());
-    NIBBLER_VERIFY(!controller.memoryPlan()->ok);
-    NIBBLER_COMPARE(controller.memoryPlan()->error, std::string("Not enough free memory (RAM) for the model."));
+    Fixture f;
+    ServerSettings settings = f.controller->settings();
+    settings.defaultModel = "second";
+    NIBBLER_VERIFY(f.controller->saveSettings(settings));
+    NIBBLER_VERIFY(f.controller->remove({ .kernel = "second", .model = "second" }));
+    NIBBLER_COMPARE(f.controller->settings().defaultModel, std::string());
+    NIBBLER_COMPARE(f.controller->settings().defaultName(), std::string("first"));
 }
 
-// A PC with 64 GB: the PC check's row of the memory for Windows is judged
-// by the installed server's dry run of the settings for 64 GB (the tables
-// in the share), with the server's share range, before the check is
-// through. Other PCs keep the check's own row, at once.
-NIBBLER_TEST_CASE(aPcWith64GbIsJudgedByTheServersPlan)
+// ---- the server ----
+
+NIBBLER_TEST_CASE(itStartsWithTheDefaultModel)
 {
-    TempDir dir("nibbler-controller");
-    SettingsManager settings(dir.path() + "/settings.db");
-    const std::string root = dir.path() + "/Nibbler";
-    settings.server()->setInstallFolder(root);
-    writeProgram(root);
-    std::error_code copied;
-    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(root + "/bin/nibbler.exe"),
-                               std::filesystem::copy_options::overwrite_existing, copied);
-    NIBBLER_VERIFY(!copied);
-    const std::string source = dir.path() + "/Old install";
-    writeFile(source + "/models/test/weights.bin", kWeights);
-
-    ServerController controller(settings.server());
-    NIBBLER_VERIFY(installAndWait(controller, source, std::string()).ok);
-    NIBBLER_VERIFY(waitFor([&] { return controller.serverOptions().known; }));
-    NIBBLER_VERIFY(controller.serverOptions().supports("--tables-gpu"));
-
-    const auto made = [](const char* id, PcCheckItem::Status status, const std::string& value) {
-        PcCheckItem item;
-        item.id = id;
-        item.name = id;
-        item.status = status;
-        item.value = value;
-        return item;
-    };
-    using Status = PcCheckItem::Status;
-    const std::vector<PcCheckItem> big = { made("memory", Status::Ok, "128.0 GB installed (needs 120 GB)"),
-                                           made("gpuShare", Status::Ok, "64.0 GB"),
-                                           made("windowsMemory", Status::Ok, "the check's own") };
-    controller.setPcCheck(big);
-    NIBBLER_VERIFY(!controller.pcCheckRunning());
-    NIBBLER_COMPARE(controller.pcCheck().back().value, std::string("the check's own"));
-
-    std::vector<PcCheckItem> small = big;
-    small[0] = made("memory", Status::Warning, "64.0 GB installed (needs 120 GB; 64 GB is experimental)");
-    int signals = 0;
-    ScopedConnection connection = controller.pcChecked.connect([&signals] { ++signals; });
-    controller.setPcCheck(small);
-    NIBBLER_VERIFY(controller.pcCheckRunning());
-    NIBBLER_VERIFY(waitFor([&] { return !controller.pcCheckRunning(); }));
-    NIBBLER_COMPARE(signals, 1);
-    const PcCheckItem& row = controller.pcCheck().back();
-    std::cout << "   64 GB, the stand-in's plan: " << row.value << '\n';
-    NIBBLER_COMPARE(row.id, std::string("windowsMemory"));
-    NIBBLER_COMPARE(static_cast<int>(row.status), static_cast<int>(Status::Ok));
-    // Asked with --tables-gpu: the stand-in names the tables on the GPU.
-    NIBBLER_VERIFY(row.value.find("its lookup tables in the GPU share (the server's plan)") != std::string::npos);
-    NIBBLER_VERIFY(row.value.find("keeps about 0.8 GB there") != std::string::npos);
-
-    // The server's range for a 32 GB share on such a PC.
-    SetEnvironmentVariableW(
-        L"FAKE_NIBBLER_PLAN",
-        L"{\"format\":1,\"ok\":true,\"error\":\"\",\"system\":{\"gpuShare\":34359738368,\"sharedGpuMemory\":"
-        L"16492674416,\"ramTotal\":32963873177,\"ramFree\":25769803776,\"ramInstalled\":68719476736},\"need\":"
-        L"{\"device\":48157949542,\"pinned\":794568949},\"plan\":{\"kvGib\":1,\"snapshots\":8},\"advice\":"
-        L"{\"minShareGb\":48,\"maxShareGb\":53,\"text\":\"\"}}");
-    controller.setPcCheck(small);
-    NIBBLER_VERIFY(waitFor([&] { return !controller.pcCheckRunning(); }));
-    SetEnvironmentVariableW(L"FAKE_NIBBLER_PLAN", nullptr);
-    const PcCheckItem& tooSmall = controller.pcCheck().back();
-    std::cout << "   32 GB share: " << tooSmall.fix << '\n';
-    NIBBLER_COMPARE(static_cast<int>(tooSmall.status), static_cast<int>(Status::Warning));
-    // The server's 53 held to the 48 GB the NVIDIA app gives a PC with 64.
-    NIBBLER_VERIFY(tooSmall.fix.find("at least 48 GB (at most 48 GB") != std::string::npos);
+    Fixture f;
+    ServerController& c = *f.controller;
+    NIBBLER_VERIFY(!c.serving() && c.canToggle());
+    c.toggle();
+    NIBBLER_VERIFY(c.serving());
+    NIBBLER_VERIFY(f.loaded("first"));
+    NIBBLER_COMPARE(c.loadedTitles(), std::string("First model"));
+    NIBBLER_COMPARE(c.endpoint().port, c.settings().port);
+    NIBBLER_VERIFY(c.loadedModel("routes") != nullptr);
+    NIBBLER_VERIFY(!c.loadedModel("pictures"));
+    c.toggle();
+    NIBBLER_VERIFY(waitFor([&] { return !c.serverActive(); }));
+    NIBBLER_VERIFY(c.currentModel() == nullptr);
 }
 
-// Beside a running server -- the stand-in on the installation's port,
-// taken on as one started by hand -- the setup's plan and the 64 GB PC
-// check's are asked with that port, and taken where the server counted
-// the running one as stopped; where it did not (an older server, Linux's),
-// none is taken: the setup's card goes without, the PC check keeps its
-// own row.
-NIBBLER_TEST_CASE(besideARunningServerAPlanIsTakenWhereTheServerCountsIt)
+NIBBLER_TEST_CASE(aModelIsLoadedIntoAStoppedServer)
 {
-    const int port = nibbler::test::freePort();
-    NIBBLER_VERIFY(port > 0);
-    TempDir dir("nibbler-controller");
-    SettingsManager settings(dir.path() + "/settings.db");
-    const std::string root = dir.path() + "/Nibbler";
-    settings.server()->setInstallFolder(root);
-    writeProgram(root);
-    writeFile(root + "/settings.json", "{\"port\": " + std::to_string(port) + "}");
-    std::error_code copied;
-    std::filesystem::copy_file(Paths::toFsPath(FAKE_NIBBLER_EXE), Paths::toFsPath(root + "/bin/nibbler.exe"),
-                               std::filesystem::copy_options::overwrite_existing, copied);
-    NIBBLER_VERIFY(!copied);
-    const std::string source = dir.path() + "/Old install";
-    writeFile(source + "/models/test/weights.bin", kWeights);
-
-    ServerController controller(settings.server());
-    NIBBLER_VERIFY(installAndWait(controller, source, std::string()).ok);
-    NIBBLER_VERIFY(waitFor([&] { return controller.serverOptions().known; }));
-    const std::string log = dir.path() + "/plans.log";
-    SetEnvironmentVariableW(L"FAKE_NIBBLER_PLAN_LOG", toWide(log).c_str());
-
-    nibbler::test::RunningStandIn server(root + "/bin/nibbler.exe", port, root + "/models");
-    NIBBLER_VERIFY(server.pid != 0);
-    NIBBLER_VERIFY(waitFor([&] {
-        controller.refresh();
-        return controller.status().state == ServerState::Running;
-    }));
-    NIBBLER_COMPARE(controller.servingPort(), port);
-
-    const auto made = [](const char* id, PcCheckItem::Status status, const std::string& value) {
-        PcCheckItem item;
-        item.id = id;
-        item.name = id;
-        item.status = status;
-        item.value = value;
-        return item;
-    };
-    using Status = PcCheckItem::Status;
-    const std::vector<PcCheckItem> small = {
-        made("memory", Status::Warning, "64.0 GB installed (needs 120 GB; 64 GB is experimental)"),
-        made("gpuShare", Status::Ok, "48.0 GB"), made("windowsMemory", Status::Ok, "the check's own")
-    };
-
-    // Counted as stopped: both plans taken.
-    const std::wstring counted = std::to_wstring(port) + L":pid=" + std::to_wstring(server.pid);
-    SetEnvironmentVariableW(L"FAKE_NIBBLER_RUNNING", counted.c_str());
-    controller.checkMemory();
-    NIBBLER_VERIFY(controller.memoryCheckRunning());
-    NIBBLER_VERIFY(waitFor([&] { return !controller.memoryCheckRunning(); }));
-    NIBBLER_VERIFY(controller.memoryPlan().has_value());
-    NIBBLER_VERIFY(controller.memoryPlan()->runningCounted);
-    NIBBLER_COMPARE(controller.memoryPlan()->runningPid, server.pid);
-    controller.setPcCheck(small);
-    NIBBLER_VERIFY(controller.pcCheckRunning());
-    NIBBLER_VERIFY(waitFor([&] { return !controller.pcCheckRunning(); }));
-    std::cout << "   counted: " << controller.pcCheck().back().value << '\n';
-    NIBBLER_VERIFY(controller.pcCheck().back().value.find("(the server's plan)") != std::string::npos);
-
-    // Found, not counted: neither taken.
-    const std::wstring uncounted = std::to_wstring(port) + L":uncounted:pid=" + std::to_wstring(server.pid);
-    SetEnvironmentVariableW(L"FAKE_NIBBLER_RUNNING", uncounted.c_str());
-    controller.checkMemory();
-    NIBBLER_VERIFY(controller.memoryCheckRunning());
-    NIBBLER_VERIFY(waitFor([&] { return !controller.memoryCheckRunning(); }));
-    NIBBLER_VERIFY(!controller.memoryPlan().has_value());
-    controller.setPcCheck(small);
-    NIBBLER_VERIFY(waitFor([&] { return !controller.pcCheckRunning(); }));
-    NIBBLER_COMPARE(controller.pcCheck().back().value, std::string("the check's own"));
-    SetEnvironmentVariableW(L"FAKE_NIBBLER_RUNNING", nullptr);
-    SetEnvironmentVariableW(L"FAKE_NIBBLER_PLAN_LOG", nullptr);
-
-    // Every plan with the running server's port.
-    std::string lines;
-    NIBBLER_VERIFY(Paths::readFile(log, &lines));
-    int asked = 0;
-    std::istringstream in(lines);
-    for (std::string line; std::getline(in, line);) {
-        if (line.empty())
-            continue;
-        ++asked;
-        NIBBLER_VERIFY(line.find("--port [" + std::to_string(port) + "]") != std::string::npos);
-    }
-    NIBBLER_COMPARE(asked, 4);
-
-    controller.stop();
-    waitFor([&] { return controller.status().state == ServerState::Stopped; }, 10000);
+    Fixture f;
+    ServerController& c = *f.controller;
+    c.load("second");
+    NIBBLER_VERIFY(f.loaded("second"));
+    NIBBLER_COMPARE(c.loadedTitles(), std::string("Second model"));
+    // Never the default one before it.
+    NIBBLER_VERIFY(!contains(f.fake.logText(), "loaded first"));
+    // The other takes its place.
+    c.load("first");
+    NIBBLER_COMPARE(c.modelBusy(), std::string("first"));
+    NIBBLER_VERIFY(!c.canLoad());
+    NIBBLER_VERIFY(f.loaded("first"));
+    NIBBLER_COMPARE(c.loadedTitles(), std::string("First model"));
+    c.unload("first");
+    NIBBLER_VERIFY(waitFor([&] { return c.modelBusy().empty() && c.loadedModels().empty(); }));
+    // Idle, the button loads again.
+    NIBBLER_VERIFY(c.running() && !c.serving() && c.canToggle());
 }
 
-// Until the server has said what it takes, its version tells the
-// generation: after 0.4.8 the newer defaults, which settings.json is read
-// for (kv8 on where it leaves the key out); up to 0.4.8 the older ones.
-NIBBLER_TEST_CASE(theServersVersionTellsItsDefaultsUntilItAnswers)
+NIBBLER_TEST_CASE(severalModelsAreKeptThroughARestart)
 {
-    for (const char* version : { "0.4.8", "0.4.9" }) {
-        NIBBLER_DATA_ROW(version);
-        TempDir dir("nibbler-controller");
-        SettingsManager settings(dir.path() + "/settings.db");
-        const std::string root = dir.path() + "/Nibbler";
-        settings.server()->setInstallFolder(root);
-        writeProgram(root);
-        writeFile(root + "/package.json", std::string(R"({"version": ")") + version + R"(", "commit": "abc1234"})");
-        writeFile(root + "/settings.json", R"({"copyWide": 0})");
-        ServerController controller(settings.server());
-        const bool newer = std::string(version) == "0.4.9";
-        // The placeholder answers no --help: unknown.
-        NIBBLER_VERIFY(!controller.serverOptions().known);
-        NIBBLER_COMPARE(controller.serverHasNewDefaults(), newer);
-        const ServerSettings& read = controller.installation().settings;
-        NIBBLER_COMPARE(read.newDefaults, newer);
-        NIBBLER_COMPARE(read.kv8, newer);
-        NIBBLER_COMPARE(read.qsaKey16, newer);
-        NIBBLER_VERIFY(!read.copyWide);
-        // Saved as read: the file says the same.
-        NIBBLER_VERIFY(controller.saveSettings(read));
-        std::string text;
-        Paths::readFile(root + "/settings.json", &text);
-        NIBBLER_VERIFY(text.find("\"copyWide\": 0") != std::string::npos);
-        NIBBLER_VERIFY(text.find("kv8") == std::string::npos);
-    }
+    Fixture f;
+    ServerController& c = *f.controller;
+    ServerSettings settings = c.settings();
+    settings.sideBySide = true;
+    NIBBLER_VERIFY(c.saveSettings(settings));
+    NIBBLER_VERIFY(f.start());
+    NIBBLER_VERIFY(f.loaded("first"));
+    c.load("second");
+    NIBBLER_VERIFY(f.loaded("second"));
+    NIBBLER_COMPARE(c.loadedModels().size(), 2u);
+    NIBBLER_COMPARE(c.loadedTitles(), std::string("First model, Second model"));
+
+    // Changed: the server is told on the user's word, and has both again.
+    NIBBLER_VERIFY(!c.restartNeeded());
+    settings.model("first")->options["effort"] = "high";
+    NIBBLER_VERIFY(c.saveSettings(settings));
+    NIBBLER_VERIFY(c.restartNeeded());
+    const int before = c.status().pid;
+    c.restart();
+    NIBBLER_VERIFY(c.restarting());
+    NIBBLER_VERIFY(waitFor([&] { return c.running() && c.status().pid != before; }));
+    NIBBLER_VERIFY(!c.restartNeeded());
+    NIBBLER_VERIFY(f.loaded("first"));
+    NIBBLER_VERIFY(f.loaded("second"));
 }
+
+NIBBLER_TEST_CASE(aModelEnteredSinceTheStartIsLoaded)
+{
+    Fixture f;
+    ServerController& c = *f.controller;
+    NIBBLER_VERIFY(f.start());
+    NIBBLER_VERIFY(f.loaded("first"));
+    ServerSettings settings = c.settings();
+    settings.models.push_back({ .name = "late", .dir = settings.models[1].dir, .kernel = "second" });
+    NIBBLER_VERIFY(c.saveSettings(settings));
+    NIBBLER_VERIFY(!c.model("late"));
+    c.load("late");
+    NIBBLER_VERIFY(f.loaded("late"));
+}
+
+NIBBLER_TEST_CASE(aFailureIsToldInTheServersWords)
+{
+    Fixture f;
+    ServerController& c = *f.controller;
+    ServerSettings settings = c.settings();
+    std::filesystem::remove_all(Paths::toFsPath(settings.model("second")->dir));
+    NIBBLER_VERIFY(f.start());
+    NIBBLER_VERIFY(f.loaded("first"));
+    c.load("second");
+    NIBBLER_VERIFY(waitFor([&] { return c.modelBusy().empty() && !c.modelError("second").empty(); }));
+    NIBBLER_VERIFY(c.anyModelError());
+    // Forgotten with the next try.
+    c.load("first");
+    NIBBLER_COMPARE(c.modelError("first"), std::string());
+}
+
+NIBBLER_TEST_CASE(aRunningServerIsTakenOn)
+{
+    Fixture f;
+    const int pid = f.fake.launchElsewhere();
+    NIBBLER_VERIFY(pid > 0);
+    NIBBLER_VERIFY(answersHealth(f.controller->settings().port));
+    f.controller->refresh();
+    NIBBLER_VERIFY(waitFor([&] { return f.controller->running(); }));
+    NIBBLER_COMPARE(f.controller->status().pid, pid);
+    NIBBLER_VERIFY(f.loaded("first"));
+    // The application's end leaves it, another application takes it on.
+    f.controller->shutdown();
+    f.controller = std::make_unique<ServerController>(f.settings.server());
+    NIBBLER_VERIFY(isAlive(pid));
+    f.controller->refresh();
+    NIBBLER_VERIFY(waitFor([&] { return f.controller->running(); }));
+    NIBBLER_VERIFY(f.stop());
+    NIBBLER_VERIFY(waitGone(pid, 10000));
+}
+
+// ---- the package ----
+
+NIBBLER_TEST_CASE(thePackageIsInstalledFromAFile)
+{
+    Fixture f(false, false);
+    ServerController& c = *f.controller;
+    FakeInstallation source;
+    source.addKernel("first", Json::object(), FakeInstallation::card("first", "First model"));
+    const std::string file = source.package("1.2.0");
+    NIBBLER_VERIFY(!file.empty());
+    NIBBLER_VERIFY(c.installServer(file));
+    NIBBLER_VERIFY(!c.installServer(file));
+    NIBBLER_VERIFY(waitFor([&] { return !c.installing(); }));
+    NIBBLER_COMPARE(f.package.error, std::string());
+    NIBBLER_VERIFY(f.package.ok);
+    NIBBLER_COMPARE(c.installed().version, std::string("1.2.0"));
+    NIBBLER_VERIFY(waitFor([&] { return c.kernel("first") != nullptr; }));
+    NIBBLER_VERIFY(!c.ready());
+}
+
+NIBBLER_TEST_CASE(anUpdateBringsTheModelsBack)
+{
+    Fixture f;
+    ServerController& c = *f.controller;
+    const std::string file = f.fake.package("1.1.0");
+    c.load("second");
+    NIBBLER_VERIFY(f.loaded("second"));
+    const int before = c.status().pid;
+    NIBBLER_VERIFY(c.installServer(file));
+    NIBBLER_VERIFY(waitFor([&] { return !c.installing() && c.running() && c.status().pid != before; }));
+    NIBBLER_COMPARE(f.package.error, std::string());
+    NIBBLER_COMPARE(c.installed().version, std::string("1.1.0"));
+    NIBBLER_COMPARE(c.settings().models.size(), 2u);
+    NIBBLER_VERIFY(f.loaded("second"));
+    NIBBLER_COMPARE(c.loadedTitles(), std::string("Second model"));
+}
+
+NIBBLER_TEST_CASE(noReleaseIsNoFailure)
+{
+    Fixture f;
+    ServerController& c = *f.controller;
+    c.fetchRelease();
+    NIBBLER_VERIFY(c.releaseFetching());
+    NIBBLER_VERIFY(waitFor([&] { return !c.releaseFetching(); }));
+    NIBBLER_VERIFY(c.releaseChecked() && !c.release() && !c.updateAvailable());
+    NIBBLER_VERIFY(!c.releaseError().empty());
+}
+
+// ---- earlier installations ----
+
+NIBBLER_TEST_CASE(earlierModelsAreTakenOver)
+{
+    Fixture f(false);
+    ServerController& c = *f.controller;
+    f.fake.addKernel("nano5", Json::object(), FakeInstallation::card("nano5", "A model"));
+    FakeInstallation::write(f.fake.layout.root + "/installer/earlier-settings.json", R"({
+      "installations": [ { "kernel": "nano5", "title": "The old server", "windows": "Old", "linux": "Old",
+        "modelDir": "modelDir", "options": {"ctx": "context"}, "values": {}, "zeroIsUnset": [], "negativeIsUnset": [],
+        "onlyWith": {}, "with": {}, "switched": [], "disk": null } ],
+      "host": {"port": "port"}, "name": "alias" })");
+    const std::string model = f.fake.addModelFolder("kept files");
+    const int port = freePort();
+    FakeInstallation::write(f.fake.dir.path() + "/Old/settings.json",
+                            Json { { "modelDir", model }, { "ctx", 8192 }, { "port", port }, { "odd", 1 } }.dump());
+    c.reinspect();
+    NIBBLER_VERIFY(c.earlierFound());
+    NIBBLER_VERIFY(waitFor([&] { return !c.kernelsReading(); }));
+    c.takeOverEarlier();
+    NIBBLER_VERIFY(waitFor([&] { return !c.takingOver(); }));
+    NIBBLER_VERIFY(!c.earlierFound() && c.ready());
+    const ModelEntry& entry = c.settings().models.front();
+    NIBBLER_COMPARE(entry.dir, model);
+    NIBBLER_COMPARE(entry.options.at("context"), std::string("8192"));
+    NIBBLER_COMPARE(c.settings().port, port);
+    NIBBLER_COMPARE(c.earlierNotes().size(), 1u);
+    NIBBLER_VERIFY(contains(c.earlierNotes().front(), "odd"));
+    c.toggle();
+    NIBBLER_VERIFY(f.loaded(entry.name));
+}
+

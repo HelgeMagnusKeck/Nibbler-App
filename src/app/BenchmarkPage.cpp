@@ -10,6 +10,7 @@
 #include "theme/Typography.h"
 #include "ui/Layout.h"
 #include "widgets/CheckBox.h"
+#include "widgets/ComboBox.h"
 #include "widgets/ConsoleView.h"
 #include "widgets/InfoBar.h"
 #include "widgets/Label.h"
@@ -171,7 +172,6 @@ bool charted(BenchmarkGroup group)
 BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
     : Widget(parent)
     , m_controller(controller)
-    , m_kind(controller->kind())
 {
     const NavigationStyle style = navigationStyle();
     const std::vector<BenchmarkTest>& tests = benchmarkTests();
@@ -197,17 +197,29 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
     layout->addWidget(m_scroll, 1);
 
     page->addWidget(PageKit::label(m_page,
-                                   "Coding requests as an agent sends them, run against the server on this "
-                                   "PC one after the other: new code, whole files rewritten, edits, tests "
-                                   "and thinking first, in C++, C# and JavaScript; a file with line numbers, "
-                                   "as agents' read tools show one; prompts of 4K tokens up to the context "
-                                   "length set read; how soon the first token comes; a coding agent's "
-                                   "session, request by request; and up to as many requests at the same "
-                                   "moment as the server takes at once, the same one or different ones.",
+                                   "Requests as a coding agent sends them, run one after the other: new code, "
+                                   "rewrites, edits and tests, long prompts read, an agent's session, and several "
+                                   "requests at once.",
                                    TextStyle::Body, TextRole::Secondary, true));
 
+    {
+        Widget* line = PageKit::row(m_page, 12);
+        line->layout()->addWidget(PageKit::label(line, "Model"), 0, AlignVCenter);
+        m_choice = new ComboBox(line);
+        line->layout()->addWidget(m_choice, 0, AlignVCenter);
+        line->layout()->addWidget(PageKit::stretch(line), 1);
+        page->addWidget(line);
+        m_choice->activated.connect(this, [this](int index) {
+            if (m_run || m_waiting >= 0 || index < 0 || index >= static_cast<int>(m_choices.size()))
+                return;
+            m_loadError.clear();
+            showModel(m_choices[static_cast<size_t>(index)]);
+            refresh();
+        });
+    }
+
     // Its port follows the settings, so refresh() writes it.
-    m_otherHint = PageKit::label(m_page, benchmarkOtherServerHint(m_controller->servingPort()), TextStyle::Body,
+    m_otherHint = PageKit::label(m_page, benchmarkOtherServerHint(m_controller->endpoint().port), TextStyle::Body,
                                  TextRole::Secondary, true);
     page->addWidget(m_otherHint);
 
@@ -367,25 +379,30 @@ BenchmarkPage::BenchmarkPage(ServerController* controller, Widget* parent)
             m_stopping = true;
             m_run->stop();
             refresh();
+        } else if (m_waiting >= 0) {
+            m_waiting = -1;
+            refresh();
         } else {
             start(group);
         }
     };
     for (size_t g = 0; g < m_groups.size(); ++g)
         m_groups[g].button->clicked.connect(this, [press, g] { press(static_cast<int>(g)); });
-    m_info->actionClicked.connect(this, [this] { m_controller->start(); });
-    m_ownRunning = m_controller->status().state == ServerState::Running;
-    m_controller->statusChanged.connect(this, [this](const ServerStatus& status) {
-        // The own server up or down: the probe at once, not at its next
-        // tick, for the context it took (or to drop it).
-        if ((status.state == ServerState::Running) != m_ownRunning) {
-            m_ownRunning = !m_ownRunning;
-            probe();
-        }
+    m_controller->statusChanged.connect(this, [this](const ServerStatus&) {
+        takeUpWaiting();
         refresh();
     });
-    m_controller->installationChanged.connect(this, [this] { refresh(); });
-    m_controller->kindChanged.connect(this, [this] { refresh(); });
+    m_controller->statsUpdated.connect(this, [this](const ServerStats&) {
+        takeUpWaiting();
+        if (!m_run)
+            refresh();
+    });
+    m_controller->modelsChanged.connect(this, [this] {
+        takeUpWaiting();
+        refresh();
+    });
+    m_controller->changed.connect(this, [this] { refresh(); });
+    m_controller->plansChanged.connect(this, [this] { refresh(); });
     m_probeTimer.setInterval(3000);
     m_probeTimer.timeout.connect(this, [this] { probe(); });
     m_probeTimer.start();
@@ -408,12 +425,23 @@ BenchmarkPage::~BenchmarkPage()
 void BenchmarkPage::start(int group)
 {
     const std::vector<BenchmarkTest>& tests = benchmarkTests();
-    m_tests.clear();
+    std::vector<int> picked;
     for (size_t i = 0; i < tests.size(); ++i)
         if (m_rows[i].check->isChecked() && offered(i) && groupIndex(tests[i].group) == group)
-            m_tests.push_back(static_cast<int>(i));
-    if (m_tests.empty() || !serverReady())
+            picked.push_back(static_cast<int>(i));
+    if (picked.empty())
         return;
+    if (!measurable()) {
+        if (!loadable())
+            return;
+        // Loaded first; takeUpWaiting() goes on from there.
+        m_loadError.clear();
+        m_waiting = group;
+        m_controller->load(m_model);
+        refresh();
+        return;
+    }
+    m_tests = std::move(picked);
 
     // A run of its own: the groups it runs start their charts again; what
     // the tests not run gave stays, with their groups' charts.
@@ -445,7 +473,7 @@ void BenchmarkPage::start(int group)
     m_console->clear();
     updateSummary();
 
-    m_run = std::make_unique<BenchmarkRun>(m_controller->servingPort(), m_controller->servingApiKey(), m_tests);
+    m_run = std::make_unique<BenchmarkRun>(m_controller->endpoint(), m_model, m_tests);
     m_timer.start();
     refresh();
 }
@@ -565,13 +593,17 @@ void BenchmarkPage::markStart(int index, double at)
 
 bool BenchmarkPage::offered(size_t index) const
 {
-    const ServerSettings& s = m_controller->installation().settings;
-    // The context asked for, or less where the own server took less (the
-    // Mistral server takes what fits the GPU's memory).
-    int ctx = s.ctx;
-    if (m_reportedContext > 0)
-        ctx = ctx > 0 ? std::min(ctx, m_reportedContext) : m_reportedContext;
-    return benchmarkShown(benchmarkTests()[index], s.slots, ctx);
+    // As loaded, else as planned; another engine is asked everything.
+    int64_t context = 0;
+    int slots = 0;
+    if (const ServerModel* loaded = m_controller->model(m_model); loaded && loaded->context > 0) {
+        context = loaded->context;
+        slots = loaded->slots;
+    } else if (const ModelPlan* plan = m_controller->plan(m_model)) {
+        context = plan->context;
+        slots = plan->slots;
+    }
+    return benchmarkShown(benchmarkTests()[index], slots, static_cast<int>(context));
 }
 
 bool BenchmarkPage::inRun(int group) const
@@ -731,7 +763,7 @@ void BenchmarkPage::showResult(int index)
     row.figure->setTextRole(TextRole::Primary);
     row.figure->setText(figure);
     const bool ownBeside = t.group == BenchmarkGroup::FirstToken || t.group == BenchmarkGroup::Agent;
-    row.peak->setText(ownBeside ? beside : peakOf(r.peak));
+    row.peak->setText(ownBeside ? beside : peakOf(r.peak > 0 ? benchmarkPeak(t, r) : r.peak));
     row.detail->setText(detail);
 }
 
@@ -817,7 +849,7 @@ void BenchmarkPage::updateSummary()
         if (!m_results[i] || m_results[i]->status != BenchmarkResult::Status::Ok)
             continue;
         const size_t g = static_cast<size_t>(groupIndex(tests[i].group));
-        peaks[g] = std::max(peaks[g], m_results[i]->peak);
+        peaks[g] = std::max(peaks[g], benchmarkPeak(tests[i], *m_results[i]));
         const double metric = benchmarkMetric(tests[i], *m_results[i]);
         if (metric < 0 || !averaged(tests[i]))
             continue;
@@ -878,11 +910,40 @@ void BenchmarkPage::showAgentSummary()
     showHeadFigure(g.peak, any ? session : -1.0, 1);
 }
 
-void BenchmarkPage::showKind()
+void BenchmarkPage::refreshModels()
 {
-    if (m_run || m_controller->kind() == m_kind)
+    // Another engine on the port stands in for them all.
+    std::vector<std::string> names;
+    std::vector<std::string> titles;
+    if (m_otherShown) {
+        names.push_back("");
+        titles.push_back("The other server on the port");
+    } else {
+        for (const ModelEntry& entry : m_controller->settings().models) {
+            names.push_back(entry.name);
+            titles.push_back(m_controller->modelTitle(entry.name));
+        }
+    }
+    if (m_run || m_waiting >= 0)
         return;
-    Kept out;
+    if (titles != m_choice->items())
+        m_choice->setItems(titles);
+    m_choices = std::move(names);
+    auto at = std::find(m_choices.begin(), m_choices.end(), m_model);
+    if (at == m_choices.end()) {
+        // The one loaded, else the default.
+        const ServerModel* current = m_controller->currentModel();
+        at = std::find(m_choices.begin(), m_choices.end(), current ? current->id : m_controller->settings().defaultName());
+        showModel(at == m_choices.end() ? std::string() : *at);
+    }
+    m_choice->setCurrentIndex(at == m_choices.end() ? -1 : static_cast<int>(at - m_choices.begin()));
+}
+
+void BenchmarkPage::showModel(const std::string& model)
+{
+    if (m_run || model == m_model)
+        return;
+    Kept& out = m_kept[m_model];
     out.results = m_results;
     out.written = m_written;
     out.tests = m_tests;
@@ -893,16 +954,15 @@ void BenchmarkPage::showKind()
         if (m_groups[g].chart)
             out.charts[g] = m_groups[g].chart->data();
     }
-    m_kept[ServerKinds::indexOf(m_kind)] = std::move(out);
 
-    m_kind = m_controller->kind();
-    std::optional<Kept>& kept = m_kept[ServerKinds::indexOf(m_kind)];
-    if (!kept) {
-        kept.emplace();
-        kept->results.resize(m_results.size());
-        kept->written.resize(m_written.size(), 0);
-        kept->highest.fill(-1.0);
+    m_model = model;
+    if (!m_kept.contains(model)) {
+        Kept& fresh = m_kept[model];
+        fresh.results.resize(m_results.size());
+        fresh.written.resize(m_written.size(), 0);
+        fresh.highest.fill(-1.0);
     }
+    const Kept* kept = &m_kept[model];
     m_results = kept->results;
     m_written = kept->written;
     m_tests = kept->tests;
@@ -926,79 +986,73 @@ void BenchmarkPage::showKind()
     updateSummary();
 }
 
-bool BenchmarkPage::serverReady() const
+bool BenchmarkPage::measurable() const
 {
-    return m_controller->status().state == ServerState::Running || m_otherServer;
+    if (m_otherShown)
+        return true;
+    const ServerModel* its = m_controller->model(m_model);
+    return its && its->state == ServerModel::State::Loaded;
+}
+
+bool BenchmarkPage::loadable() const
+{
+    return !m_model.empty() && m_controller->canLoad();
+}
+
+void BenchmarkPage::takeUpWaiting()
+{
+    if (m_waiting < 0)
+        return;
+    if (measurable()) {
+        start(std::exchange(m_waiting, -1));
+        return;
+    }
+    const ServerStatus& status = m_controller->status();
+    if (status.state == ServerState::Failed)
+        m_loadError = status.error.empty() ? std::string("The server stopped.") : status.error;
+    else if (m_controller->running() && m_controller->modelBusy().empty())
+        m_loadError = m_controller->modelError(m_model);
+    if (!m_loadError.empty())
+        m_waiting = -1;
 }
 
 std::string benchmarkOtherServerHint(int port)
 {
-    // The probe and the run ask 127.0.0.1 at the serving port for /v1/models
-    // and /v1/chat/completions (server/Benchmark.cpp), so any engine there
-    // is measured the same way.
-    return "Tip: the same tests work with another engine. Unload the model here, then start the other "
-           "server on this PC at 127.0.0.1, port " + std::to_string(port) + ", with an OpenAI-compatible API "
-           "(llama.cpp's llama-server, for example). The page notices it within a few seconds, no restart "
-           "needed, and runs the tests against it; the "
-           "API key set under Network is sent along.";
+    // The probe and the run ask 127.0.0.1 at the port for /v1/models and
+    // /v1/chat/completions (server/Benchmark.cpp), so any engine there is
+    // measured the same way.
+    return "Tip: another engine can be measured too. Stop the server here and start the other one on port "
+         + std::to_string(port) + " with an OpenAI-compatible API; the page notices it within a few seconds.";
 }
 
 void BenchmarkPage::probe()
 {
-    // The application's own server is not looked for, but asked once a
-    // start for the context it took (its /props): the Mistral server takes
-    // less than asked where the GPU's memory has no room for more. A run
-    // keeps what was found when it began.
-    const bool own = m_controller->status().state == ServerState::Running;
-    if (own) {
+    if (m_controller->serverActive()) {
         m_otherServer = false;
-        if (!m_contextAsked && !m_probing) {
-            if (m_probe.joinable())
-                m_probe.join();
-            m_contextAsked = true;
-            m_serverContext = 0;
-            m_probing = true;
-            m_probe = std::thread([this, port = m_controller->servingPort(), key = m_controller->servingApiKey()] {
-                m_serverContext = benchmarkServerContext(port, key);
-                m_probing = false;
-                // Shown at once, not at the next tick.
-                postSelf([this] { probe(); });
-            });
-        }
-    } else {
-        m_contextAsked = false;
-        if (!m_run && !m_probing) {
-            if (m_probe.joinable())
-                m_probe.join();
-            m_probing = true;
-            m_probe = std::thread([this, port = m_controller->servingPort(), key = m_controller->servingApiKey()] {
-                m_otherServer = benchmarkServerAnswers(port, key);
-                m_probing = false;
-            });
-        }
+    } else if (!m_run && !m_probing) {
+        if (m_probe.joinable())
+            m_probe.join();
+        m_probing = true;
+        m_probe = std::thread([this, where = m_controller->endpoint()] {
+            m_otherServer = benchmarkServerAnswers(where);
+            m_probing = false;
+        });
     }
-    // The context the own server reported this start, once it answered;
-    // none while it does not run.
-    const int reported = own && m_contextAsked && !m_probing ? m_serverContext.load() : 0;
-    bool changed = reported != m_reportedContext;
-    m_reportedContext = reported;
     // What the last probe found, shown at the next tick.
-    if (m_otherServer != m_otherShown) {
+    if (!m_run && m_otherServer != m_otherShown) {
         m_otherShown = m_otherServer;
-        changed = true;
-    }
-    if (changed)
         refresh();
+    }
 }
 
 void BenchmarkPage::refresh()
 {
-    showKind();
-    const ServerStatus& status = m_controller->status();
-    const bool own = status.state == ServerState::Running;
-    const bool running = own || m_otherServer;
-    const bool active = m_run != nullptr;
-    m_otherHint->setText(benchmarkOtherServerHint(m_controller->servingPort()));
+    refreshModels();
+    const bool waiting = m_waiting >= 0;
+    const bool active = m_run != nullptr || waiting;
+    const bool startable = measurable() || loadable();
+    m_choice->setEnabled(!active && m_choices.size() > 1);
+    m_otherHint->setText(benchmarkOtherServerHint(m_controller->endpoint().port));
 
     for (Row& row : m_rows)
         row.check->setEnabled(!active);
@@ -1030,19 +1084,21 @@ void BenchmarkPage::refresh()
         m_syncing = true;
         m_groups[g].all->setChecked(allPicked);
         m_syncing = false;
-        const bool stops = active && inRun(static_cast<int>(g));
+        const bool stops = waiting ? m_waiting == static_cast<int>(g) : active && inRun(static_cast<int>(g));
         PushButton* button = m_groups[g].button;
-        button->setText(stops ? (m_stopping ? "Stopping" : "Stop") : "Start");
+        button->setText(stops ? (waiting ? "Cancel" : m_stopping ? "Stopping" : "Stop") : "Start");
         // Set only when it changes: a button repaints at every icon set, and
         // this runs ten times a second during a run.
         const char* icon = stops ? ":/nibbler/icons/stop.svg" : ":/nibbler/icons/play.svg";
         if (button->icon().svg != icon)
             button->setIcon(icon);
-        button->setEnabled(stops ? !m_stopping : !active && running && groupPicked);
+        button->setEnabled(stops ? waiting || !m_stopping : !active && startable && groupPicked);
     }
 
     const int total = static_cast<int>(m_tests.size());
-    if (active) {
+    if (waiting) {
+        m_state->setText("");
+    } else if (active) {
         std::string state = m_current >= 0
             ? "Test " + std::to_string(std::min(m_done + 1, total)) + " of " + std::to_string(total) + ": "
                 + tests[static_cast<size_t>(m_current)].name
@@ -1067,26 +1123,25 @@ void BenchmarkPage::refresh()
     // kept for one.
     m_state->setVisible(!m_state->text().empty());
 
-    // Without the model loaded there is nothing to measure.
-    if (!active && !running) {
-        const bool starting = status.state == ServerState::Starting;
-        m_info->setSeverity(InfoBar::Severity::Informational);
-        m_info->setTitle(starting ? "The model is loading" : "The model is not loaded");
-        m_info->setMessage(starting ? "The benchmark can run once it is loaded."
-                                    : "The benchmark runs against the server on this PC: load the model first.");
-        m_info->setAction(!starting && m_controller->canStart() ? "Load the model" : "");
+    const auto say = [this](InfoBar::Severity severity, const std::string& title, const std::string& message) {
+        m_info->setSeverity(severity);
+        m_info->setTitle(title);
+        m_info->setMessage(message);
         m_info->show();
-    } else if (!active && !own) {
-        // Another engine on the port, one the application did not start.
-        m_info->setSeverity(InfoBar::Severity::Informational);
-        m_info->setTitle("Another server answers on port " + std::to_string(m_controller->servingPort()));
-        m_info->setMessage("The benchmark measures it as it is. Without Nibbler's timings its tokens are counted "
-                           "from what it streams.");
-        m_info->setAction("");
-        m_info->show();
-    } else {
+    };
+    using Severity = InfoBar::Severity;
+    if (waiting)
+        say(Severity::Informational, "The model is loading", "The tests start once it is loaded.");
+    else if (!m_loadError.empty())
+        say(Severity::Error, "The model could not be loaded", m_loadError);
+    else if (!active && m_otherShown)
+        say(Severity::Informational, "Another server answers on port " + std::to_string(m_controller->endpoint().port),
+            "It is measured as it is; its tokens are counted from what it streams.");
+    else if (!active && !startable)
+        say(Severity::Informational, "No model to measure",
+            m_controller->ready() ? "The server is busy." : "Add one on the Models page.");
+    else
         m_info->hide();
-    }
 }
 
 } // namespace nibbler

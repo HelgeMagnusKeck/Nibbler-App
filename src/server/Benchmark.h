@@ -3,6 +3,9 @@
 // The benchmark: coding requests as an agent sends them, run against the
 // server on this PC one after the other, and the speeds they give.
 
+#include "ServerApi.h"
+
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -31,8 +34,7 @@ namespace nibbler {
 //   ("     1→"), a colon ("1: ") or a bar ("   1 | "), and as it is --
 //   asked back whole with one name changed, and with only two functions
 //   changed; the answer has no numbers, so the server has to copy the file
-//   past them (the Nibbler server's tools/numbered_replay.py). Judged as
-//   the writing tests are.
+//   past them. Judged as the writing tests are.
 // - Reading: prompts of about 4K, 32K and 128K tokens of source code, each
 //   started with a new mark so no cache answers it. Judged by the speed the
 //   prompt is read at (timings.prompt_per_second).
@@ -92,6 +94,11 @@ struct BenchmarkTest {
     int agentStep = -1;
 };
 
+// The context lengths there is a read for, and the most requests at once.
+inline constexpr std::array<int, 10> kBenchmarkContexts { 4096,   8192,   16384,  32768,  65536,
+                                                          131072, 196608, 262144, 524288, 1048576 };
+inline constexpr int kBenchmarkMostAtOnce = 32;
+
 const std::vector<BenchmarkTest>& benchmarkTests();
 
 // About how many tokens `test`'s prompt takes, a little on the high side:
@@ -123,21 +130,11 @@ bool benchmarkShown(const BenchmarkTest& test, int slots, int ctx = 0);
 // skips a test that does not fit the context the server reports.
 bool benchmarkFits(const BenchmarkTest& test, int ctx);
 
-// The context a request gets, as a server's GET /props says it
-// (default_generation_settings.n_ctx: both Nibbler servers and
-// llama-server have it), from the body of its answer; 0 where it says none.
-int benchmarkPropsContext(const std::string& body);
-
-// That context, asked of the server on 127.0.0.1:`port`; 0 where it does
-// not answer or says none. Blocks for up to `timeoutMs`; call it off the
-// main thread.
-int benchmarkServerContext(int port, const std::string& apiKey, int timeoutMs = 1500);
-
-// Whether a server answers an OpenAI API on 127.0.0.1:`port` (GET
-// /v1/models), Nibbler or another engine: the benchmark can measure one the
-// application did not start and does not know. Blocks for up to
-// `timeoutMs`; call it off the main thread.
-bool benchmarkServerAnswers(int port, const std::string& apiKey, int timeoutMs = 1500);
+// Whether a server answers an OpenAI API there (GET /v1/models), Nibbler or
+// another one: the benchmark can measure one the application did not start
+// and does not know. Blocks for up to `timeoutMs`; call it off the main
+// thread.
+bool benchmarkServerAnswers(const ServerEndpoint& server, int timeoutMs = 1500);
 
 // The sample files the coding tests are about (BenchmarkSamples.cpp).
 namespace BenchmarkSamples {
@@ -185,7 +182,8 @@ struct BenchmarkResult {
     // All requests together: their tokens over the test's time.
     double together = -1.0;
     // The fastest second of writing (of all the requests together), or the
-    // fastest step of reading, the server's progress reports apart.
+    // fastest step of reading, the server's progress reports apart. A test
+    // that wrote for less than a second has none.
     double peak = -1.0;
     // The share of drafted tokens the model took, 0 to 1.
     double accepted = -1.0;
@@ -204,6 +202,11 @@ struct BenchmarkResult {
 // it has none.
 double benchmarkMetric(const BenchmarkTest& test, const BenchmarkResult& result);
 
+// What a test counts with for its group's peak: its own, and never less than
+// its speed, which is all a test of less than a second has. -1 for those
+// judged by a time.
+double benchmarkPeak(const BenchmarkTest& test, const BenchmarkResult& result);
+
 // A figure with a thousands separator and `decimals` places: "1,234",
 // "232.4".
 std::string benchmarkFigure(double value, int decimals);
@@ -215,8 +218,9 @@ std::string benchmarkFigure(double value, int decimals);
 class BenchmarkRun
 {
 public:
-    // The tests by their index in benchmarkTests().
-    BenchmarkRun(int port, const std::string& apiKey, std::vector<int> tests);
+    // The tests by their index in benchmarkTests(), of `model`; "" for a
+    // server that is asked for none by name.
+    BenchmarkRun(const ServerEndpoint& server, std::string model, std::vector<int> tests);
     // Stops what runs and waits for it.
     ~BenchmarkRun();
     BenchmarkRun(const BenchmarkRun&) = delete;
@@ -298,6 +302,7 @@ private:
 
     std::string m_url;
     std::string m_apiKey;
+    std::string m_model;
     // The agent session's mark: one for the run.
     std::string m_session;
     std::chrono::steady_clock::time_point m_start;

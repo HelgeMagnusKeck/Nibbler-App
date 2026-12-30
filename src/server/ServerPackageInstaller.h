@@ -1,8 +1,10 @@
 #pragma once
 
-#include "ServerLayout.h"
-#include "ServerRelease.h"
 #include "core/Object.h"
+#include "core/Signal.h"
+#include "server/KernelList.h"
+#include "server/ServerLayout.h"
+#include "server/ServerRelease.h"
 
 #include <atomic>
 #include <chrono>
@@ -15,11 +17,12 @@
 namespace nibbler {
 
 struct PackageProgress {
-    enum class Phase { Downloading, Checking, Unpacking, Installing, Done };
+    // Kernels: those of the list that the server's update brings along.
+    enum class Phase { Downloading, Checking, Unpacking, Kernels, Installing, Done };
     Phase phase = Phase::Downloading;
-    // Downloading: bytes, of the release's size. Installing and Done:
-    // files. Checking and Unpacking say nothing of how far they are, and
-    // report 0 of 0.
+    // Downloading and Kernels: bytes. Installing and Done: files. Checking
+    // and Unpacking, and Kernels at first, say nothing of how far they are,
+    // and report 0 of 0.
     int64_t done = 0;
     int64_t total = 0;
     // While downloading, smoothed over the last few seconds; 0 otherwise.
@@ -31,69 +34,44 @@ struct PackageResult {
     bool cancelled = false;
     // Why it failed, in words for the user; empty when it did not.
     std::string error;
-    // The version installed, as the package's package.json says.
+    // The version installed.
     std::string version;
 };
 
-// Downloads a release of the Nibbler server and installs it, the program
-// alone: what the server's own installer (install.ps1) does in its section
-// "The program", with the same result on disk, so that either installer
-// can update or repair what the other installed. The model files are not
-// its business; the Start Menu shortcuts and the sign-in entry the
-// server's installer makes are left out, because this application is the
-// server's front end.
+// Installs the server's package, or updates what is there: the program,
+// its kernels and its scripts. settings.json, the models, the saved
+// conversations, the logs and every other kernel stay as they are, and
+// installed kernels of the list (KernelList) are updated along with it.
 //
-// The steps:
+//  1. Download the release's package into a folder of its own in the
+//     temporary folder and check its size and SHA-256 -- or take a package
+//     already on the disk.
+//  2. Unpack it with the system's tar, and refuse it, nothing changed,
+//     where it is no package of this server for this kind of PC, or where
+//     its files are not those its SHA256SUMS names.
+//  3. Get the newest release for this server of each installed kernel on
+//     the list, where that is newer than what is installed and what the
+//     package brings. One that is not to be had stays as it is.
+//  4. Refuse while a server runs from the installation.
+//  5. Copy: the kernels, each folder as a whole, the scripts and texts, the
+//     program, and package.json last, so an update that fails part-way
+//     still names the version that was there and is offered again. A kernel
+//     is never replaced by an older version of it.
 //
-//  1. Download the release's zip into a folder of its own,
-//     %TEMP%\nibbler-package-<random>, and check it against the size and
-//     the SHA-256 the release gives. A mismatch changes nothing.
-//  2. Unpack it with Windows' own tar.exe and find the package's folder
-//     in it. A package without bin\nibbler.exe, one of the libraries its
-//     package.json lists in "bin" (nibbler.exe does not start without
-//     them), or one of the files the server's installer requires, or with
-//     a models.json that is not JSON, is refused, and nothing is changed.
-//  3. Refuse while a nibbler.exe is running from the installation's bin
-//     folder: Windows would not let it or the libraries it loaded be
-//     replaced, and the server's installer refuses the same. The
-//     application stops the server before it updates it, so this is a
-//     safety net.
-//  4. Make the folders (root, bin, models, logs) and copy the program in,
-//     overwriting: the libraries in bin\ first and nibbler.exe after
-//     everything else, the scripts and the other files the server's
-//     installer copies, and any file under the package's models folder
-//     unless an identical one is already there. A file another program
-//     holds open for a moment is tried again for some two seconds. Files
-//     in bin\ that the package does not have (a library an older version
-//     shipped) are removed. settings.json gets the defaults merged into
-//     what it holds (ServerInstallation). package.json comes last, so an
-//     update that fails part-way still names the version that was there,
-//     and is offered again.
-//
-// The temporary folder is removed at the end, whatever happened.
-//
-// On Linux the same steps follow install.sh's "Program" step: the release's
-// Nibbler-<version>-linux-arm64.tar.gz, unpacked by the system's tar; the
-// program is bin/nibbler and the scripts are start-nibbler.sh,
-// stop-nibbler.sh and uninstall.sh. Every file is written beside its
-// target as <name>.new and renamed over it, the programs in bin/ and the
-// scripts with mode 755, the rest 644. install.sh's systemd unit is left
-// out, as the sign-in entry is on Windows. A running server is found by
-// /proc (its program file's path or the file itself).
-//
-// Cancel is honoured until the copying begins. The copying takes a few
-// seconds (most of it one large library), and stopping part-way would
-// leave a program of two versions.
+// Cancel is honoured until the copying begins, which takes a few seconds;
+// stopping part-way would leave a program of two versions.
 class ServerPackageInstaller : public Object
 {
 public:
-    ServerPackageInstaller(ServerReleaseInfo release, ServerLayout layout);
+    ServerPackageInstaller(ServerReleaseInfo release, ServerLayout layout,
+                           KernelList::Source kernels = KernelList::source());
+    // The same with a package on the disk, at `file`.
+    ServerPackageInstaller(std::string file, ServerLayout layout, KernelList::Source kernels = KernelList::source());
     // Cancels a job that is running and waits for its thread.
     ~ServerPackageInstaller() override;
 
-    // Runs the job on a thread of its own. Nothing while it runs.
     void start();
-    void cancel();
+    void cancel() { m_cancel = true; }
     // From start() until `finished` has been emitted.
     bool isRunning() const { return m_running; }
 
@@ -103,18 +81,18 @@ public:
     // On the main thread, once per start().
     Signal<PackageResult> finished;
 
-    // The job, on the calling thread: what start() runs, for the tests.
-    // `progress` and `cancelled` may be empty.
+    // The job, on the calling thread; both functions may be empty. `abort`,
+    // where given, breaks a download off at once.
     static PackageResult run(const ServerReleaseInfo& release, const ServerLayout& layout,
                              const std::function<void(const PackageProgress&)>& progress,
-                             const std::function<bool()>& cancelled);
-
-    // Installs from a zip already on disk (UTF-8 path): run() from step 2,
-    // without the download and its checks.
-    // `programOnly`: as ServerReleaseInfo::programOnly.
-    static PackageResult installZip(const std::string& zipPath, const ServerLayout& layout,
-                                    const std::function<void(const PackageProgress&)>& progress,
-                                    const std::function<bool()>& cancelled, bool programOnly = false);
+                             const std::function<bool()>& cancelled,
+                             const KernelList::Source& kernelList = KernelList::source(),
+                             const std::atomic<bool>* abort = nullptr);
+    static PackageResult installFile(const std::string& file, const ServerLayout& layout,
+                                     const std::function<void(const PackageProgress&)>& progress,
+                                     const std::function<bool()>& cancelled,
+                                     const KernelList::Source& kernelList = KernelList::source(),
+                                     const std::atomic<bool>* abort = nullptr);
 
 private:
     // On the worker: keeps `progress` and posts it, unless one is already
@@ -122,10 +100,11 @@ private:
     void queueProgress(const PackageProgress& progress);
 
     ServerReleaseInfo m_release;
+    std::string m_file;
     ServerLayout m_layout;
+    KernelList::Source m_kernelList;
     std::thread m_worker;
     std::atomic<bool> m_cancel { false };
-    // Main thread only.
     bool m_running = false;
 
     std::mutex m_progressMutex;

@@ -1,8 +1,8 @@
 // Sha256 on Linux: the hash of the model files and downloads, written here
 // (FIPS 180-4) rather than taken from a library the application would then
-// depend on. The Arm cores' SHA-256 instructions do the rounds where the
-// processor has them, which keeps the hash of 45 GB near the disk's speed;
-// plain C++ does them elsewhere.
+// depend on. The SHA-256 instructions of Arm's and x86's processors do the
+// rounds where they are there, which keeps the hash of 45 GB near the
+// disk's speed; plain C++ does them elsewhere.
 
 #include "Sha256.h"
 
@@ -20,6 +20,9 @@
 #include <arm_neon.h>
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
+#elif defined(__x86_64__)
+#include <cpuid.h>
+#include <immintrin.h>
 #endif
 
 namespace nibbler {
@@ -132,6 +135,49 @@ __attribute__((target("+sha2"))) void compressArm(uint32_t* h, const unsigned ch
     vst1q_u32(h, abcd);
     vst1q_u32(h + 4, efgh);
 }
+#elif defined(__x86_64__)
+// The same on x86's, which keep the state as ABEF and CDGH and do two
+// rounds an instruction.
+__attribute__((target("sha,sse4.1"))) void compressX86(uint32_t* h, const unsigned char* data, size_t count)
+{
+    const __m128i swap = _mm_set_epi64x(0x0c0d0e0f08090a0bll, 0x0405060700010203ll);
+    const __m128i cdab = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(h)), 0xb1);
+    const __m128i efgh = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(h + 4)), 0x1b);
+    __m128i abef = _mm_alignr_epi8(cdab, efgh, 8);
+    __m128i cdgh = _mm_blend_epi16(efgh, cdab, 0xf0);
+    for (; count > 0; --count, data += 64) {
+        const __m128i abefSaved = abef;
+        const __m128i cdghSaved = cdgh;
+        __m128i m[4];
+        for (int i = 0; i < 4; ++i)
+            m[i] = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(data + 16 * i)), swap);
+        for (int i = 0; i < 16; ++i) {
+            const __m128i wk = _mm_add_epi32(m[i & 3], _mm_loadu_si128(reinterpret_cast<const __m128i*>(kRound + 4 * i)));
+            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, wk);
+            abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(wk, 0x0e));
+            if (i < 12) {
+                const __m128i late = m[(i + 3) & 3];
+                const __m128i mixed = _mm_add_epi32(_mm_sha256msg1_epu32(m[i & 3], m[(i + 1) & 3]),
+                                                    _mm_alignr_epi8(late, m[(i + 2) & 3], 4));
+                m[i & 3] = _mm_sha256msg2_epu32(mixed, late);
+            }
+        }
+        abef = _mm_add_epi32(abef, abefSaved);
+        cdgh = _mm_add_epi32(cdgh, cdghSaved);
+    }
+    const __m128i feba = _mm_shuffle_epi32(abef, 0x1b);
+    const __m128i dchg = _mm_shuffle_epi32(cdgh, 0xb1);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(h), _mm_blend_epi16(feba, dchg, 0xf0));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(h + 4), _mm_alignr_epi8(dchg, feba, 8));
+}
+
+bool hasShaInstructions()
+{
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_SSE4_1))
+        return false;
+    return __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & bit_SHA);
+}
 #endif
 
 using Compress = void (*)(uint32_t*, const unsigned char*, size_t);
@@ -148,6 +194,9 @@ Compress compressor()
 #if defined(__aarch64__)
         if (getauxval(AT_HWCAP) & HWCAP_SHA2)
             return &compressArm;
+#elif defined(__x86_64__)
+        if (hasShaInstructions())
+            return &compressX86;
 #endif
         return &compressPortable;
     }();

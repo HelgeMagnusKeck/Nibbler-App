@@ -1709,7 +1709,7 @@ NIBBLER_TEST_CASE(navigationView_hidesAnItemAndKeepsTheIndices)
     NavigationView nav;
     nav.addItem("Home", ":/nibbler/icons/home.svg");
     nav.addItem("Model", ":/nibbler/icons/home.svg");
-    nav.addItem("W4 side file", ":/nibbler/icons/home.svg");
+    nav.addItem("Server", ":/nibbler/icons/home.svg");
     nav.addItem("Benchmark", ":/nibbler/icons/home.svg");
     std::vector<int> selections;
     ScopedConnection connection = nav.selectionChanged.connect([&selections](int index) { selections.push_back(index); });

@@ -6,7 +6,6 @@
 
 #include "core/Timer.h"
 #include "server/Benchmark.h"
-#include "server/MistralServer.h"
 #include "ui/Widget.h"
 #include "widgets/XyChart.h"
 
@@ -14,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,6 +24,7 @@ namespace nibbler {
 
 class CardPart;
 class CheckBox;
+class ComboBox;
 class ConsoleView;
 class ExpanderHeader;
 class InfoBar;
@@ -67,9 +68,8 @@ std::string benchmarkOtherServerHint(int port);
 // and its group's header. The run is kept to the
 // page: leaving the page lets it go on, closing the window ends it.
 //
-// Each model has its own results: a switch to another one shows what that
-// one gave, or nothing yet, and a switch back brings the first one's again.
-// A run under way when the switch comes ends with it, as the model's it was.
+// The model measured is chosen at the top; Start loads it first where it is
+// not loaded. Each has its own results, kept as another one is chosen.
 class BenchmarkPage : public Widget
 {
 public:
@@ -122,15 +122,19 @@ private:
     void refresh();
     // While the application has no server of its own running: whether
     // another one answers on the port (benchmarkServerAnswers()), asked on
-    // a thread every few seconds. While its own runs: the context that one
-    // took (benchmarkServerContext()), asked on the thread once a start.
+    // a thread every few seconds.
     void probe();
-    // Puts the results of the active model on show in place of the other
-    // one's, which are kept; not during a run.
-    void showKind();
-    // A server to measure: the application's, loaded, or another one that
-    // answers on the port.
-    bool serverReady() const;
+    // The models to choose from.
+    void refreshModels();
+    // Puts the results of `model` on show in place of the other one's,
+    // which are kept; not during a run.
+    void showModel(const std::string& model);
+    // The chosen model is loaded, or another engine answers in its place.
+    bool measurable() const;
+    // It can be loaded.
+    bool loadable() const;
+    // The group waiting for its model starts once that is loaded.
+    void takeUpWaiting();
     void showResult(int index);
     // The test under way's row, as it runs.
     void showLive();
@@ -146,8 +150,8 @@ private:
     // did not, and marks it.
     void markStart(int index, double at);
     // Whether the page offers test `index`: the tests at once up to the
-    // requests at once set, the reads that fit the context (benchmarkShown())
-    // -- the one set, or the own server's where it reports less.
+    // model's requests at once, the reads that fit its context
+    // (benchmarkShown()).
     bool offered(size_t index) const;
     // Whether the run under way has tests of `group`.
     bool inRun(int group) const;
@@ -163,6 +167,7 @@ private:
     Widget* m_header;
     ScrollArea* m_scroll;
     Widget* m_page;
+    ComboBox* m_choice;
     Label* m_otherHint;
     InfoBar* m_info;
     Label* m_state;
@@ -196,8 +201,14 @@ private:
     // The group whose chart takes the points: the last test's.
     int m_chartGroup = -1;
     double m_elapsed = 0.0;
-    // The model whose results are on show, and those of the others.
-    ServerKind m_kind = ServerKinds::kDefault;
+    // The model whose results are on show, "" for another engine; and those
+    // of the others.
+    std::string m_model;
+    std::vector<std::string> m_choices;
+    // The group whose Start waits for its model to load, -1 for none, and
+    // why the last one could not start.
+    int m_waiting = -1;
+    std::string m_loadError;
     struct Kept {
         std::vector<std::optional<BenchmarkResult>> results;
         std::vector<int64_t> written;
@@ -207,8 +218,7 @@ private:
         std::array<double, kGroups> highest;
         std::array<XyChart::Data, kGroups> charts;
     };
-    // By ServerKinds::indexOf().
-    std::array<std::optional<Kept>, ServerKinds::kAll.size()> m_kept;
+    std::map<std::string, Kept> m_kept;
     // The run's totals of the last second and a half, for the charts'
     // rates.
     std::deque<BenchmarkRun::Totals> m_history;
@@ -220,13 +230,6 @@ private:
     std::atomic<bool> m_probing { false };
     std::atomic<bool> m_otherServer { false };
     bool m_otherShown = false;
-    // The own server: running at the last change of its state; its context
-    // asked for this start, what it answered (0 for nothing), and what
-    // offered() goes by -- 0 while it does not run.
-    bool m_ownRunning = false;
-    bool m_contextAsked = false;
-    std::atomic<int> m_serverContext { 0 };
-    int m_reportedContext = 0;
 };
 
 } // namespace nibbler

@@ -36,6 +36,18 @@ inline std::string trimmed(std::string_view text)
     return std::string(text.substr(begin, end - begin));
 }
 
+// A line as a sentence: begun with a capital and ended with a full stop.
+inline std::string asSentence(std::string text)
+{
+    if (text.empty())
+        return text;
+    if (text.front() >= 'a' && text.front() <= 'z')
+        text.front() = static_cast<char>(text.front() - 'a' + 'A');
+    if (text.back() != '.' && text.back() != '!' && text.back() != '?')
+        text += '.';
+    return text;
+}
+
 inline std::vector<std::string> split(std::string_view text, char separator)
 {
     std::vector<std::string> parts;

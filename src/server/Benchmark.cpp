@@ -4,7 +4,6 @@
 
 #include "Benchmark.h"
 
-#include "ServerLayout.h"
 #include "core/utils/StringUtils.h"
 #include "net/HttpClient.h"
 
@@ -543,11 +542,11 @@ std::vector<BenchmarkTest> makeTests()
     numbered("Edit, colon numbers", LineNumbers::Colon, false);
     numbered("Edit, bar numbers", LineNumbers::Bar, false);
     numbered("Edit, no numbers", LineNumbers::None, false);
-    // A read for each context length the settings page offers, its prompt
+    // A read for each context length models are run with, its prompt
     // 97 % of the step in thousands so that it fits a context of the step
     // and one of as many thousands ("128K": 124,160 tokens, under 128,000
     // as under 131,072), with the answer and the chat template.
-    for (const int step : ServerLimits::kCtxSteps) {
+    for (const int step : kBenchmarkContexts) {
         const int k = step / 1024;
         const std::string size = k % 1024 == 0 ? std::to_string(k / 1024) + "M" : std::to_string(k) + "K";
         const int tokens = k * 970;
@@ -594,11 +593,11 @@ std::vector<BenchmarkTest> makeTests()
         }
         t.push_back(std::move(x));
     }
-    // Every count up to the most the settings allow (kSlotsMax), so the
+    // Every count up to the most any model takes (kBenchmarkMostAtOnce), so the
     // list never changes under a run; the page shows some of them
     // (benchmarkShown()). Beside each, as many different requests: request
     // i the i-th task, at seed 42 + i as every test at once.
-    for (int n = 1; n <= ServerLimits::kSlotsMax; ++n) {
+    for (int n = 1; n <= kBenchmarkMostAtOnce; ++n) {
         t.push_back(test(G::AtOnce, n == 1 ? "1 at once" : format("%d at once", n).c_str(), 1536,
                          csNew, false, n));
         BenchmarkTest d = test(G::AtOnce, format("%d at once, different requests", n).c_str(), 1536, {}, false, n);
@@ -820,28 +819,13 @@ int propsContext(const Json& props)
 
 } // namespace
 
-int benchmarkPropsContext(const std::string& body)
-{
-    return propsContext(Json::parse(body, nullptr, false));
-}
-
-int benchmarkServerContext(int port, const std::string& apiKey, int timeoutMs)
+bool benchmarkServerAnswers(const ServerEndpoint& server, int timeoutMs)
 {
     Http::Options options;
     options.timeoutMs = timeoutMs;
-    if (!apiKey.empty())
-        options.headers.push_back({ "Authorization", "Bearer " + apiKey });
-    const Http::Response props = Http::get(format("http://127.0.0.1:%d/props", port), options);
-    return props.ok() ? benchmarkPropsContext(props.body) : 0;
-}
-
-bool benchmarkServerAnswers(int port, const std::string& apiKey, int timeoutMs)
-{
-    Http::Options options;
-    options.timeoutMs = timeoutMs;
-    if (!apiKey.empty())
-        options.headers.push_back({ "Authorization", "Bearer " + apiKey });
-    return Http::get(format("http://127.0.0.1:%d/v1/models", port), options).ok();
+    if (!server.apiKey.empty())
+        options.headers.push_back({ "Authorization", "Bearer " + server.apiKey });
+    return Http::get(server.url("/v1/models"), options).ok();
 }
 
 double benchmarkMetric(const BenchmarkTest& test, const BenchmarkResult& result)
@@ -856,6 +840,13 @@ double benchmarkMetric(const BenchmarkTest& test, const BenchmarkResult& result)
     case BenchmarkGroup::Numbered: return result.writePerSecond;
     }
     return -1.0;
+}
+
+double benchmarkPeak(const BenchmarkTest& test, const BenchmarkResult& result)
+{
+    if (test.group == BenchmarkGroup::FirstToken || test.group == BenchmarkGroup::Agent)
+        return -1.0;
+    return std::max(result.peak, benchmarkMetric(test, result));
 }
 
 std::string benchmarkFigure(double value, int decimals)
@@ -956,9 +947,10 @@ void takeStatus(BenchmarkResult& r, const Streams& streams, bool aborted)
 
 } // namespace
 
-BenchmarkRun::BenchmarkRun(int port, const std::string& apiKey, std::vector<int> tests)
-    : m_url(format("http://127.0.0.1:%d", port))
-    , m_apiKey(apiKey)
+BenchmarkRun::BenchmarkRun(const ServerEndpoint& server, std::string model, std::vector<int> tests)
+    : m_url(server.url())
+    , m_apiKey(server.apiKey)
+    , m_model(std::move(model))
     , m_session(freshMark())
     , m_start(Clock::now())
 {
@@ -1060,7 +1052,7 @@ void BenchmarkRun::work(std::vector<int> tests)
     options.abort = &m_abort;
     if (!m_apiKey.empty())
         options.headers.push_back({ "Authorization", "Bearer " + m_apiKey });
-    const Http::Response props = Http::get(m_url + "/props", options);
+    const Http::Response props = Http::get(m_url + "/props" + (m_model.empty() ? "" : "?model=" + ServerApi::inQuery(m_model)), options);
     int slots = 0;
     // The context a request gets there, where the server says: it refuses a
     // prompt that leaves no room to answer, so such a test is not sent. The
@@ -1071,10 +1063,10 @@ void BenchmarkRun::work(std::vector<int> tests)
         if (p.is_object()) {
             slots = static_cast<int>(number(p, "total_slots", 0.0));
             ctx = propsContext(p);
-            // Basalt and llama-server answer /props too, with the timings
+            // Other servers may answer /props too, with the timings
             // Nibbler sends; only Nibbler's has its "nibbler" block. The
-            // others are named by their build_info: Basalt's "basalt 0.8.0",
-            // llama-server's build number, "b13000-8b8de44c2".
+            // others are named by their build_info, llama-server's a build
+            // number ("b13000-8b8de44c2").
             std::string build = text(p, "build_info");
             const auto own = p.find("nibbler");
             std::string who = "Nibbler server";
@@ -1634,7 +1626,9 @@ void BenchmarkRun::runStream(Stream& s, const std::string& body)
         }
         s.pending.erase(0, start);
     };
-    const Http::Response response = Http::postStream(m_url + "/v1/chat/completions", body, options);
+    // The model by its name: a request without one is the default model's.
+    const std::string named = m_model.empty() ? body : "{\"model\":" + Json(m_model).dump() + "," + body.substr(1);
+    const Http::Response response = Http::postStream(m_url + "/v1/chat/completions", named, options);
     if (response.cancelled || m_abort) {
         s.stopped = true;
     } else if (!response.error.empty() && s.error.empty()) {

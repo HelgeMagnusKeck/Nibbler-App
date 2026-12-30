@@ -37,7 +37,6 @@ ModelViewPage::ModelViewPage(ServerController* controller, Widget* parent, std::
     : Widget(parent)
     , m_feed(feed ? std::move(feed) : std::make_shared<RoutesFeed>(controller))
 {
-    m_activity.setShape(RoutesFeed::kDefaultLayers, RoutesFeed::kDefaultExperts, RoutesFeed::kDefaultTopK);
     const NavigationStyle style = navigationStyle();
 
     auto* layout = new VBoxLayout(this);
@@ -113,14 +112,10 @@ ModelViewPage::ModelViewPage(ServerController* controller, Widget* parent, std::
 
 const char* ModelViewPage::descriptionText()
 {
-    return "Which of the model's routed experts each token goes through, live: in each of its 40 layers the "
-           "router picks 8 of 256 experts for every token the server writes. The latest token's experts light up "
-           "and fade over a second; at the right, how many different experts each layer used over the last 32 "
-           "tokens. The line joins each token's highest-weighted expert from layer to layer: all 8 experts of a "
-           "layer work on the token and their outputs are summed, so it shows the router's choices in turn, not a "
-           "wire between experts. Each layer's columns are reordered so that experts often used one after the other sit "
-           "near each other (By number shows the router's numbering). Point at a token under the grid to trace it; "
-           "click to keep it.";
+    return "Which of the model's routed experts each token goes through, live: in each layer the router picks a few "
+           "for every token written. The line joins each token's highest-weighted expert from layer to layer: the "
+           "router's choices in turn, not a wire between experts. Experts often used one after the other are placed "
+           "near each other. Point at a token under the grid to trace it; click to keep it.";
 }
 
 void ModelViewPage::setShowPaths(bool show)
@@ -157,9 +152,9 @@ ModelViewPage::~ModelViewPage()
     m_feed->saveOrder();
 }
 
-void ModelViewPage::setEndpoint(int port, const std::string& apiKey)
+void ModelViewPage::setEndpoint(const ServerEndpoint& endpoint)
 {
-    m_feed->setEndpoint(port, apiKey);
+    m_feed->setEndpoint(endpoint);
 }
 
 void ModelViewPage::showEvent()
@@ -201,9 +196,7 @@ void ModelViewPage::showReply(const RoutesReply& reply, double seconds)
     switch (reply.status) {
     case RoutesReply::Status::Ok: {
         m_notice->hide();
-        const int topK = reply.topK > 0 ? reply.topK
-                       : (m_activity.topK() > 0 ? m_activity.topK() : RoutesFeed::kDefaultTopK);
-        m_activity.setShape(reply.layers, reply.experts, topK);
+        m_activity.setShape(reply.layers, reply.experts, reply.topK);
         for (const RouteToken& token : reply.tokens)
             m_activity.push(token);
         m_rate.add(seconds, reply.next);
@@ -215,7 +208,7 @@ void ModelViewPage::showReply(const RoutesReply& reply, double seconds)
         break;
     case RoutesReply::Status::Unreachable:
         m_rate.reset();
-        showNotice("The server is not running", "Load the model on Home to watch its experts at work.");
+        showNotice("The server is not running", "Load a model to watch its experts at work.");
         break;
     case RoutesReply::Status::Invalid:
         m_rate.reset();

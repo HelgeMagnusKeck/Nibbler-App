@@ -1,21 +1,21 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Nibbler VERSION 0.3.17 LANGUAGES C CXX)
+project(Nibbler VERSION 0.4.0 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------
-# Windows on ARM and on x64, and Linux on ARM.
+# Windows and Linux, on ARM and on x64.
 #
 # Nibbler is built for Windows 11 on ARM64 and on x64 with the MSVC toolset
 # (cl or clang-cl), each natively on a machine of its own: the build runs a
 # tool it has just built (tools/embed) and the tests run on the build
 # machine, so the host has to run what the target runs. x86 and ARM64EC are
 # refused, as is macOS. What the two builds have different is
-# src/core/Machine.h's to say: the x64 one offers the Nemotron Cascade-3
-# server alone, the only one there is for x64.
+# src/core/Machine.h's to say.
 #
-# And for Linux on ARM64 -- the DGX Spark's Ubuntu (DGX OS), drawn through
-# OpenGL on X11 (under GNOME's Wayland session through XWayland) -- with
-# GCC 13 or later, natively as on Windows (tools/build.sh).
+# And for Linux -- on ARM64 the DGX Spark's Ubuntu (DGX OS), on x64 a PC with
+# Ubuntu -- drawn through OpenGL on X11 (under GNOME's Wayland session
+# through XWayland), with GCC 13 or later, natively as on Windows
+# (tools/build.sh).
 # ---------------------------------------------------------------------
 if(WIN32)
     if(NOT MSVC)
@@ -34,12 +34,12 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "Nibbler builds on Linux with GCC 13 or later, and this compiler is "
             "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}. tools/build.sh picks one.")
     endif()
-    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|x86_64)$")
         message(FATAL_ERROR
-            "Nibbler builds for ARM64 only, and this machine is '${CMAKE_SYSTEM_PROCESSOR}'.")
+            "Nibbler builds for ARM64 and x64 only, and this machine is '${CMAKE_SYSTEM_PROCESSOR}'.")
     endif()
 else()
-    message(FATAL_ERROR "Nibbler builds for Windows (ARM64 and x64) and Linux on ARM64 only.")
+    message(FATAL_ERROR "Nibbler builds for Windows and Linux only, on ARM64 and x64.")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds Nibbler on Linux on ARM64 (the DGX Spark's Ubuntu, or WSL 2 on an
-# ARM64 Windows machine), with GCC 13 or later, CMake and Ninja.
+# Builds Nibbler on Linux, for the machine it runs on: ARM64 (the DGX
+# Spark's Ubuntu, or WSL 2 on an ARM64 Windows machine) or x64, with GCC 13
+# or later, CMake and Ninja.
 #
 #     tools/build.sh [debug|release] [--target T] [--test] [--clean]
 #
@@ -35,8 +36,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$(uname -m)" in
-    aarch64|arm64) ;;
-    *) echo "Error: Nibbler builds on ARM64 only, and this machine is $(uname -m)."
+    aarch64|arm64|x86_64) ;;
+    *) echo "Error: Nibbler builds on ARM64 and x64 only, and this machine is $(uname -m)."
        echo "BUILD FAILED"; exit 1 ;;
 esac
 

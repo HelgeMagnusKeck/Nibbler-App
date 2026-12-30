@@ -51,6 +51,9 @@ std::string executableDir();
 // True when `path` is an existing regular file.
 bool isFile(const std::string& path);
 
+// True when `path` is an existing folder.
+bool isDir(const std::string& path);
+
 // Creates `path` and every missing parent. True when it is a folder after.
 bool makePath(const std::string& path);
 

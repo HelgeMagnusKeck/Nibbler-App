@@ -108,8 +108,9 @@ if errorlevel 1 goto :fail
 rem The application alone. A Release build copies the C++ runtime it was
 rem built with next to Nibbler.exe (CMakeLists.txt), and setup.iss ships it
 rem from there.
-cmake --build "%BUILD_DIR%" --target Nibbler
-if errorlevel 1 goto :fail
+rem Not "if errorlevel 1": a linker that breaks off ends with -1, which that
+rem takes for success.
+cmake --build "%BUILD_DIR%" --target Nibbler || goto :fail
 if not exist "%BUILD_DIR%\Nibbler.exe" (
     echo Error: the build finished but "%BUILD_DIR%\Nibbler.exe" is missing.
     goto :fail

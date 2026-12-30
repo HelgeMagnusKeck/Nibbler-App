@@ -270,7 +270,6 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
     , m_feed(feed ? std::move(feed) : std::make_shared<RoutesFeed>(controller))
     , m_ui(ui)
 {
-    m_activity.setShape(RoutesFeed::kDefaultLayers, RoutesFeed::kDefaultExperts, RoutesFeed::kDefaultTopK);
     const QuickSettingsStyle style = quickSettingsStyle();
 
     auto* layout = new VBoxLayout(this);
@@ -320,9 +319,7 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
     m_feed->received.connect(this, [this](const RoutesReply& reply, double) {
         if (!m_routesWanted || !reply.ok())
             return;
-        const int topK = reply.topK > 0 ? reply.topK
-                       : (m_activity.topK() > 0 ? m_activity.topK() : RoutesFeed::kDefaultTopK);
-        m_activity.setShape(reply.layers, reply.experts, topK);
+        m_activity.setShape(reply.layers, reply.experts, reply.topK);
         for (const RouteToken& token : reply.tokens)
             m_activity.push(token);
         m_grid->refreshAnimation();
@@ -381,33 +378,16 @@ FlyoutView::FlyoutView(ServerController* controller, Widget* parent, std::shared
 
     m_controller->statusChanged.connect(this, [this](const ServerStatus&) { refresh(); });
     m_controller->statsUpdated.connect(this, [this](const ServerStats&) { refresh(); });
-    m_controller->installationChanged.connect(this, [this] { refresh(); });
-    m_controller->kindChanged.connect(this, [this] { refresh(); });
-    // The setup's jobs, whichever model's.
-    for (Signal<ModelInstallProgress>* job : { &m_controller->modelInstallProgress,
-                                               &m_controller->mistralModelProgress,
-                                               &m_controller->mistralTrunk4Progress,
-                                               &m_controller->cascadeModelProgress,
-                                               &m_controller->cascadeDraftProgress })
-        job->connect(this, [this](const ModelInstallProgress& p) {
-            showInstallProgress(DisplayText::modelPhase(p), DisplayText::modelFraction(p));
-        });
-    for (Signal<PackageProgress>* job : { &m_controller->serverInstallProgress,
-                                          &m_controller->mistralInstallProgress,
-                                          &m_controller->cascadeInstallProgress })
-        job->connect(this, [this](const PackageProgress& p) {
-            showInstallProgress(DisplayText::packagePhase(p), DisplayText::packageFraction(p));
-        });
-    for (Signal<ModelInstallResult>* job : { &m_controller->modelInstallFinished,
-                                             &m_controller->mistralModelFinished,
-                                             &m_controller->mistralTrunk4Finished,
-                                             &m_controller->cascadeModelFinished,
-                                             &m_controller->cascadeDraftFinished })
-        job->connect(this, [this](const ModelInstallResult&) { showInstallProgress({}, -1); });
-    for (Signal<PackageResult>* job : { &m_controller->serverInstallFinished,
-                                        &m_controller->mistralInstallFinished,
-                                        &m_controller->cascadeInstallFinished })
-        job->connect(this, [this](const PackageResult&) { showInstallProgress({}, -1); });
+    m_controller->changed.connect(this, [this] { refresh(); });
+    m_controller->modelsChanged.connect(this, [this] { refresh(); });
+    m_controller->modelInstallProgress.connect(this, [this](const ModelInstallProgress& p) {
+        showInstallProgress(DisplayText::modelPhase(p), DisplayText::modelFraction(p));
+    });
+    m_controller->serverInstallProgress.connect(this, [this](const PackageProgress& p) {
+        showInstallProgress(DisplayText::packagePhase(p), DisplayText::packageFraction(p));
+    });
+    m_controller->modelInstallFinished.connect(this, [this](const ModelInstallResult&) { showInstallProgress({}, -1); });
+    m_controller->serverInstallFinished.connect(this, [this](const PackageResult&) { showInstallProgress({}, -1); });
 
     refresh();
 }
@@ -455,10 +435,11 @@ void FlyoutView::updateRoutes()
 {
     if (!m_grid)
         return;
-    // Only the Qwen server has routes: the others' graph is the speeds', whatever
-    // was chosen for the Qwen server's.
-    const bool gridShown = m_graph == Graph::Experts && m_controller->installation().isQwen();
-    m_chart->setPlotClickable(m_controller->installation().isQwen());
+    // A model without routes: the speeds' graph, whatever was chosen for
+    // one that has them.
+    const bool routes = m_controller->loadedModel("routes") != nullptr;
+    const bool gridShown = m_graph == Graph::Experts && routes;
+    m_chart->setPlotClickable(routes);
     m_chart->setPlotWidgetShown(gridShown);
     const bool wanted = gridShown && m_grid->isVisible();
     if (wanted == m_routesWanted)
@@ -506,14 +487,11 @@ void FlyoutView::clickGear()
 
 void FlyoutView::refreshModel()
 {
-    // The model, not the server: what the user chose. During a switch the
-    // one that is coming.
-    if (!m_setupDone)
-        m_chart->setSubtitle({});
-    else if (m_controller->switching())
-        m_chart->setSubtitle(std::string("Switching to ") + ServerKinds::modelName(m_controller->switchTarget()));
-    else
-        m_chart->setSubtitle(ServerKinds::modelName(m_controller->kind()));
+    // What is at work, else what the button loads.
+    const std::string loaded = m_controller->loadedTitles();
+    m_chart->setSubtitle(!m_setupDone      ? std::string()
+                         : !loaded.empty() ? loaded
+                                           : m_controller->modelTitle(m_controller->settings().defaultName()));
 }
 
 void FlyoutView::setSetupDone(bool done)
@@ -574,7 +552,7 @@ void FlyoutView::refresh()
         m_info->setSeverity(InfoBar::Severity::Informational);
         m_info->setTitle(setupRunning ? "Setting up" : "Finish setting up Nibbler");
         m_info->setMessage(setupRunning ? "The setup goes on in Nibbler's window."
-                                        : "Install the server and its model to use it.");
+                                        : "Install the server and a model to use it.");
         m_info->setAction(setupRunning ? "Show" : "Set up");
         arrange(true, false, false);
         m_footer->update();
@@ -583,32 +561,29 @@ void FlyoutView::refresh()
         return;
     }
 
-    const int port = m_controller->servingPort();
-    const bool active = status.state == ServerState::Starting || status.state == ServerState::Running;
+    const bool serving = m_controller->serving();
+    const bool running = status.state == ServerState::Running;
+    const ServerModel* current = m_controller->currentModel();
     m_toggle->show();
     {
         const QuickSettingsStyle style = quickSettingsStyle();
         m_footerLine->setContentsMargins(style.footerTextInset, 0, style.footerTextInset, 0);
     }
-    m_toggle->setIcon(IconSpec::svgIcon(active ? ":/nibbler/icons/stop.svg" : ":/nibbler/icons/play.svg",
+    m_toggle->setIcon(IconSpec::svgIcon(serving ? ":/nibbler/icons/stop.svg" : ":/nibbler/icons/play.svg",
                                         quickSettingsStyle().footerToggleIconSize));
-    m_toggle->setEnabled(status.state != ServerState::Stopping
-                         && (active || m_controller->canStart()));
-    m_state->setText(DisplayText::modelState(status));
-    // Only while the server answers: before, the dashboard would not open,
-    // and the loading line with its percentage needs the room.
-    m_address->setText(DisplayText::serverAddress(port));
-    m_address->setVisible(status.state == ServerState::Running);
+    m_toggle->setEnabled(m_controller->canToggle());
+    m_state->setText(running ? DisplayText::modelState(current) : DisplayText::statusTitle(status));
+    // Only while the server answers: before, the dashboard would not open.
+    m_address->setText(m_controller->endpoint().url());
+    m_address->setVisible(running);
 
-    const bool moving = status.state == ServerState::Starting || status.state == ServerState::Stopping
-                     || m_controller->switching();
-    progress->setVisible(moving);
-    if (status.state == ServerState::Starting && status.loadProgress >= 0) {
-        progress->setIndeterminate(false);
-        progress->setValue(status.loadProgress);
-    } else {
-        progress->setIndeterminate(true);
-    }
+    const double load = current ? current->loadProgress() : -1.0;
+    progress->setVisible(status.state == ServerState::Starting || status.state == ServerState::Stopping
+                         || !m_controller->modelBusy().empty()
+                         || (current && current->state == ServerModel::State::Loading));
+    progress->setIndeterminate(load < 0);
+    if (load >= 0)
+        progress->setValue(load);
     m_footer->update();
 
     // The title alone: the whole of it -- the server's reason and its log's
@@ -618,19 +593,18 @@ void FlyoutView::refresh()
         m_notice->setSeverity(InfoBar::Severity::Error);
         m_notice->setTitle("Something went wrong");
         m_notice->setAction("Details");
-    } else if (!m_controller->switchError().empty()) {
+    } else if (!m_controller->ready()) {
         m_notice->setSeverity(InfoBar::Severity::Warning);
-        m_notice->setTitle("Could not switch");
+        m_notice->setTitle(m_controller->installed().present ? "No model yet" : "The server is missing");
         m_notice->setAction("Details");
-    } else if (!m_controller->installation().ready()) {
-        m_notice->setSeverity(InfoBar::Severity::Warning);
-        m_notice->setTitle("Something is missing");
-        m_notice->setAction("Repair");
+    } else if (m_controller->anyModelError()) {
+        m_notice->setSeverity(InfoBar::Severity::Error);
+        m_notice->setTitle("The model could not be loaded");
+        m_notice->setAction("Details");
     } else {
         noticeShown = false;
     }
 
-    const bool running = status.state == ServerState::Running;
     arrange(false, true, noticeShown);
     m_chart->setValues(running ? DisplayText::tokensPerSecond(stats.writeTokS) : std::string("0.0"),
                        running ? DisplayText::tokensPerSecond(stats.readTokS) : std::string("0.0"));

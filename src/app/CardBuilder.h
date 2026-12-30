@@ -160,6 +160,8 @@ public:
     // The same row, its line wrapped, as a header that opens and closes the
     // rows added after it, closed at first. The control works either way.
     ExpanderHeader* detailExpander(const char* name, Widget* control, Label** line);
+    // The part added last.
+    CardPart* lastPart() const { return m_parts.back(); }
     Widget* finish();
 
 private:

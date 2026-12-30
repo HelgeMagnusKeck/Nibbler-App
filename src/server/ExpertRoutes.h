@@ -27,13 +27,13 @@ struct RouteToken {
 
 // One answer of /api/routes?since=<seq>:
 //
-//   {"layers":40,"experts":256,"next":<seq>,"dropped":<bool>,
-//    "tokens":[{"seq":N,"slot":S,"id":T,"text":"...","experts":[320 ints]}]}
+//   {"model":"id","layers":L,"experts":E,"top_k":K,"next":<seq>,"dropped":<bool>,
+//    "tokens":[{"seq":N,"slot":S,"id":T,"text":"...","experts":[L * K ints]}]}
 struct RoutesReply {
     enum class Status {
         // Read; `tokens` may be empty.
         Ok,
-        // 404: a server from before the route.
+        // No model is loaded that has routes to report.
         Unsupported,
         // No answer at all: nothing listens, or it timed out.
         Unreachable,
@@ -43,10 +43,11 @@ struct RoutesReply {
     };
 
     Status status = Status::Invalid;
+    // The model whose routes they are.
+    std::string model;
     int layers = 0;
     int experts = 0;
-    // Experts per layer and token, from the tokens' lists; 0 with no
-    // token.
+    // Experts per layer and token.
     int topK = 0;
     // The seq to ask with next time.
     int64_t next = 0;
