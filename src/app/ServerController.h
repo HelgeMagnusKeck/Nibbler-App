@@ -204,6 +204,11 @@ public:
         // The user's folder is used as it is, its files unchecked.
         bool asItIs = false;
     };
+    // The parts beside the model that it uses, by name: for each option
+    // the one whose files are where the option says, also one that is not
+    // offered on this PC. What is none of the kernel's parts, a drafter of
+    // the user's own say, is not among them. Reads the folders.
+    std::vector<std::string> partsInUse(const ModelEntry& entry) const;
     // Where the request's files go: for each of its parts a folder, one
     // that has them already where there is one.
     std::vector<ModelPlace> placesFor(const ModelRequest& request) const;
@@ -335,10 +340,10 @@ private:
     void letGo();
     // The model of a request that is through, in the settings.
     bool enterModel(const ModelRequest& request, const std::vector<ModelPlace>& places, std::string* error);
-    // The model with its folder and the places of its other parts, by their
-    // options.
-    bool enter(const ModelRequest& request, const std::string& folder, std::map<std::string, std::string> parts,
-               std::string* error);
+    // The model with its folder and its other parts, each with what its
+    // option says.
+    using PartPaths = std::vector<std::pair<const ModelPart*, std::string>>;
+    bool enter(const ModelRequest& request, const std::string& folder, const PartPaths& parts, std::string* error);
     void sendModelRequest(const std::string& model, bool load);
     // The next of m_loadWhenUp.
     void loadNext();
