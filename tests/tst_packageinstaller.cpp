@@ -203,8 +203,11 @@ NIBBLER_TEST_CASE(anUpdateKeepsWhatIsTheUsers)
 // settings are kept under another name, and what the user has stays.
 NIBBLER_TEST_CASE(takesThePlaceOfAnEarlierServer)
 {
-    for (const bool described : { true, false }) {
-        NIBBLER_DATA_ROW(described ? "with a package.json" : "a very old one");
+    enum class Kind { Described, VeryOld, OnlySettings };
+    for (const Kind kind : { Kind::Described, Kind::VeryOld, Kind::OnlySettings }) {
+        NIBBLER_DATA_ROW(kind == Kind::Described ? "with a package.json" : kind == Kind::VeryOld ? "a very old one" : "known by its settings");
+        const bool described = kind == Kind::Described;
+        const bool settings = kind != Kind::VeryOld;
         TempDir dir("nibbler-package");
         const ServerLayout layout(dir.path() + "/Program J\xc3\xb6rg/Nibbler");
         const std::string kept = layout.root + "/settings.earlier.json";
@@ -212,8 +215,10 @@ NIBBLER_TEST_CASE(takesThePlaceOfAnEarlierServer)
             FakeInstallation::write(layout.packageFile(), "{\"name\": \"Nibbler\", \"version\": \"0.4.16\", \"bin\": [\"x\"]}");
         for (const char* name : { "/models.json", "/old script", "/bin/old.dll", "/models/m/weights.bin", "/kv-disk/one" })
             FakeInstallation::write(layout.root + name, "of before");
+        if (kind == Kind::OnlySettings)
+            fs::remove(Paths::toFsPath(layout.root + "/models.json"));
         FakeInstallation::write(layout.exe(), "the server of before");
-        if (described)
+        if (settings)
             FakeInstallation::write(layout.settingsFile(), "{\"ctx\": 1}");
         InstalledServer there = InstalledServer::inspect(layout);
         NIBBLER_VERIFY(there.earlier);
@@ -231,7 +236,7 @@ NIBBLER_TEST_CASE(takesThePlaceOfAnEarlierServer)
         there = InstalledServer::inspect(layout);
         NIBBLER_VERIFY(there.present);
         NIBBLER_VERIFY(!there.earlier);
-        NIBBLER_COMPARE(textOf(kept), std::string(described ? "{\"ctx\": 1}" : "{}\n"));
+        NIBBLER_COMPARE(textOf(kept), std::string(settings ? "{\"ctx\": 1}" : "{}\n"));
         NIBBLER_VERIFY(!Paths::isFile(layout.settingsFile()));
         for (const char* name : { "/models.json", "/old script", "/bin/old.dll" })
             NIBBLER_VERIFY(!Paths::isFile(layout.root + name));

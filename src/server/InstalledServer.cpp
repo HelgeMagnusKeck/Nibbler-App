@@ -1,5 +1,7 @@
 #include "InstalledServer.h"
 
+#include "InPlaceUpdate.h"
+
 #include "core/utils/Paths.h"
 #include "core/utils/StringUtils.h"
 
@@ -15,9 +17,10 @@ InstalledServer InstalledServer::inspect(const ServerLayout& layout)
     if (layout.root.empty())
         return out;
     if (!Paths::readFile(layout.packageFile(), &text)) {
-        // A very old one had no package.json. This server has no
-        // models.json.
-        out.earlier = out.present && Paths::isFile(layout.root + "/models.json");
+        // A very old one had no package.json, and some people deleted it.
+        // This server has no models.json.
+        out.earlier = out.present
+            && (Paths::isFile(layout.root + "/models.json") || InPlaceUpdate::hasEarlierSettings(layout));
         out.present = out.present && !out.earlier;
         return out;
     }

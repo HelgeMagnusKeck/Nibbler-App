@@ -159,6 +159,12 @@ NIBBLER_TEST_CASE(theOneInTheSameFolderIsFound)
     NIBBLER_COMPARE(taken.settings.port, 9001);
     NIBBLER_COMPARE(taken.settings.models.front().options.at("context"), "8192");
     NIBBLER_VERIFY(contains(taken.settings.models.front().dir, "/models/model a"));
+
+    // Not yet renamed they count as well, and before those kept.
+    FakeInstallation::write(two.layout.settingsFile(), "\xEF\xBB\xBF{\"port\": 9002, \"ctx\": 16384, \"models\": []}");
+    const TakenOver found = two.take(kept);
+    NIBBLER_COMPARE(found.settings.port, 9002);
+    NIBBLER_COMPARE(found.settings.models.front().options.at("context"), "16384");
 }
 
 // What the application kept: another folder, its own list of options, and
