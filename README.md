@@ -15,7 +15,7 @@ Each model has its own kernel in the server, written for this one model and one 
 | --- | --- | ---: | --- | --- |
 | **Qwen4-35B-A3B** | 35B weights, 3B active; pictures and videos; up to 1M tokens | 48 GB | about 30 GB of the GPU's, 30 GB beside it | RTX Spark, DGX Spark |
 | **Mistral 5 Nano** | 95B weights, 7B active; pictures | 63 GB | about 64 GB of the GPU's | RTX Spark, DGX Spark, with 128 GB |
-| **Nemotron Cascade-3** (preview) | 30B weights, 3B active; text only; up to 1M tokens | 21 GB | about 21 GB; on an RTX 4070 laptop 7 GB of the GPU's, 14 GB beside it | RTX Spark, DGX Spark, x64 laptops with an RTX 4070 |
+| **Nemotron Cascade-3** | 30B weights, 3B active; text only; up to 1M tokens | 21 GB | about 21 GB; on an RTX 4070 laptop 7 GB of the GPU's, 14 GB beside it | RTX Spark, DGX Spark, x64 laptops with an RTX 4070 |
 | **Qwen4-35B-A3B for Radeon** (experimental) | the same model in smaller files; pictures | 28 GB | about 15 GB of the card's, 16 GB beside it | x64 Linux PCs with a Radeon RX 6800, 6900 or 6950 (gfx1030, 16 GB) |
 
 <!-- The cards come from the server repo's README and docs/readme: copy them again, with these texts, when they change. -->
@@ -25,9 +25,9 @@ Their best speeds, in tokens per second:
 
 [![Mistral 5 Nano, NVIDIA RTX Spark, DGX Spark. 95B parameters on a laptop, reads pictures. 9,823 tokens per second reading prompts, peak (8,565 at 128K, 6,134 at 1M); 617 tokens per second rewriting a file (editing one: up to 223); 126 tokens per second writing new code (thinking first: up to 125); 636 tokens per second 32 requests at once (384 with 8)](docs/readme/nano5.svg)](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-Nvidia-NemoChonk-Nano-95B-A7B)
 
-[![Nemotron Cascade-3 (preview), NVIDIA RTX Spark, DGX Spark. Reads fastest up to 64K tokens: text and tools. 21,271 tokens per second reading prompts, peak (11,527 at 128K, 2,074 at 1M); 949 tokens per second rewriting a file (editing one: up to 443); 186 tokens per second writing new code (thinking first: up to 180); 676 tokens per second 32 requests at once (392 with 8)](docs/readme/cascade3.svg)](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-Nvidia-Nemotron-Labs-Cascade-3-30B-A3B)
+[![Nemotron Cascade-3, NVIDIA RTX Spark, DGX Spark. Reads fastest up to 64K tokens: text and tools. 21,271 tokens per second reading prompts, peak (11,527 at 128K, 2,074 at 1M); 949 tokens per second rewriting a file (editing one: up to 443); 186 tokens per second writing new code (thinking first: up to 180); 676 tokens per second 32 requests at once (392 with 8)](docs/readme/cascade3.svg)](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-Nvidia-Nemotron-Labs-Cascade-3-30B-A3B)
 
-[![Nemotron Cascade-3 (preview), Laptops with an RTX 4070, 8 GB. A 20.9 GB model on an 8 GB graphics card. 6,691 tokens per second reading prompts, peak (6,614 at 60K); 479 tokens per second rewriting a file (editing one: 515); 105 tokens per second writing new code (thinking first: 104); 0.14 s to the first token (of a short prompt)](docs/readme/cascade3-rtx4070.svg)](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-Nvidia-Nemotron-Labs-Cascade-3-30B-A3B)
+[![Nemotron Cascade-3, Laptops with an RTX 4070, 8 GB. A 20.9 GB model on an 8 GB graphics card. 6,691 tokens per second reading prompts, peak (6,614 at 60K); 479 tokens per second rewriting a file (editing one: 515); 105 tokens per second writing new code (thinking first: 104); 0.14 s to the first token (of a short prompt)](docs/readme/cascade3-rtx4070.svg)](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-Nvidia-Nemotron-Labs-Cascade-3-30B-A3B)
 
 [![Qwen4-35B-A3B (experimental), AMD Radeon RX 6900 XT, 16 GB. On Linux, with llama.cpp and Vulkan. 1,419 tokens per second reading prompts, peak (667 at 112K); 300 tokens per second rewriting a file (a short one: 268); 144 tokens per second writing new code (thinking first: 141); 128 tokens per second 3 requests at once](docs/readme/qwen4_amd.svg)](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-AMD-Qwen4-35B-A3B)
 
@@ -135,7 +135,7 @@ The cards at the top show the best speeds. Every test, and how it was measured, 
 
 - [Qwen4-35B-A3B](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-Nvidia-Qwen4-35B-A3B/blob/main/BENCHMARKS.md), also compared with Basalt and llama.cpp
 - [Mistral 5 Nano](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-Nvidia-NemoChonk-Nano-95B-A7B/blob/main/BENCHMARKS.md)
-- [Nemotron Cascade-3](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-Nvidia-Nemotron-Labs-Cascade-3-30B-A3B/blob/main/BENCHMARKS.md) (preview), on the RTX Spark and on a laptop with an RTX 4070
+- [Nemotron Cascade-3](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-Nvidia-Nemotron-Labs-Cascade-3-30B-A3B/blob/main/BENCHMARKS.md), on the RTX Spark and on a laptop with an RTX 4070
 - [Qwen4-35B-A3B on Radeon](https://github.com/HelgeMagnusKeck/Nibbler-Kernel-AMD-Qwen4-35B-A3B/blob/main/BENCHMARKS.md) (experimental)
 
 The benchmark in the app runs its tests on your PC.
