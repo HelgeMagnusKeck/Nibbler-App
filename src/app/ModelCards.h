@@ -121,13 +121,16 @@ private:
     PushButton* button(CardView& view, Widget* parent, const std::string& key, const std::string& text,
                        std::function<void()> does);
     ServerController::ModelRequest requestFor(const std::string& kernel) const;
-    ServerController::ModelRequest requestFor(const ModelEntry& entry) const;
+    // The files the model uses, and, with `wanted`, that part in the place
+    // of the one its option names now.
+    ServerController::ModelRequest requestFor(const ModelEntry& entry, const std::string& wanted = {}) const;
     void start(ServerController::ModelRequest request);
     std::vector<ModelPart> partsOf(const ModelCard& card) const;
     const CardView* view(const std::string& name) const;
     // What of a request's files is there, looked up once until something
     // changes: the cards are brought up to date every second.
     const ModelInstaller::Status& filesOf(const std::string& card, const ServerController::ModelRequest& request);
+    const ModelInstaller::Status& filesOf(const ModelEntry& entry);
 
     ServerController* m_controller;
     Window* m_owner;

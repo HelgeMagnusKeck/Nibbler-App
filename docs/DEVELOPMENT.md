@@ -189,6 +189,11 @@ it is, its licence, what it needs, what speaks against it on this PC,
   name once its SHA-256 is right. It resumes where it stopped.
 - A part's `with` and `without` options are set as the part comes and
   goes.
+- Several parts may share an option, a drafter for each GPU say. Which of
+  them a model uses is what the option's folder holds
+  (`ServerController::partsInUse()`), also where this PC is offered
+  another: that one is checked and repaired, and the other offered in its
+  place. A folder with none of them is the user's own and is not checked.
 
 **A model's options** (`ModelOptionsPage`): *Memory* on top, then the
 model's name and folder, the context and the slots, the other options, and

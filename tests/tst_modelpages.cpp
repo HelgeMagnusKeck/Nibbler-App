@@ -183,6 +183,103 @@ NIBBLER_TEST_CASE(aFolderOfTheUsersIsUsedWhereItIs)
     NIBBLER_COMPARE(f.controller->settings().model("third")->dir, folder);
 }
 
+// Two drafters for one option, each for a GPU of its own: which of them a
+// model uses is what its folder holds, not what this PC is offered.
+NIBBLER_TEST_CASE(aDrafterForAnotherGpuIsNoFault)
+{
+    Fixture f;
+    const auto drafter = [](const char* name, const char* title, const char* gpu) {
+        return Json { { "name", name }, { "title", title }, { "folder", std::string("drafted-") + name }, { "option", "drafter" },
+                      { "gpus", Json::array({ gpu }) }, { "about", "Writes faster." },
+                      { "files", { FakeInstallation::file("LICENSE"), FakeInstallation::file(std::string(name) + ".json"),
+                                   FakeInstallation::file(std::string(name) + ".bin") } } };
+    };
+    Json its = Json::object();
+    its["options"] = Json::array({ FakeInstallation::option("drafter", "drafter", "path", "", "a small model beside it") });
+    Json card = FakeInstallation::card("drafted", "Drafted model",
+                                       { drafter("trained", "The trained drafter", "nvidia:12.1"),
+                                         drafter("plain", "The plain drafter", "nvidia:8.9") });
+    card["gpus"] = { "nvidia:12.1", "nvidia:8.9" };
+    f.fake.addKernel("drafted", its, card);
+    const std::string own = f.fake.layout.modelsDir() + "/";
+    const auto fill = [](const std::string& folder, const std::vector<std::string>& names) {
+        for (const std::string& name : names)
+            FakeInstallation::write(folder + "/" + name, FakeInstallation::weights(name));
+    };
+    fill(own + "drafted-plain", { "LICENSE", "plain.json", "plain.bin" });
+    const auto use = [&](const std::string& path) {
+        ServerSettings settings = f.controller->settings();
+        if (!settings.model("drafted"))
+            settings.models.push_back({ .name = "drafted", .dir = f.fake.addModelFolder("drafted files"), .kernel = "drafted" });
+        settings.model("drafted")->options["drafter"] = path;
+        f.controller->saveSettings(settings);
+        settle();
+    };
+    use(own + "drafted-plain");
+    f.controller->setPcFacts(passingPc());
+    f.controller->reinspect();
+    NIBBLER_VERIFY(waitFor([&] { return f.controller->card("drafted") != nullptr; }));
+    using Names = std::vector<std::string>;
+    const auto used = [&] { return f.controller->partsInUse(*f.controller->settings().model("drafted")); };
+    const auto option = [&] { return f.controller->settings().model("drafted")->options.at("drafter"); };
+    ModelsPage page(f.controller.get(), nullptr);
+    ModelCards& cards = *page.cards();
+    settle();
+
+    // The other GPU's: all is well, it stays through a check, and this
+    // PC's is offered in its place.
+    NIBBLER_VERIFY((used() == Names { "plain" }));
+    NIBBLER_VERIFY(contains(cards.cardText("drafted"), "files: All there."));
+    NIBBLER_VERIFY(contains(cards.cardText("drafted"), "It replaces the one in use."));
+    NIBBLER_VERIFY(!cards.hasButton("drafted", "Repair"));
+    NIBBLER_VERIFY(cards.click("drafted", "Check"));
+    NIBBLER_VERIFY(waitFor([&] { return !f.controller->installing(); }));
+    settle();
+    NIBBLER_VERIFY(contains(cards.cardText("drafted"), "All there, and checked."));
+    NIBBLER_COMPARE(option(), own + "drafted-plain");
+
+    // A file of it gone is missing, and comes back.
+    std::filesystem::remove(Paths::toFsPath(own + "drafted-plain/plain.bin"));
+    f.controller->reinspect();
+    NIBBLER_VERIFY(waitFor([&] { return cards.hasButton("drafted", "Repair"); }));
+    NIBBLER_VERIFY(contains(cards.cardText("drafted"), "Files are missing"));
+    NIBBLER_VERIFY(cards.click("drafted", "Repair"));
+    NIBBLER_VERIFY(waitFor([&] { return !f.controller->installing(); }));
+    settle();
+    NIBBLER_COMPARE(option(), own + "drafted-plain");
+    NIBBLER_VERIFY(Paths::isFile(own + "drafted-plain/plain.bin"));
+
+    // The one for this PC, on a click: then nothing is left to offer.
+    NIBBLER_VERIFY(cards.click("drafted", "Download"));
+    NIBBLER_VERIFY(waitFor([&] { return !f.controller->installing(); }));
+    settle();
+    NIBBLER_COMPARE(option(), own + "drafted-trained");
+    NIBBLER_VERIFY((used() == Names { "trained" }));
+    NIBBLER_VERIFY(!cards.hasButton("drafted", "Download"));
+    NIBBLER_VERIFY(contains(cards.cardText("drafted"), "All there, and checked."));
+
+    // One of the user's own, with the same licence, is none of them.
+    fill(f.fake.dir.path() + "/mine", { "LICENSE", "mine.json", "mine.bin" });
+    use(f.fake.dir.path() + "/mine");
+    NIBBLER_VERIFY(used().empty());
+    NIBBLER_VERIFY(!contains(cards.cardText("drafted"), "Files are missing"));
+    NIBBLER_VERIFY(contains(cards.cardText("drafted"), "It replaces the one in use."));
+    // A published one in the user's folder is known there, whole or not.
+    std::filesystem::remove_all(Paths::toFsPath(own + "drafted-trained"));
+    fill(f.fake.dir.path() + "/theirs", { "LICENSE", "trained.json" });
+    use(f.fake.dir.path() + "/theirs");
+    NIBBLER_VERIFY((used() == Names { "trained" }));
+    NIBBLER_VERIFY(contains(cards.cardText("drafted"), "Files are missing"));
+    // A folder that is not there: the one for this PC is to be fetched.
+    use(own + "gone");
+    NIBBLER_VERIFY((used() == Names { "trained" }));
+    // None at all.
+    use("");
+    NIBBLER_VERIFY(used().empty());
+    NIBBLER_VERIFY(cards.hasButton("drafted", "Download"));
+    NIBBLER_VERIFY(!contains(cards.cardText("drafted"), "It replaces"));
+}
+
 // ---- the kernels of the list ----
 
 NIBBLER_TEST_CASE(theListsModelsJoinTheInstalledOnes)
