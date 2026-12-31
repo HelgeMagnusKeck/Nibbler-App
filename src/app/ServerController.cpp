@@ -4,6 +4,7 @@
 #include "core/settings/ServerAppSettings.h"
 #include "core/utils/Paths.h"
 #include "core/utils/StringUtils.h"
+#include "server/InPlaceUpdate.h"
 #include "server/PackageFiles.h"
 
 #include <algorithm>
@@ -117,7 +118,8 @@ bool ServerController::setInstallFolder(const std::string& folder)
 std::string ServerController::installFolderFor(const std::string& picked)
 {
     const std::string folder = ServerLayout::normalized(picked);
-    if (folder.empty() || InstalledServer::inspect(ServerLayout(folder)).present
+    const InstalledServer there = InstalledServer::inspect(ServerLayout(folder));
+    if (folder.empty() || there.present || there.earlier
         || toLower(Paths::fileName(folder)) == toLower(kFolderName))
         return folder;
     return folder + (folder.back() == '/' ? "" : "/") + kFolderName;
@@ -160,10 +162,11 @@ void ServerController::reinspect()
     m_cards = m_installed.present ? Kernels::cards(where) : std::vector<ModelCard>();
     m_installedKernels = m_installed.present ? Kernels::installed(where) : std::vector<Kernels::Installed>();
     std::string error;
-    if (std::optional<ServerSettings> read = ServerSettings::load(where.settingsFile(), &error))
-        m_settings = std::move(*read);
-    else
-        m_settings = {};
+    m_settingsEarlier = InPlaceUpdate::hasEarlierSettings(where);
+    std::optional<ServerSettings> read;
+    if (!m_settingsEarlier)
+        read = ServerSettings::load(where.settingsFile(), &error);
+    m_settings = read ? std::move(*read) : ServerSettings();
     m_settingsError = error;
     if (m_settings.store.empty())
         m_settings.store = where.storeDir();
@@ -222,6 +225,17 @@ bool ServerController::saveSettings(ServerSettings settings, std::string* error)
         settings.store = layout().storeDir();
     if (!settings.model(settings.defaultModel))
         settings.defaultModel.clear();
+    if (m_settingsEarlier) {
+        std::string rules;
+        std::string why;
+        Paths::readFile(layout().root + "/installer/earlier-settings.json", &rules);
+        if (!InPlaceUpdate::keepSettings(layout(), rules, &why)) {
+            if (error)
+                *error = "The earlier server's settings.json could not be renamed: " + why + ".";
+            return false;
+        }
+        m_settingsEarlier = false;
+    }
     if (!settings.save(layout().settingsFile(), error))
         return false;
     m_settings = std::move(settings);

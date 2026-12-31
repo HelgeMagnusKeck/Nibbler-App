@@ -421,6 +421,68 @@ NIBBLER_TEST_CASE(aKernelFromElsewhereIsTold)
     NIBBLER_VERIFY(!offline.controller->kernelForeign("mine"));
 }
 
+// This server's package lies over an earlier one, whose settings.json is
+// still there: none of it is read as this server's or written again.
+NIBBLER_TEST_CASE(settingsOfAnEarlierServerInTheFolder)
+{
+    const auto prepare = [](Fixture& f, const Json& models) {
+        const std::string folder = Paths::fileName(f.fake.layout.root);
+        Json rules = Json::parse(R"({
+          "installations": [ { "kernel": "first", "title": "The old server", "modelDir": "modelDir",
+            "options": {"ctx": "context"}, "values": {}, "zeroIsUnset": [], "negativeIsUnset": [],
+            "onlyWith": {}, "with": {}, "switched": [], "disk": null } ],
+          "inPlace": {"kernel": "first", "settings": "settings.earlier.json"},
+          "host": {"port": "port", "w4": "w4"}, "name": "alias" })");
+        rules["installations"][0]["windows"] = folder;
+        rules["installations"][0]["linux"] = folder;
+        FakeInstallation::write(f.fake.layout.root + "/installer/earlier-settings.json", rules.dump());
+        Json old { { "modelDir", f.fake.addModelFolder("kept files") }, { "ctx", 8192 }, { "port", freePort() }, { "w4", true } };
+        if (!models.is_null())
+            old["models"] = models;
+        FakeInstallation::write(f.fake.layout.settingsFile(), old.dump());
+        return old;
+    };
+    const auto textOf = [](const std::string& file) {
+        std::string text;
+        Paths::readFile(file, &text);
+        return text;
+    };
+    for (const Json& models : { Json(), Json::array() }) {
+        NIBBLER_DATA_ROW(models.is_null() ? "unpacked over it" : "installed, with no model");
+        Fixture f(false);
+        ServerController& c = *f.controller;
+        f.fake.addKernel("first", version("1.0.0"), cardOf("first"), false);
+        const Json old = prepare(f, models);
+        NIBBLER_VERIFY(f.read());
+        NIBBLER_COMPARE(c.settingsError(), std::string());
+        NIBBLER_COMPARE(c.settings().port, ServerSettings::kDefaultPort);
+        NIBBLER_COMPARE(c.settings().others, std::string());
+        const std::string kept = f.fake.layout.root + "/settings.earlier.json";
+        NIBBLER_COMPARE(textOf(f.fake.layout.settingsFile()), old.dump());
+
+        NIBBLER_VERIFY(c.earlierFound());
+
+        // Its model is taken over, or the user goes on without it.
+        std::string error;
+        if (models.is_null()) {
+            c.takeOverEarlier();
+            NIBBLER_VERIFY(waitFor([&] { return !c.takingOver(); }));
+            NIBBLER_COMPARE(c.settings().models.size(), size_t(1));
+            NIBBLER_COMPARE(c.settings().models.front().options.at("context"), std::string("8192"));
+            NIBBLER_COMPARE(c.settings().port, old["port"].get<int>());
+        } else {
+            NIBBLER_VERIFY(c.saveSettings(c.settings(), &error));
+            NIBBLER_COMPARE(error, std::string());
+        }
+        NIBBLER_COMPARE(textOf(kept), old.dump());
+        const Json now = Json::parse(textOf(f.fake.layout.settingsFile()));
+        NIBBLER_VERIFY(!now.contains("ctx") && !now.contains("w4") && !now.contains("modelDir"));
+        // Once: the next time this server's own are written over.
+        NIBBLER_VERIFY(c.saveSettings(c.settings(), &error));
+        NIBBLER_COMPARE(textOf(kept), old.dump());
+    }
+}
+
 NIBBLER_TEST_CASE(earlierModelsBringTheirKernels)
 {
     Fixture f(false);

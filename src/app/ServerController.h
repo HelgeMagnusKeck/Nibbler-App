@@ -374,6 +374,9 @@ private:
     bool m_removing = false;
     BackgroundTask m_removeTask;
 
+    // settings.json is an earlier server's: nothing of it is this one's, and
+    // it gets another name before these settings are written.
+    bool m_settingsEarlier = false;
     bool m_earlierFound = false;
     // Once the kernels just installed are known.
     bool m_takeOverNext = false;

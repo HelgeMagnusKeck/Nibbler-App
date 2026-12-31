@@ -270,6 +270,14 @@ where they lie. What becomes of each setting is written in
 server's installer goes by too. What could not be taken over is listed.
 The earlier installations are not changed.
 
+The server for Qwen4 had the folder this one has. It is known by its
+`package.json` or `models.json`, and where these are missing by its
+`settings.json`: one that names no model and has a setting only that
+server had (`InPlaceUpdate::hasEarlierSettings`). Where this server's
+package was unpacked over it, such a file is still there; none of it is
+read as this server's, its models are offered as above, and it becomes
+`settings.earlier.json` when settings are saved.
+
 ## The application's own update
 
 `AppUpdater` asks GitHub for the application's latest release
