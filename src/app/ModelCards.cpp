@@ -357,21 +357,25 @@ void ModelCards::buildModel(Widget* cards, const ModelEntry& entry)
 
 void ModelCards::buildParts(CardBuilder& card, CardView& view, const ModelEntry& entry, const ModelCard& its)
 {
-    // The parts left out so far.
+    // Those it does not use so far. One may take another's place.
+    const std::vector<std::string> used = m_controller->partsInUse(entry);
     for (const ModelPart& part : partsOf(its)) {
-        if (part.required || part.option.empty() || entry.options.contains(part.option))
+        if (part.required || part.option.empty() || std::find(used.begin(), used.end(), part.name) != used.end())
             continue;
+        const auto set = entry.options.find(part.option);
+        const bool replaces = set != entry.options.end() && !set->second.empty();
         PushButton* get = button(view, nullptr, "part:" + part.name, "Download",
                                  [this, name = entry.name, wanted = part.name] {
                                      if (const ModelEntry* now = m_controller->settings().model(name)) {
-                                         ServerController::ModelRequest request = requestFor(*now);
-                                         request.parts.push_back(wanted);
+                                         ServerController::ModelRequest request = requestFor(*now, wanted);
                                          start(std::move(request));
                                      }
                                  });
         get->setIcon(":/nibbler/icons/download.svg");
-        Label* line = card.detailRow(part.title.c_str(), get, true);
-        say(line, part.about + (part.about.empty() ? "" : " ") + DisplayText::bytes(part.bytes()) + ".");
+        addRow(card, view, "part:" + part.name, part.title.c_str(), get);
+        say(view.rows["part:" + part.name].line,
+            part.about + (part.about.empty() ? "" : " ") + DisplayText::bytes(part.bytes()) + "."
+                + (replaces ? " It replaces the one in use." : ""));
     }
 }
 
@@ -638,7 +642,7 @@ void ModelCards::refreshModel(CardView& view)
 
     say(view.rows["folder"].line, Paths::toNative(entry->dir));
     if (view.rows.contains("files")) {
-        const ModelInstaller::Status files = filesOf(view.name, requestFor(*entry));
+        const ModelInstaller::Status files = filesOf(*entry);
         const bool known = files.present == files.files;
         const std::string state = !known ? "Files are missing or not the published ones."
                                 : files.trusted == files.files ? "All there, and checked."
@@ -719,16 +723,27 @@ ServerController::ModelRequest ModelCards::requestFor(const std::string& kernel)
     return request;
 }
 
-ServerController::ModelRequest ModelCards::requestFor(const ModelEntry& entry) const
+ServerController::ModelRequest ModelCards::requestFor(const ModelEntry& entry, const std::string& wanted) const
 {
     ServerController::ModelRequest request;
     request.kernel = entry.kernel;
     request.model = entry.name;
-    if (const ModelCard* its = m_controller->card(entry.kernel))
-        for (const ModelPart& part : partsOf(*its))
-            if (!part.required && entry.options.contains(part.option))
-                request.parts.push_back(part.name);
+    request.parts = m_controller->partsInUse(entry);
+    if (const ModelCard* its = m_controller->card(entry.kernel); its && !wanted.empty()) {
+        const auto option = [its](const std::string& name) {
+            const auto it = std::find_if(its->parts.begin(), its->parts.end(), [&](const ModelPart& p) { return p.name == name; });
+            return it == its->parts.end() ? std::string() : it->option;
+        };
+        std::erase_if(request.parts, [&](const std::string& name) { return option(name) == option(wanted); });
+        request.parts.push_back(wanted);
+    }
     return request;
+}
+
+const ModelInstaller::Status& ModelCards::filesOf(const ModelEntry& entry)
+{
+    const auto it = m_files.find(entry.name);
+    return it != m_files.end() ? it->second : filesOf(entry.name, requestFor(entry));
 }
 
 const ModelInstaller::Status& ModelCards::filesOf(const std::string& card,

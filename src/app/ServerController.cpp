@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <set>
 #include <utility>
 
 namespace nibbler {
@@ -698,6 +699,54 @@ void ServerController::letGo()
 // A model's files
 // ---------------------------------------------------------------------
 
+std::vector<std::string> ServerController::partsInUse(const ModelEntry& entry) const
+{
+    std::vector<std::string> used;
+    const ModelCard* its = card(entry.kernel);
+    if (!its)
+        return used;
+    const std::vector<ModelPart> offered = its->partsFor(gpus());
+    std::set<std::string> asked;
+    for (const ModelPart& first : its->parts) {
+        const auto set = entry.options.find(first.option);
+        if (first.option.empty() || set == entry.options.end() || set->second.empty() || !asked.insert(first.option).second)
+            continue;
+        const std::string path = ServerLayout::normalized(set->second);
+        const bool there = Paths::isDir(path) || Paths::isFile(path);
+        const ModelPart* best = nullptr;
+        int bestRank = 0;
+        for (const ModelPart& part : its->parts) {
+            if (part.option != first.option)
+                continue;
+            int rank = 0;
+            if (!there) {
+                // Nothing tells which it was: the one to fetch is one for
+                // this PC.
+                rank = 1;
+            } else if (part.file.empty() || toLower(Paths::fileName(path)) == toLower(part.file)) {
+                const std::string folder = part.file.empty() ? path : Paths::parentDir(path);
+                const ModelInstaller::Status files = ModelInstaller::inspect({ { folder, part.files } }, {});
+                // Half of them: a licence alone may be another's too.
+                rank = files.complete()                                               ? 3
+                     : toLower(Paths::fileName(folder)) == toLower(part.folder)       ? 2
+                     : files.present > 0 && 2 * files.present >= files.files          ? 1
+                                                                                      : 0;
+            }
+            const bool here = std::any_of(offered.begin(), offered.end(), [&](const ModelPart& p) { return p.name == part.name; });
+            if (rank == 0 || (!there && !here))
+                continue;
+            rank = 2 * rank + (here ? 1 : 0);
+            if (rank > bestRank) {
+                best = &part;
+                bestRank = rank;
+            }
+        }
+        if (best)
+            used.push_back(best->name);
+    }
+    return used;
+}
+
 std::vector<ModelPlace> ServerController::placesFor(const ModelRequest& request) const
 {
     std::vector<ModelPlace> places;
@@ -708,9 +757,13 @@ std::vector<ModelPlace> ServerController::placesFor(const ModelRequest& request)
     const std::string own = where.modelsDir() + "/";
     const ModelEntry* entry = m_settings.model(request.model);
     const std::string mainFolder = !request.folder.empty() ? request.folder : entry ? entry->dir : std::string();
-    for (const ModelPart& part : its->partsFor(gpus())) {
-        const bool wanted = part.required
-            || std::find(request.parts.begin(), request.parts.end(), part.name) != request.parts.end();
+    const std::vector<ModelPart> offered = its->partsFor(gpus());
+    for (const ModelPart& part : its->parts) {
+        // One that is asked for by name may be in use without being offered
+        // on this PC.
+        const bool wanted = std::find(request.parts.begin(), request.parts.end(), part.name) != request.parts.end()
+            || (part.required
+                && std::any_of(offered.begin(), offered.end(), [&](const ModelPart& p) { return p.name == part.name; }));
         if (!wanted)
             continue;
         ModelPlace place;
@@ -858,8 +911,8 @@ bool ServerController::enterModel(const ModelRequest& request, const std::vector
         return false;
     }
     std::string folder;
-    std::map<std::string, std::string> parts;
-    for (const ModelPart& part : its->partsFor(gpus())) {
+    PartPaths parts;
+    for (const ModelPart& part : its->parts) {
         const auto place = std::find_if(places.begin(), places.end(),
                                         [&](const ModelPlace& p) { return p.files == part.files; });
         if (place == places.end())
@@ -867,13 +920,13 @@ bool ServerController::enterModel(const ModelRequest& request, const std::vector
         if (part.option.empty())
             folder = place->folder;
         else
-            parts[part.option] = part.pathIn(place->folder);
+            parts.emplace_back(&part, part.pathIn(place->folder));
     }
     return enter(request, folder, parts, error);
 }
 
 bool ServerController::enter(const ModelRequest& request, const std::string& folder,
-                             std::map<std::string, std::string> parts, std::string* error)
+                             const PartPaths& parts, std::string* error)
 {
     ServerSettings settings = m_settings;
     const ModelCard* its = card(request.kernel);
@@ -882,15 +935,16 @@ bool ServerController::enter(const ModelRequest& request, const std::string& fol
         ModelEntry fresh;
         fresh.kernel = request.kernel;
         fresh.name = settings.freeName(request.kernel);
-        fresh.options = std::move(parts);
+        for (const auto& [part, path] : parts)
+            fresh.options[part->option] = path;
         if (its)
             its->startOptions(fresh.options, gpus());
         settings.models.push_back(std::move(fresh));
         entry = &settings.models.back();
-    } else if (its) {
-        for (const ModelPart& part : its->parts)
-            if (const auto it = parts.find(part.option); it != parts.end() && entry->options[part.option] != it->second)
-                part.put(entry->options, it->second);
+    } else {
+        for (const auto& [part, path] : parts)
+            if (entry->options[part->option] != path)
+                part->put(entry->options, path);
     }
     if (!folder.empty())
         entry->dir = folder;
@@ -919,21 +973,22 @@ std::string ServerController::modelFolderFor(const std::string& picked, const st
 bool ServerController::addModel(const ModelRequest& request, std::string* error)
 {
     // The parts beside it that are there already.
-    std::map<std::string, std::string> parts;
+    PartPaths parts;
     const ModelCard* its = card(request.kernel);
     const ModelEntry* entry = m_settings.model(request.model);
-    for (const ModelPart& part : its ? its->partsFor(gpus()) : std::vector<ModelPart>()) {
+    const std::vector<ModelPart> offered = its ? its->partsFor(gpus()) : std::vector<ModelPart>();
+    for (const ModelPart& part : offered) {
         if (part.option.empty() || (entry && entry->options.contains(part.option)))
             continue;
         for (const std::string& folder : { layout().modelsDir() + "/" + part.folder,
                                            Paths::parentDir(request.folder) + "/" + part.folder }) {
             if (ModelInstaller::inspect({ { folder, part.files } }, {}).complete()) {
-                parts[part.option] = part.pathIn(folder);
+                parts.emplace_back(&part, part.pathIn(folder));
                 break;
             }
         }
     }
-    return enter(request, request.folder, std::move(parts), error);
+    return enter(request, request.folder, parts, error);
 }
 
 bool ServerController::removesKernel(const Removal& removal) const
