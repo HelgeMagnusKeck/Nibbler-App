@@ -82,6 +82,11 @@ NIBBLER_TEST_CASE(aPickedFolderGetsAFolderOfItsOwn)
     FakeInstallation fake;
     NIBBLER_COMPARE(ServerController::installFolderFor(fake.layout.root), ServerLayout::normalized(fake.layout.root));
     NIBBLER_COMPARE(ServerController::installFolderFor(""), std::string());
+    // An earlier server's folder is updated, whatever its name.
+    const std::string before = fake.dir.path() + "/of before";
+    FakeInstallation::write(ServerLayout(before).exe(), "the server of before");
+    FakeInstallation::write(before + "/settings.json", "{\"ctx\": 1}");
+    NIBBLER_COMPARE(ServerController::installFolderFor(before), ServerLayout::normalized(before));
 }
 
 NIBBLER_TEST_CASE(anEmptyFolderHasNothingToStart)

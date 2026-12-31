@@ -149,8 +149,30 @@ void removeService(const ServerLayout& layout)
 
 } // namespace
 
+bool hasEarlierSettings(const ServerLayout& layout)
+{
+    std::string text;
+    if (!Paths::readFile(layout.settingsFile(), &text))
+        return false;
+    if (text.starts_with("\xEF\xBB\xBF"))
+        text.erase(0, 3);
+    const Json settings = Json::parse(text, nullptr, false);
+    if (!settings.is_object())
+        return false;
+    if (const auto models = settings.find("models"); models != settings.end() && !models->empty())
+        return false;
+    // The `signs` of earlier-settings.json, which an earlier server's folder
+    // has not got.
+    for (const char* sign : { "modelDir", "listen", "ctx", "slots", "w4" })
+        if (settings.contains(sign))
+            return true;
+    return false;
+}
+
 std::string keptSettings(const ServerLayout& layout, const std::string& rules)
 {
+    if (hasEarlierSettings(layout))
+        return layout.settingsFile();
     const std::string name = rulesOf(rules).value("settings", std::string());
     const std::string file = layout.root + "/" + name;
     return !name.empty() && Paths::isFile(file) ? file : std::string();
@@ -171,22 +193,28 @@ bool stop(const ServerLayout& layout, const std::function<bool()>& cancelled)
     return true;
 }
 
-bool clear(const ServerLayout& layout, const std::string& rules, std::string* error)
+bool keepSettings(const ServerLayout& layout, const std::string& rules, std::string* error)
 {
-    const Json its = rulesOf(rules);
-    const std::string kept = its.value("settings", std::string());
+    const std::string kept = rulesOf(rules).value("settings", std::string());
     if (kept.empty()) {
         *error = "the package has no rules for it";
         return false;
     }
-    if (Paths::isFile(layout.settingsFile())) {
-        std::error_code why;
+    std::error_code why;
+    if (Paths::isFile(layout.settingsFile()))
         fs::rename(Paths::toFsPath(layout.settingsFile()), Paths::toFsPath(layout.root + "/" + kept), why);
-        if (why) {
-            *error = why.message();
-            return false;
-        }
-    } else if (!Paths::isFile(layout.root + "/" + kept)) {
+    if (why)
+        *error = why.message();
+    return !why;
+}
+
+bool clear(const ServerLayout& layout, const std::string& rules, std::string* error)
+{
+    if (!keepSettings(layout, rules, error))
+        return false;
+    const Json its = rulesOf(rules);
+    const std::string kept = its.value("settings", std::string());
+    if (!Paths::isFile(layout.root + "/" + kept)) {
         // Never changed: every setting was its default.
         if (!Paths::writeFileAtomically(layout.root + "/" + kept, "{}\n", error))
             return false;
