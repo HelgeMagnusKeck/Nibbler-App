@@ -64,6 +64,49 @@ NIBBLER_TEST_CASE(whatIsTypedIsSaved)
     NIBBLER_COMPARE(page.value("port"), std::to_string(port));
 }
 
+// A server that does not know the setting would not start over it.
+NIBBLER_TEST_CASE(theDisplayNeedsANewerServer)
+{
+    ServerFixture f;
+    const auto installed = [&](const char* version) {
+        std::string text;
+        Paths::readFile(f.fake.layout.packageFile(), &text);
+        nlohmann::json package = nlohmann::json::parse(text);
+        package["version"] = version;
+        FakeInstallation::write(f.fake.layout.packageFile(), package.dump());
+        f.controller->reinspect();
+    };
+    installed("1.0.1");
+    ServerPage page(f.controller.get(), nullptr);
+    NIBBLER_COMPARE(page.value("keepDisplayOn"), std::string("on"));
+    NIBBLER_VERIFY(!page.isOffered("keepDisplayOn") && page.isOffered("imageFetch"));
+    // Saving something else leaves it out of the file.
+    page.setValue("thinkingLoop", "99");
+    NIBBLER_VERIFY(page.save());
+    std::string text;
+    Paths::readFile(f.fake.layout.settingsFile(), &text);
+    NIBBLER_VERIFY(!contains(text, "keepDisplayOn"));
+#ifdef _WIN32
+    NIBBLER_VERIFY(contains(page.rowLine("keepDisplayOn"), "newer server"));
+#endif
+
+    installed("1.0.2");
+    NIBBLER_VERIFY(page.isOffered("keepDisplayOn"));
+#ifdef _WIN32
+    NIBBLER_VERIFY(contains(page.rowLine("keepDisplayOn"), "two minutes"));
+#endif
+    page.setValue("keepDisplayOn", "off");
+    NIBBLER_VERIFY(page.save());
+    NIBBLER_VERIFY(!f.controller->settings().keepDisplayOn);
+    NIBBLER_COMPARE(page.value("keepDisplayOn"), std::string("off"));
+    // The server takes it.
+    NIBBLER_VERIFY(f.start());
+
+    // Off with an older server: it can be turned on again.
+    installed("1.0.1");
+    NIBBLER_VERIFY(page.isOffered("keepDisplayOn"));
+}
+
 NIBBLER_TEST_CASE(aWrongNumberIsNotSaved)
 {
     ServerFixture f;

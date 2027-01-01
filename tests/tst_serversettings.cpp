@@ -19,13 +19,14 @@ NIBBLER_TEST_CASE(theFormIsTheServers)
     settings.models = { { .name = "a", .dir = "D:/a", .kernel = "first" }, { .name = "b", .dir = "D:/b", .kernel = "second" } };
     settings.sideBySide = true;
     settings.freeRamGib = 12;
+    settings.keepDisplayOn = false;
     settings.models[1].keepLoaded = true;
     settings.models[1].unloadAfterS = 600;
     settings.models[0].options = { { "context", "131072" }, { "fast", "on" }, { "effort", "low" }, { "part", "0.5" } };
     settings.defaultModel = "b";
     const Json json = Json::parse(settings.toJson());
     NIBBLER_VERIFY((json == Json::parse(R"({"host":"127.0.0.1","port":8085,"store":"D:/store","defaultModel":"b",
-        "answerRoom":4096,"sideBySide":true,"freeRamGib":12,"models":[
+        "answerRoom":4096,"sideBySide":true,"freeRamGib":12,"keepDisplayOn":false,"models":[
         {"name":"a","dir":"D:/a","kernel":"first","options":{"context":131072,"fast":true,"effort":"low","part":"0.5"}},
         {"name":"b","dir":"D:/b","kernel":"second","keepLoaded":true,"unloadAfterS":600}]})")));
     const std::optional<ServerSettings> read = ServerSettings::parse(settings.toJson());

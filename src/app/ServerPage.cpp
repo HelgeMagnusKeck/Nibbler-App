@@ -6,6 +6,7 @@
 #include "core/utils/Paths.h"
 #include "core/utils/StringUtils.h"
 #include "platform/FolderDialog.h"
+#include "server/ServerRelease.h"
 #include "theme/PlatformStyle.h"
 #include "ui/Layout.h"
 #include "widgets/PushButton.h"
@@ -100,6 +101,10 @@ ServerPage::ServerPage(ServerController* controller, Window* owner, Widget* pare
         text(c, "freeRamGib", "Memory left free", "GB of the system's memory that several models leave to other programs.",
              kNumberWidth);
         toggle(c, "unknownModel", "Refuse unknown model names", "Off: the default model answers.");
+#ifdef _WIN32
+        toggle(c, "keepDisplayOn", "Keep the display on while a model works",
+               "And two minutes after. Off: Windows' power settings decide, which crashed some RTX Spark PCs.");
+#endif
     });
     card("Thinking", [&](CardBuilder& c) {
         text(c, "thinkingLoop", "Thinking loop", "This many equal tokens in a row end the thinking; 0: never.",
@@ -147,6 +152,7 @@ std::map<std::string, std::string> ServerPage::valuesOf(const ServerSettings& s)
              { "unknownModel", onOff(s.unknownModelFails) },
              { "thinkingLoop", std::to_string(s.thinkingLoop) },
              { "answerRoom", std::to_string(s.answerRoom) },
+             { "keepDisplayOn", onOff(s.keepDisplayOn) },
              { "imageFetch", onOff(s.imageFetch) },
              { "imageFetchPrivate", onOff(s.imageFetchPrivate) },
              { "store", s.store } };
@@ -170,6 +176,7 @@ ServerSettings ServerPage::settings() const
     s.unknownModelFails = on("unknownModel");
     s.thinkingLoop = wholeOf(m_form.at("thinkingLoop")).value_or(s.thinkingLoop);
     s.answerRoom = wholeOf(m_form.at("answerRoom")).value_or(s.answerRoom);
+    s.keepDisplayOn = on("keepDisplayOn");
     s.imageFetch = on("imageFetch");
     s.imageFetchPrivate = on("imageFetchPrivate");
     s.store = m_form.at("store");
@@ -304,9 +311,19 @@ void ServerPage::showEvent()
         reload();
 }
 
+bool ServerPage::isOffered(const std::string& key) const
+{
+    // One that is off already can be turned on again.
+    return key != "keepDisplayOn" || value(key) == "off"
+        || ServerRelease::compareVersions(m_controller->installed().version, ServerSettings::kLastWithoutDisplay) > 0;
+}
+
 void ServerPage::refresh()
 {
     for (Row& row : m_rows) {
+        const bool offered = isOffered(row.key);
+        if (row.toggle)
+            row.toggle->setEnabled(offered);
         const std::string wrong = problem(row.key);
         const std::string careful = caution(row.key);
         if (row.box)
@@ -316,6 +333,7 @@ void ServerPage::refresh()
                                                  : TextRole::Secondary);
         row.line->setText(!wrong.empty()     ? wrong
                           : !careful.empty() ? careful
+                          : !offered         ? "Needs a newer server than the one installed."
                           : row.key == "store" ? Paths::toNative(m_form["store"])
                                                : row.note);
     }

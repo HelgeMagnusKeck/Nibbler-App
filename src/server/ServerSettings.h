@@ -52,6 +52,10 @@ struct ServerSettings {
     // this much of the system's stays free.
     bool sideBySide = false;
     int freeRamGib = 8;
+    // Windows: the display stays on while a model works. Servers up to
+    // kLastWithoutDisplay do not know it, and do not start over it.
+    bool keepDisplayOn = true;
+    static constexpr const char* kLastWithoutDisplay = "1.0.1";
     bool imageFetch = true;
     bool imageFetchPrivate = false;
     int answerRoom = -1;

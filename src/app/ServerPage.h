@@ -33,6 +33,9 @@ public:
     std::string value(const std::string& key) const;
     void setValue(const std::string& key, const std::string& value);
     std::string problem(const std::string& key) const;
+    // Whether the installed server has the setting: it would not start over
+    // one it does not know.
+    bool isOffered(const std::string& key) const;
     // For the tests.
     std::string rowLine(const std::string& key) const;
 
