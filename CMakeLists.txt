@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Nibbler VERSION 0.4.2 LANGUAGES C CXX)
+project(Nibbler VERSION 0.4.3 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------
 # Windows and Linux, on ARM and on x64.

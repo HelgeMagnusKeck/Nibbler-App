@@ -132,6 +132,8 @@ std::string ServerSettings::toJson() const
         root["sideBySide"] = sideBySide;
     if (freeRamGib != defaults.freeRamGib)
         root["freeRamGib"] = freeRamGib;
+    if (keepDisplayOn != defaults.keepDisplayOn)
+        root["keepDisplayOn"] = keepDisplayOn;
     if (imageFetch != defaults.imageFetch)
         root["imageFetch"] = imageFetch;
     if (imageFetchPrivate != defaults.imageFetchPrivate)
@@ -205,6 +207,8 @@ std::optional<ServerSettings> ServerSettings::parse(std::string_view json, std::
             s.sideBySide = isOn(value, s.sideBySide);
         else if (key == "freeRamGib")
             s.freeRamGib = wholeOf(value, s.freeRamGib);
+        else if (key == "keepDisplayOn")
+            s.keepDisplayOn = isOn(value, s.keepDisplayOn);
         else if (key == "imageFetch")
             s.imageFetch = isOn(value, s.imageFetch);
         else if (key == "imageFetchPrivate")
