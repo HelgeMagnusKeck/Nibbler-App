@@ -138,7 +138,8 @@ struct Server {
         static const std::set<std::string> kKnown { "host", "port", "apiKey", "allowedHosts", "trustedOrigins", "store",
                                                     "defaultModel", "unknownModel", "switchOnRequest", "loadAtStart",
                                                     "imageFetch", "imageFetchPrivate", "answerRoom", "thinkingLoop",
-                                                    "models", "sideBySide", "freeRamGib", "newerSetting" };
+                                                    "models", "sideBySide", "freeRamGib", "keepDisplayOn",
+                                                    "newerSetting" };
         for (const auto& [key, value] : settings.items())
             if (!kKnown.contains(key))
                 fail("settings.json: unknown setting '" + key + "'");

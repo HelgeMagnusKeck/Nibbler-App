@@ -210,7 +210,9 @@ memory and one for the system's, or a single one where the two share all
 of it.
 
 **Server** (`ServerPage`): the network, how models are loaded, thinking,
-pictures, saved conversations.
+pictures, saved conversations. `keepDisplayOn` is offered on Windows alone,
+and only where the installed server is newer than 1.0.1: an older one does
+not start over a setting it does not know.
 
 **Benchmark** (`BenchmarkPage`): below.
 
